@@ -56,6 +56,20 @@ export interface Playlist {
   createdAt: string;
 }
 
+// A playlist the bot built from a voice request. Written by the bot only
+// (servers/{id}/aiPlaylists); clients read and delete. Tracks carry no
+// `requestedBy` — whoever queues one becomes the requester.
+export interface AiPlaylist {
+  name: string;
+  tracks: Omit<Track, "requestedBy">[];
+  createdBy: string;
+  createdAt: unknown; // Firestore Timestamp
+  topic?: string; // the user's own words; empty for the history sources
+  source?: "web" | "history_top" | "history_recent" | "taste";
+  language?: string;
+  requestedCount?: number;
+}
+
 export interface HistorySession {
   id: string;
   startedAt: string;

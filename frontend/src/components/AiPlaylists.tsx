@@ -1,0 +1,289 @@
+import { useEffect, useState } from "react";
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  onSnapshot,
+  updateDoc,
+} from "firebase/firestore";
+import { db } from "../firebase";
+import { safeArtworkUrl } from "../lib/artwork";
+import { getIdentityName } from "../lib/identity";
+import type { AiPlaylist, Track } from "../types";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import { ResizableList } from "./ResizableList";
+import {
+  Sparkles,
+  Trash2,
+  ChevronDown,
+  ChevronRight,
+  Music,
+  ListPlus,
+  Replace,
+} from "lucide-react";
+
+interface Props {
+  serverId: string;
+}
+
+// What the playlist was built from, as the row's subtitle. `topic` is the
+// user's own words; the history sources have none.
+function describeSource(p: AiPlaylist): string {
+  switch (p.source) {
+    case "history_top":
+      return "most played";
+    case "history_recent":
+      return "recently played";
+    case "taste":
+      return p.topic ? `“${p.topic}” · based on your history` : "based on your history";
+    default:
+      return p.topic ? `“${p.topic}”` : "";
+  }
+}
+
+function toMillis(ts: unknown): number {
+  // Firestore Timestamp objects have toMillis(); a just-written document can
+  // briefly carry null until the server timestamp resolves — sort it first.
+  if (ts && typeof ts === "object" && "toMillis" in ts) {
+    return (ts as { toMillis: () => number }).toMillis();
+  }
+  return Number.MAX_SAFE_INTEGER;
+}
+
+function formatCreated(ts: unknown): string {
+  if (!ts || typeof ts !== "object" || !("toDate" in ts)) return "";
+  try {
+    return (ts as { toDate: () => Date }).toDate().toLocaleDateString([], {
+      month: "short",
+      day: "numeric",
+    });
+  } catch {
+    return "";
+  }
+}
+
+const formatDuration = (s: number) =>
+  `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+
+/**
+ * Playlists the bot built from a voice request ("create a new kpop playlist of
+ * 30 songs"). The bot writes them; this section lists them live — one appears
+ * here the moment its build finishes — and lets anyone in the session queue
+ * one again or delete it. They are never edited here: Firestore rules let a
+ * client read and delete an AI playlist, not write one.
+ */
+export function AiPlaylists({ serverId }: Props) {
+  const [expanded, setExpanded] = useState(false);
+  const [playlists, setPlaylists] = useState<AiPlaylist[]>([]);
+  const [openPlaylist, setOpenPlaylist] = useState<string | null>(null);
+  const [actionMsg, setActionMsg] = useState("");
+
+  // Subscribed while collapsed too: the badge is how a user who just spoke
+  // the command sees that the playlist arrived.
+  useEffect(() => {
+    const unsub = onSnapshot(
+      collection(db, "servers", serverId, "aiPlaylists"),
+      (snap) => {
+        const docs = snap.docs.map(
+          (d) => ({ ...d.data(), name: d.id }) as AiPlaylist,
+        );
+        docs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setPlaylists(docs);
+      },
+      (e) => console.warn("AiPlaylists: listen failed", e),
+    );
+    return () => unsub();
+  }, [serverId]);
+
+  // Collapsing the section also closes whichever playlist was open in it.
+  function onExpandedChange(open: boolean) {
+    setExpanded(open);
+    if (!open) setOpenPlaylist(null);
+  }
+
+  function showMsg(msg: string) {
+    setActionMsg(msg);
+    setTimeout(() => setActionMsg(""), 3000);
+  }
+
+  async function loadPlaylist(p: AiPlaylist, mode: "add" | "replace") {
+    const tracks: Track[] = (p.tracks ?? []).map((t) => ({
+      title: t.title,
+      artist: t.artist ?? "",
+      url: t.url,
+      thumbnail: t.thumbnail ?? "",
+      duration: t.duration || 0,
+      requestedBy: getIdentityName(),
+    }));
+    if (tracks.length === 0) return;
+    if (mode === "replace") {
+      await updateDoc(doc(db, "servers", serverId), { queue: tracks });
+      showMsg(`Queue replaced with ${p.name}`);
+      return;
+    }
+    // Read at click time rather than from props: the queue this is appended
+    // to must be the current one, not the one from the last render.
+    const snap = await getDoc(doc(db, "servers", serverId));
+    const current: Track[] = snap.exists() ? snap.data().queue || [] : [];
+    await updateDoc(doc(db, "servers", serverId), {
+      queue: [...current, ...tracks],
+    });
+    showMsg(`Added ${tracks.length} tracks from ${p.name}`);
+  }
+
+  async function deletePlaylist(name: string) {
+    await deleteDoc(doc(db, "servers", serverId, "aiPlaylists", name));
+    if (openPlaylist === name) setOpenPlaylist(null);
+  }
+
+  return (
+    <Card>
+      <Collapsible open={expanded} onOpenChange={onExpandedChange}>
+        <CardHeader className="pb-3">
+          <CollapsibleTrigger className="flex w-full items-center gap-2">
+            <CardTitle className="flex items-center gap-2 text-lg">
+              <Sparkles className="h-4 w-4" />
+              AI Playlists
+            </CardTitle>
+            <Badge variant="secondary" className="ml-auto mr-2">
+              {playlists.length}
+            </Badge>
+            <ChevronDown
+              className={`h-4 w-4 text-muted-foreground transition-transform ${expanded ? "rotate-180" : ""}`}
+            />
+          </CollapsibleTrigger>
+        </CardHeader>
+        <CollapsibleContent>
+          <CardContent className="space-y-3 pt-0">
+            {actionMsg && (
+              <p className="text-xs text-muted-foreground" role="status">
+                {actionMsg}
+              </p>
+            )}
+            {playlists.length === 0 ? (
+              <div className="flex flex-col items-center justify-center py-4 text-center text-muted-foreground">
+                <Sparkles className="mb-1 h-6 w-6" />
+                <p className="text-sm">No AI playlists yet.</p>
+                <p className="text-xs">
+                  On the voice key, say “create a new kpop playlist of 30
+                  songs” or “create a playlist of most played songs”.
+                </p>
+              </div>
+            ) : (
+              <ul className="space-y-1">
+                {playlists.map((p) => {
+                  const isOpen = openPlaylist === p.name;
+                  const tracks = p.tracks ?? [];
+                  const meta = [
+                    `${tracks.length} tracks`,
+                    describeSource(p),
+                    formatCreated(p.createdAt),
+                  ].filter(Boolean);
+                  return (
+                    <li key={p.name}>
+                      <div className="flex items-center gap-2 rounded-md p-2 transition-colors hover:bg-muted/50">
+                        <button
+                          type="button"
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          aria-expanded={isOpen}
+                          onClick={() => setOpenPlaylist(isOpen ? null : p.name)}
+                        >
+                          {isOpen ? (
+                            <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
+                          ) : (
+                            <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                          )}
+                          <span className="min-w-0 flex-1 truncate">
+                            <span className="text-sm font-medium">{p.name}</span>
+                            <span className="ml-2 text-xs text-muted-foreground">
+                              {meta.join(" · ")}
+                            </span>
+                          </span>
+                        </button>
+                        <div className="flex gap-1">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            title="Add to queue"
+                            aria-label={`Add ${p.name} to queue`}
+                            onClick={() => loadPlaylist(p, "add")}
+                          >
+                            <ListPlus className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            title="Replace queue"
+                            aria-label={`Replace queue with ${p.name}`}
+                            onClick={() => loadPlaylist(p, "replace")}
+                          >
+                            <Replace className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="text-destructive hover:text-destructive"
+                            title="Delete playlist"
+                            aria-label={`Delete ${p.name}`}
+                            onClick={() => deletePlaylist(p.name)}
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </Button>
+                        </div>
+                      </div>
+                      {isOpen && (
+                        <ResizableList defaultHeight={200} minHeight={80} maxHeight={400}>
+                          <ul className="ml-6 space-y-0.5">
+                            {tracks.map((t, i) => {
+                              const artwork = safeArtworkUrl(t.thumbnail);
+                              return (
+                                <li
+                                  key={`${t.url}-${i}`}
+                                  className="flex items-center gap-2 rounded p-1.5"
+                                >
+                                  <span className="w-5 text-right text-xs text-muted-foreground/60">
+                                    {i + 1}.
+                                  </span>
+                                  {artwork ? (
+                                    <img
+                                      src={artwork}
+                                      alt=""
+                                      className="h-7 w-7 shrink-0 rounded object-cover"
+                                    />
+                                  ) : (
+                                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-muted">
+                                      <Music className="h-3 w-3 text-muted-foreground" />
+                                    </div>
+                                  )}
+                                  <div className="min-w-0 flex-1">
+                                    <p className="truncate text-sm">{t.title}</p>
+                                    <p className="truncate text-xs text-muted-foreground">
+                                      {t.artist}
+                                      {t.duration > 0 && ` — ${formatDuration(t.duration)}`}
+                                    </p>
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </ResizableList>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </CardContent>
+        </CollapsibleContent>
+      </Collapsible>
+    </Card>
+  );
+}

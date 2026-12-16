@@ -220,6 +220,64 @@ class ServerRepository:
     async def delete_playlist(self, server_id: str, name: str) -> None:
         await self._run(self._delete_playlist, server_id, name)
 
+    # ── AI playlists ────────────────────────────────────────────────────
+    # Playlists the bot built from a voice request. Their own subcollection
+    # rather than rows in `playlists`: the dashboard lists them in a separate
+    # section, they carry fields `playlists` is not allowed to hold (see
+    # validPlaylist in firestore.rules), and clients can read and delete them
+    # but never write one.
+
+    def _save_ai_playlist(self, server_id: str, name: str, data: dict) -> None:
+        (self.db.collection("servers").document(server_id)
+         .collection("aiPlaylists").document(name).set({
+             **data,
+             "name": name,
+             "createdAt": firestore.SERVER_TIMESTAMP,
+         }))
+
+    async def save_ai_playlist(self, server_id: str, name: str, data: dict) -> None:
+        await self._run(self._save_ai_playlist, server_id, name, data)
+
+    def _list_ai_playlists(self, server_id: str) -> list:
+        docs = (self.db.collection("servers").document(server_id)
+                .collection("aiPlaylists").stream())
+        return [{**(d.to_dict() or {}), "name": d.id} for d in docs]
+
+    async def list_ai_playlists(self, server_id: str) -> list:
+        return await self._run(self._list_ai_playlists, server_id)
+
+    # Candidate pools per topic, and the per-server daily search count. Both
+    # are bot-only bookkeeping: no rule grants a client any access to them
+    # (firestore.rules ends in a deny-all).
+
+    def _get_topic_pool(self, key: str) -> dict | None:
+        doc = self.db.collection("aiTopicPools").document(key).get()
+        return doc.to_dict() if doc.exists else None
+
+    async def get_topic_pool(self, key: str) -> dict | None:
+        return await self._run(self._get_topic_pool, key)
+
+    def _save_topic_pool(self, key: str, data: dict) -> None:
+        self.db.collection("aiTopicPools").document(key).set(data)
+
+    async def save_topic_pool(self, key: str, data: dict) -> None:
+        await self._run(self._save_topic_pool, key, data)
+
+    def _get_ai_usage(self, server_id: str) -> dict | None:
+        doc = self.db.collection("aiUsage").document(server_id).get()
+        return doc.to_dict() if doc.exists else None
+
+    async def get_ai_usage(self, server_id: str) -> dict | None:
+        return await self._run(self._get_ai_usage, server_id)
+
+    def _set_ai_usage(self, server_id: str, day: str, searches: int) -> None:
+        self.db.collection("aiUsage").document(server_id).set(
+            {"day": day, "searches": searches}
+        )
+
+    async def set_ai_usage(self, server_id: str, day: str, searches: int) -> None:
+        await self._run(self._set_ai_usage, server_id, day, searches)
+
     # ── history ─────────────────────────────────────────────────────────
 
     def _save_history(
@@ -315,6 +373,22 @@ class ServerRepository:
 
     async def log_music(self, server_id: str, track: dict) -> None:
         await self._run(self._log_music, server_id, track)
+
+    def _music_history(self, server_id: str, field: str, limit: int) -> list:
+        docs = (self.db.collection("servers").document(server_id)
+                .collection("musicHistory")
+                .order_by(field, direction=firestore.Query.DESCENDING)
+                .limit(limit).stream())
+        return [d.to_dict() or {} for d in docs]
+
+    async def music_history_top(self, server_id: str, limit: int) -> list:
+        """Most-started tracks first. `playCount` counts starts, so a track
+        that was skipped still counted."""
+        return await self._run(self._music_history, server_id, "playCount", limit)
+
+    async def music_history_recent(self, server_id: str, limit: int) -> list:
+        """Most recently played first: `addedAt` is rewritten on every play."""
+        return await self._run(self._music_history, server_id, "addedAt", limit)
 
     # ── control tokens ──────────────────────────────────────────────────
 

@@ -48,11 +48,17 @@ class DispatchResult:
 
 
 class VoiceIntentDispatcher:
-    def __init__(self, service: Any, repo: Any, announcer: Any) -> None:
+    def __init__(
+        self, service: Any, repo: Any, announcer: Any,
+        playlist_builder: Any = None,
+    ) -> None:
         # The SAME Announcer instance the announce endpoint uses (core/bot.py
         # constructs one and hands it to both): the 10 s window is shared, so
         # a voice announce cools down the Post key and vice versa.
         self.service, self.repo, self.announcer = service, repo, announcer
+        # jacky.ai_playlist.AiPlaylistBuilder, or None when the feature is
+        # not wired — create_playlist then reports itself unavailable.
+        self.playlist_builder = playlist_builder
 
     async def dispatch_all(
         self, guild_id: int, actions: list[Action]
@@ -108,7 +114,22 @@ class VoiceIntentDispatcher:
             return await self._announce(guild_id, kind)
         if kind == "open_dashboard":
             return await self._open_dashboard(sid)
+        if kind == "create_playlist":
+            return self._create_playlist(guild_id, action)
         return DispatchResult(False, "Unknown command")
+
+    def _create_playlist(self, guild_id: int, action: Action) -> DispatchResult:
+        """Hand the request to the builder and answer at once. Building takes
+        a web search and dozens of track lookups — longer than a key press
+        may wait — so the result arrives as a post in the text channel."""
+        if self.playlist_builder is None:
+            return DispatchResult(False, "AI playlists are unavailable")
+        accepted, detail = self.playlist_builder.start(guild_id, action)
+        # The topic as spoken, or the source for a history playlist, so the
+        # history row says what was asked for.
+        return DispatchResult(
+            accepted, detail, log_arg=action.query or action.source,
+        )
 
     async def _announce(self, guild_id: int, kind: str) -> DispatchResult:
         """One call into the shared Announcer; render the outcome as a
@@ -206,7 +227,13 @@ class VoiceIntentDispatcher:
         self, guild_id: int, sid: str, action: Action
     ) -> DispatchResult:
         wanted = normalize_playlist_name(action.name)
-        saved = await self.repo.list_playlists(sid)
+        # Saved playlists first, then the AI-built ones: a name is unique
+        # across both (AiPlaylistBuilder never reuses one), so the order only
+        # matters for playlists created before that guarantee existed.
+        saved = [
+            *await self.repo.list_playlists(sid),
+            *await self.repo.list_ai_playlists(sid),
+        ]
         match = next(
             (p for p in saved if normalize_playlist_name(p.get("name", "")) == wanted),
             None,

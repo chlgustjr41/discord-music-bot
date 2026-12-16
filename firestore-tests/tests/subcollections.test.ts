@@ -5,6 +5,7 @@
  *   playlists       bot + dashboard   read, create, update, delete (bounded)
  *   commandHistory  bot writes        dashboard reads + deletes rows
  *   musicHistory    bot writes        dashboard reads + deletes rows
+ *   aiPlaylists     bot writes        dashboard reads + deletes playlists
  *   dragStats       dashboard only    read; +1 per write; no delete
  *   memberStats     dashboard only    read; keyed by uid / browser id
  *   history         bot only          nothing for clients
@@ -88,7 +89,15 @@ describe("subcollections — only the named ones exist for clients", () => {
     }
   });
 
-  it.each(["commandHistory", "musicHistory", "playlists", "memberStats", "dragStats", "history"])(
+  it.each([
+    "commandHistory",
+    "musicHistory",
+    "aiPlaylists",
+    "playlists",
+    "memberStats",
+    "dragStats",
+    "history",
+  ])(
     "no cross-server sweep: collection-group query on %s is denied",
     async (name) => {
       await assertFails(getDocs(collectionGroup(anon(), name)));
@@ -340,6 +349,48 @@ describe("musicHistory", () => {
       updateDoc(doc(sub(db(), "musicHistory"), ids[0]), { thumbnail: "https://evil.example/t.gif" }),
     );
     await assertFails(updateDoc(doc(sub(db(), "musicHistory"), ids[0]), { playCount: 1_000_000 }));
+  });
+});
+
+// ── aiPlaylists ───────────────────────────────────────────────────────────
+
+describe("aiPlaylists", () => {
+  const built = (name: string) => ({
+    name,
+    tracks: [track(1), track(2)],
+    createdBy: "AI",
+    createdAt: serverTimestamp(),
+    topic: "kpop",
+    source: "web",
+    language: "en",
+    requestedCount: 20,
+  });
+
+  beforeEach(async () => {
+    for (const name of ["kpop", "kpop 2"]) {
+      await setDoc(doc(sub(admin(), "aiPlaylists"), name), built(name));
+    }
+  });
+
+  it("AiPlaylists.tsx: live query of the whole section", async () => {
+    const snap = await assertSucceeds(firstSnapshot(query(sub(anon(), "aiPlaylists"))));
+    expect(snap.size).toBe(2);
+  });
+
+  it("AiPlaylists.tsx: delete one", async () => {
+    await assertSucceeds(deleteDoc(doc(sub(anon(), "aiPlaylists"), "kpop")));
+  });
+
+  it.each([
+    ["signed out", () => anon()],
+    ["signed in", () => asUser("mallory")],
+  ])("one cannot be forged or edited (%s)", async (_who, db) => {
+    await assertFails(setDoc(doc(sub(db(), "aiPlaylists"), "forged"), built("forged")));
+    await assertFails(addDoc(sub(db(), "aiPlaylists"), built("forged")));
+    await assertFails(
+      updateDoc(doc(sub(db(), "aiPlaylists"), "kpop"), { tracks: [track(9)] }),
+    );
+    await assertFails(updateDoc(doc(sub(db(), "aiPlaylists"), "kpop"), { createdBy: "Mallory" }));
   });
 });
 

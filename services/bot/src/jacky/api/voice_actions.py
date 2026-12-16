@@ -16,6 +16,16 @@ MAX_ACTIONS = 5
 MAX_SKIP = 10
 PLACEMENTS = ("now", "next", "end")
 LOOP_MODES = ("off", "track", "queue")
+# Where an AI-built playlist's songs come from. "web" is a curated web search
+# on a topic; the two history sources are plain Firestore reads with no model
+# call at all; "taste" is a web search steered by the server's play history.
+PLAYLIST_SOURCES = ("web", "history_top", "history_recent", "taste")
+_HISTORY_SOURCES = ("history_top", "history_recent")
+DEFAULT_PLAYLIST_COUNT = 20
+MAX_PLAYLIST_COUNT = 50
+# A topic is a few spoken words. The cap bounds what one utterance can put
+# into a prompt and into a Firestore document id derived from it.
+MAX_TOPIC_CHARS = 80
 
 _VERBS = (
     "play", "playlist", "skip", "pause", "resume",
@@ -26,6 +36,11 @@ _VERBS = (
     # 2026-08-14-voice-announce-unification-design) and are argument-free.
     "now_playing", "session_info", "queue_info", "status_info",
     "open_dashboard",
+    # ADDITIVE, like everything above: it writes a NEW document under a name
+    # nothing else holds (jacky/ai_playlist.py de-duplicates), and appends to
+    # the queue. It can cost money, which is why enforce_intent gates it on
+    # words the user actually said rather than on the model's say-so.
+    "create_playlist",
 )
 _NEEDS_QUERY = ("play",)
 _NEEDS_NAME = ("playlist",)
@@ -41,6 +56,11 @@ class Action:
     level: int | None = None
     delta: int | None = None
     mode: str = "off"
+    # create_playlist only. `language` is not model output: enforce_intent
+    # stamps it with the code the transcript was produced in, so the builder
+    # searches in the language the user spoke.
+    source: str = "web"
+    language: str = "en"
 
 
 ACTION_SCHEMA = {
@@ -55,7 +75,7 @@ ACTION_SCHEMA = {
                 "additionalProperties": False,
                 "required": [
                     "action", "query", "name", "placement",
-                    "count", "level", "delta", "mode",
+                    "count", "level", "delta", "mode", "source",
                 ],
                 "properties": {
                     "action": {"type": "string", "enum": list(_VERBS)},
@@ -71,6 +91,7 @@ ACTION_SCHEMA = {
                     "level": {"type": ["integer", "null"]},
                     "delta": {"type": ["integer", "null"]},
                     "mode": {"type": "string", "enum": list(LOOP_MODES)},
+                    "source": {"type": "string", "enum": list(PLAYLIST_SOURCES)},
                 },
             },
         }
@@ -85,11 +106,28 @@ def _clamp(value, low: int, high: int, default: int) -> int:
         return default
 
 
+def _playlist_count(value) -> int:
+    """How many songs a created playlist holds.
+
+    0 (or anything unusable) means "no number was said" and becomes the
+    default — the schema has no optional fields, so the model reports the
+    absence of a count as 0 rather than omitting it.
+    """
+    try:
+        count = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_PLAYLIST_COUNT
+    if count <= 0:
+        return DEFAULT_PLAYLIST_COUNT
+    return min(MAX_PLAYLIST_COUNT, count)
+
+
 def validate_actions(raw) -> list[Action]:
     """Drop anything not in the vocabulary; clamp every number. Never raises."""
     if not isinstance(raw, list):
         return []
     out: list[Action] = []
+    creating = False
     for entry in raw:
         if not isinstance(entry, dict):
             continue
@@ -101,6 +139,28 @@ def validate_actions(raw) -> list[Action]:
         if verb in _NEEDS_QUERY and not query:
             continue
         if verb in _NEEDS_NAME and not name:
+            continue
+        if verb == "create_playlist":
+            # ONE per utterance: each can cost a paid search, and a model
+            # that repeats itself must not multiply the bill.
+            if creating:
+                continue
+            source = entry.get("source")
+            source = source if source in PLAYLIST_SOURCES else "web"
+            query = query[:MAX_TOPIC_CHARS].strip()
+            # A web search needs something to search for. The history and
+            # taste sources read the server's own plays, so no topic is fine.
+            if source == "web" and not query:
+                continue
+            creating = True
+            out.append(Action(
+                action=verb,
+                query=query,
+                count=_playlist_count(entry.get("count")),
+                source=source,
+            ))
+            if len(out) == MAX_ACTIONS:
+                break
             continue
         placement = entry.get("placement")
         mode = entry.get("mode")
@@ -189,6 +249,61 @@ def _said_play(transcript: str, language: str) -> bool:
     return bool(set(_WORD.findall(lowered)) & set(verbs))
 
 
+# Words that ASK for a new playlist, and words that NAME the thing asked for,
+# per language. create_playlist survives enforce_intent only when the
+# transcript holds one of each: the model classifies, but structure decides
+# whether a request that can spend money and queue twenty tracks was made.
+#
+# "recommend"/"추천" are here because that is how the request is ordinarily
+# phrased ("케이팝 플레이리스트 추천해줘"); on their own they do nothing — a
+# playlist word is still required, and the model must still have chosen the
+# verb.
+_CREATE_WORDS = {
+    "en": ("create", "make", "new", "generate", "build", "recommend"),
+    "ko": ("만들", "생성", "새로운", "새 ", "추천", "짜줘", "짜 줘"),
+    "ja": ("作って", "作成", "つくって", "新しい", "おすすめ"),
+    "es": ("crea", "crear", "haz", "hacer", "genera", "nueva", "nuevo", "recomienda"),
+    "fr": ("crée", "cree", "créer", "creer", "fais", "génère", "nouvelle",
+           "nouveau", "recommande"),
+    "de": ("erstelle", "erstellen", "mach", "mache", "neue", "neuen", "neu",
+           "empfiehl"),
+    "zh": ("创建", "創建", "新建", "建立", "生成", "做一个", "做一個", "推荐", "推薦"),
+}
+# "playlist" is listed for every language: it is a loanword people say as-is,
+# and transcribers routinely keep it in Latin script inside a foreign
+# sentence.
+_PLAYLIST_WORDS = {
+    "en": ("playlist", "mix"),
+    "ko": ("플레이리스트", "재생목록", "재생 목록", "플리", "리스트", "playlist"),
+    "ja": ("プレイリスト", "再生リスト", "playlist"),
+    "es": ("playlist", "lista"),
+    "fr": ("playlist", "liste"),
+    "de": ("playlist", "wiedergabeliste", "liste"),
+    "zh": ("播放列表", "播放清单", "播放清單", "歌单", "歌單", "playlist"),
+}
+
+
+def _said_any(transcript: str, language: str, table: dict) -> bool:
+    """Same matching rule as _said_play: whole words for Latin scripts,
+    substrings for the languages written without spaces — and an unlisted
+    language degrades to "assume they did" for the reason given there."""
+    words = table.get(language)
+    if words is None:
+        return True
+    lowered = transcript.lower()
+    if language in _SUBSTRING_LANGUAGES:
+        return any(word in lowered for word in words)
+    return bool(set(_WORD.findall(lowered)) & set(words))
+
+
+def said_create_playlist(transcript: str, language: str) -> bool:
+    """Did the user ask, in words, for a new playlist to be made?"""
+    return (
+        _said_any(transcript, language, _CREATE_WORDS)
+        and _said_any(transcript, language, _PLAYLIST_WORDS)
+    )
+
+
 def enforce_intent(
     actions: list[Action], transcript: str, language: str = "en"
 ) -> list[Action]:
@@ -211,12 +326,31 @@ def enforce_intent(
     grammar's own playlist table keys off, and mistaking a foreign word for
     "playlist" would route a real search to a playlist lookup that then finds
     nothing. The placement rule is the one with a silent failure mode.
+
+    And a third, for `create_playlist`:
+
+    - it is DROPPED unless the transcript contains both a create word and a
+      playlist word in `language` (said_create_playlist). It is the one verb
+      that spends money, so it is never taken on the model's word alone;
+    - when one survives, every `play`/`playlist` action beside it is dropped.
+      The created playlist is queued by the builder when it is ready, and a
+      sibling action could only be the model restating "…and play it" as a
+      search for, or a lookup of, a playlist that does not exist yet;
+    - it is stamped with `language`, which the builder searches in.
     """
     said_play = _said_play(transcript, language)
     said_playlist = "playlist" in set(_WORD.findall(transcript.lower()))
+    may_create = said_create_playlist(transcript, language)
+    creating = may_create and any(a.action == "create_playlist" for a in actions)
 
     out: list[Action] = []
     for action in actions:
+        if action.action == "create_playlist":
+            if may_create:
+                out.append(replace(action, language=language))
+            continue
+        if creating and action.action in _INTERRUPTING:
+            continue
         if action.action not in _INTERRUPTING:
             out.append(action)
             continue

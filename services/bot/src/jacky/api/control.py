@@ -62,6 +62,8 @@ _LOG_COMMAND_FOR = {
     "queue_info": "queue",
     "status_info": "status",
     # open_dashboard has no j! equivalent — it logs under its own name.
+    # Neither has create_playlist; "aiplaylist" reads better in a history row.
+    "create_playlist": "aiplaylist",
 }
 
 
@@ -95,6 +97,8 @@ def _describe_action(action: Any) -> str:
         parts.append(f"delta {action.delta:+d}")
     if action.action == "loop":
         parts.append(action.mode)
+    if action.action == "create_playlist":
+        parts.append(action.source)
     return f"{action.action}({', '.join(parts)})" if parts else action.action
 
 

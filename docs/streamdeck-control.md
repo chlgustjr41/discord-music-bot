@@ -100,7 +100,9 @@ Once signed in, their authentication persists across restarts and key changes.
   | `play <song>` | **Interrupts** and plays it now |
   | `play <song> next` | Front of the queue, without interrupting |
   | `add <song>` / `queue <song>` | Appends to the end |
-  | `play playlist <name>`, `add playlist <name>`, `<…> next` | Same three placements, for a **saved** playlist |
+  | `play playlist <name>`, `add playlist <name>`, `<…> next` | Same three placements, for a **saved** playlist (or an AI playlist, by its name) |
+  | `create a new kpop playlist of 30 songs`, `make a 2000s rock mix` | **Builds** a playlist from a web search and queues it — see *AI playlists* below |
+  | `create a playlist of most played songs` / `…recently played songs` | Builds one from this server's play history (no AI call) |
   | `skip`, `next`, `next song`, `skip two` | Skip one or several |
   | `pause`, `resume`, `continue`, `stop` | Stop-like speech **pauses** |
   | `louder` / `quieter`, `volume up` / `down`, `volume 40` | Relative or absolute |
@@ -126,7 +128,41 @@ Once signed in, their authentication persists across restarts and key changes.
     not merely requested of it.
   - **"playlist" always means a saved session playlist**, never a YouTube
     search. Say `play playlist chill` and you get the playlist you saved with
-    `j!playlist save`, never a search for the words "playlist chill".
+    `j!playlist save`, never a search for the words "playlist chill". The one
+    exception is asking for a *new* one to be made, below.
+
+  **AI playlists.** Ask for a playlist to be **created** — the request must
+  contain a create word (`create`, `make`, `new`, `generate`, `recommend`;
+  Korean `만들어`, `추천`, …) *and* a playlist word (`playlist`, `mix`;
+  `플레이리스트`, `재생목록`, …). That pairing is checked server-side after
+  the model, so a misheard phrase cannot start a build on the model's say-so.
+
+  - *Topic* playlists ("kpop", "2000s rock", "잔잔한 발라드") come from one
+    AI call with web search; each suggested song is then looked up on YouTube
+    and only real matches are kept. Say a number for the size (default 20,
+    at most 50).
+  - *"Most played"* and *"recently played"* come straight from the server's
+    music history: no AI call, no cost.
+  - *"…based on what we usually play"* gives the AI the server's history as a
+    taste signal — track titles and artists only, never who requested them.
+  - The key answers at once ("Creating kpop playlist…"). When the build
+    finishes, the bot posts in the text channel, **adds the playlist to the
+    end of the queue** (starting playback if nothing is playing — it never
+    interrupts), and the playlist appears in the dashboard's **AI Playlists**
+    section, where it can be queued again or deleted. `play playlist <name>`
+    works for it too.
+  - Works in every Voice-key language. Set the key's language to Korean and
+    the request is transcribed in Korean, searched in Korean sources, and the
+    playlist is named in Korean.
+  - Songs are pooled per topic, so asking for the same topic again is usually
+    free and draws the songs you have heard least. A pool is topped up with a
+    fresh search when it is a week old, after three playlists, or when it is
+    too small for the size asked for.
+  - **Cost and limits:** about $0.01–0.02 per web search, capped by
+    `AI_PLAYLIST_DAILY_SEARCHES` (default 20 per server per day). When the cap
+    is reached, topics that already have a pool still work. One build runs
+    per server at a time. `OPENAI_PLAYLIST_MODEL` picks the model (default
+    `gpt-4o-mini`).
 
   Note that "next" means two different things and position settles it:
   *leading* "next" is a skip (`next song` skips), *trailing* "next" is
@@ -156,7 +192,9 @@ Once signed in, their authentication persists across restarts and key changes.
   played. Up to 5 actions run per utterance, in order; if one fails the rest
   still run and the key reports "2 of 3 done".
 
-  **Nothing can be deleted by voice.** The action vocabulary the model is
+  **Nothing can be deleted by voice.** Creating an AI playlist only ever
+  adds: it is saved under a name nothing else uses (`kpop`, then `kpop 2`),
+  so it cannot overwrite a playlist. The action vocabulary the model is
   constrained to has no verb for removing a playlist, history, or a session,
   and the server re-validates every action against that vocabulary before
   running it — so no phrasing, accidental or adversarial, can produce a

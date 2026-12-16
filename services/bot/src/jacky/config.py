@@ -23,6 +23,8 @@ class Settings:
     openai_api_key: str
     openai_stt_model: str
     openai_intent_model: str
+    openai_playlist_model: str
+    ai_playlist_daily_searches: int
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -61,6 +63,14 @@ class Settings:
             ),
             openai_intent_model=(
                 os.environ.get("OPENAI_INTENT_MODEL") or "gpt-4o-mini"
+            ),
+            openai_playlist_model=(
+                os.environ.get("OPENAI_PLAYLIST_MODEL") or "gpt-4o-mini"
+            ),
+            # Paid web searches per server per UTC day. 0 turns web-searched
+            # playlists off while leaving the free history ones working.
+            ai_playlist_daily_searches=max(
+                0, int(os.environ.get("AI_PLAYLIST_DAILY_SEARCHES") or "20")
             ),
         )
 

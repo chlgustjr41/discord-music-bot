@@ -11,6 +11,7 @@ import { Queue } from "./Queue";
 import { PlaybackControls } from "./PlaybackControls";
 import { SearchPanel } from "./SearchPanel";
 import { PlaylistManager } from "./PlaylistManager";
+import { AiPlaylists } from "./AiPlaylists";
 import { CommandHistory } from "./CommandHistory";
 import { MusicHistory } from "./MusicHistory";
 import { StatsPanel } from "./StatsPanel";
@@ -264,6 +265,7 @@ function DashboardView({ sessionCode }: { sessionCode: string | undefined }) {
         searchQuery={state.searchQuery}
         searchPlaylistName={state.searchPlaylistName}
       />
+      <AiPlaylists serverId={serverId} />
       <StatsPanel serverId={serverId} />
       <MusicHistory serverId={serverId} />
       <CommandHistory serverId={serverId} />
