@@ -84,7 +84,7 @@ def test_schema_declares_the_closed_vocabulary():
         "play", "playlist", "skip", "pause", "resume",
         "volume", "shuffle", "clear_queue", "loop",
         "now_playing", "session_info", "queue_info", "status_info",
-        "open_dashboard",
+        "open_dashboard", "create_playlist",
     }
     assert not any("delete" in v or "remove" in v for v in verbs)
 

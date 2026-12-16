@@ -39,6 +39,38 @@ class FakeRepo:
     async def delete_playlist(self, sid, name):
         self.playlists.get(sid, {}).pop(name, None)
 
+    # ── AI playlists (attributes created lazily so every existing test's
+    # FakeRepo keeps its exact shape) ─────────────────────────────────────
+
+    async def save_ai_playlist(self, sid, name, data):
+        self.__dict__.setdefault("ai_playlists", {}).setdefault(sid, {})[name] = {
+            **data, "name": name,
+        }
+
+    async def list_ai_playlists(self, sid):
+        return list(self.__dict__.get("ai_playlists", {}).get(sid, {}).values())
+
+    async def get_topic_pool(self, key):
+        return self.__dict__.get("topic_pools", {}).get(key)
+
+    async def save_topic_pool(self, key, data):
+        self.__dict__.setdefault("topic_pools", {})[key] = data
+
+    async def get_ai_usage(self, sid):
+        return self.__dict__.get("ai_usage", {}).get(sid)
+
+    async def set_ai_usage(self, sid, day, searches):
+        self.__dict__.setdefault("ai_usage", {})[sid] = {
+            "day": day, "searches": searches,
+        }
+
+    async def music_history_top(self, sid, limit):
+        return list(self.__dict__.get("music_rows", {}).get(sid, []))[:limit]
+
+    async def music_history_recent(self, sid, limit):
+        rows = list(self.__dict__.get("music_rows", {}).get(sid, []))
+        return list(reversed(rows))[:limit]
+
     async def init_state(self, sid):
         self.states.setdefault(sid, {
             "sessionCode": None, "currentTrack": None, "queue": [],

@@ -125,6 +125,8 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_STT_MODEL: ${OPENAI_STT_MODEL:-}
       OPENAI_INTENT_MODEL: ${OPENAI_INTENT_MODEL:-}
+      OPENAI_PLAYLIST_MODEL: ${OPENAI_PLAYLIST_MODEL:-}
+      AI_PLAYLIST_DAILY_SEARCHES: ${AI_PLAYLIST_DAILY_SEARCHES:-}
     volumes:
       # Bind-mounted read-only, and the process runs as uid 10001 (see
       # services/bot/Dockerfile) — so the HOST file must be readable by that

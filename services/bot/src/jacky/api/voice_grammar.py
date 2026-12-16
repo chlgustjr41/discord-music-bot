@@ -32,7 +32,11 @@ from jacky.api.voice_actions import Action
 
 _PUNCT = re.compile(r"[^\w\s]")
 _WS = re.compile(r"\s+")
-_NON_ALNUM = re.compile(r"[^a-z0-9]")
+# Unicode-aware: \W is "not a letter or digit in ANY script". The ASCII class
+# this replaced reduced every Korean or Japanese name to the empty string, so
+# all such playlists compared equal and a spoken name matched whichever one
+# was listed first.
+_NON_ALNUM = re.compile(r"[\W_]")
 _WORD = re.compile(r"[a-z0-9]+")
 
 
@@ -143,6 +147,9 @@ _VOCABULARY = frozenset({
     "resume", "continue", "unpause", "volume", "louder", "quieter", "up",
     "down", "shuffle", "clear", "session", "code", "dashboard", "playing",
     "repeat", "loop", "track", "song",
+    # Hints for the reasoning layer only — the grammar itself never resolves
+    # a playlist creation (the topic and count need a model to extract).
+    "create", "make", "new", "mix", "recommend",
 })
 
 

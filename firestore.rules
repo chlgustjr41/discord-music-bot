@@ -198,6 +198,17 @@ service cloud.firestore {
         allow create, update: if false;
       }
 
+      // Playlists the bot built from a voice request ("create a new kpop
+      // playlist"). Written by the bot only; the dashboard's "AI Playlists"
+      // section lists them, loads them into the queue (a write to the
+      // server document, not here) and can delete one. A client can never
+      // create or edit one, so what is listed is what the bot built.
+      match /aiPlaylists/{name} {
+        allow read: if isSnowflake(serverId);
+        allow delete: if isSnowflake(serverId);
+        allow create, update: if false;
+      }
+
       // "Most dragged" leaderboard. Written only by the dashboard, one
       // increment per drag. The id is derived from the track URL by the
       // client (see logDrag in frontend/src/components/Queue.tsx).
