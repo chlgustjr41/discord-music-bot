@@ -45,6 +45,9 @@ export interface ServerState {
   searchQuery?: string | null;
   searchResults?: SearchResult[];
   searchPlaylistName?: string | null;
+  // Where the Listen button sends its clips. Bot-owned: absent or null when
+  // voice is off, and not a field clients can write (firestore.rules).
+  webVoiceUrl?: string | null;
   serverName?: string;
   serverIcon?: string;
 }

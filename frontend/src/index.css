@@ -201,3 +201,15 @@
   }
   .dream-pop { animation: none; opacity: 0; }
 }
+
+/* ── AI Listen button (components/VoiceListen.tsx) ─────────────────────────
+   While recording, the button breathes a soft halo. Kept within 8px so it
+   never reaches the status text beside it. */
+@keyframes voice-live {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(29, 245, 192, 0.45); }
+  50% { box-shadow: 0 0 0 8px rgba(29, 245, 192, 0); }
+}
+.voice-live { animation: voice-live 1.4s ease-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .voice-live { animation: none; box-shadow: 0 0 0 3px rgba(29, 245, 192, 0.45); }
+}

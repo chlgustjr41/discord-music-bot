@@ -38,6 +38,7 @@ SETTINGS_BASE = dict(
     openai_intent_model="gpt-4o-mini",
     openai_playlist_model="gpt-4o-mini",
     ai_playlist_daily_searches=20,
+    web_voice_daily_limit=300,
 )
 
 

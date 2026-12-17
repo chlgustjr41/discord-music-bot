@@ -32,6 +32,20 @@ EXTENSIONS = [
 ]
 
 
+def dashboard_origins(settings: Settings) -> set[str]:
+    """Origins the dashboard is served from, for the web voice route's CORS
+    check: the configured WEB_APP_URL, plus the two addresses Firebase
+    Hosting gives every project whether or not a custom domain is set."""
+    origins = {settings.web_app_url.rstrip("/")}
+    try:
+        project = firebase_admin.get_app().project_id
+    except ValueError:      # no Firebase app (tests)
+        project = None
+    if project:
+        origins |= {f"https://{project}.web.app", f"https://{project}.firebaseapp.com"}
+    return origins
+
+
 class ChannelNotifier:
     """Routes PlayerService notifications to the guild's session text channel."""
 
@@ -230,6 +244,8 @@ class JackyBot(commands.Bot):
                 token_store=self.token_store, limiter=SlidingWindow(),
                 transcriber=transcriber, interpreter=interpreter,
                 voice_dispatcher=voice_dispatcher, announcer=announcer,
+                web_origins=dashboard_origins(self.settings),
+                web_voice_daily_limit=self.settings.web_voice_daily_limit,
             )
         self._health_runner = await start_health_server(
             self, self.service, self.settings.health_port, app=health_app

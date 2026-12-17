@@ -270,6 +270,18 @@ Once signed in, their authentication persists across restarts and key changes.
   readable by anyone with the session dashboard; the audio itself is never
   written to disk on either the plugin or the server, and the transcript is
   never written to container logs.
+- **The same voice commands from the dashboard.** The session dashboard has
+  an **AI Listen** button under the playback controls. Press it, wait for
+  the two-note tone, speak, press again (or let it stop at 15 seconds;
+  Escape cancels). It records from the microphone of the device showing the
+  dashboard — the bot does not listen to the Discord voice channel. Opening
+  a microphone takes a moment, so the button never says "Listening…" until
+  recording has really begun: the tone plays once the microphone is live and
+  recording starts as it ends. Everything in this section applies to it
+  unchanged — same grammar, same reasoning layer, same rules. It is
+  authorised by the session code rather than a Discord sign-in, so it is
+  rationed: a few requests a minute per session and `WEB_VOICE_DAILY_LIMIT`
+  per day (default 300; 0 removes the button).
 - Voice needs `OPENAI_API_KEY` on the bot. Without it the key reports
   "Voice off" (the route answers 503) — everything else keeps working. The
   same key covers both transcription and interpretation; no second credential.

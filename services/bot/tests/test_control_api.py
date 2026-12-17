@@ -304,6 +304,11 @@ async def test_all_control_routes_require_auth(client):
         path = info.get("path") or info.get("formatter") or ""
         if not path.startswith("/control/"):
             continue
+        if path == "/control/web-voice":
+            # The dashboard's route has no bearer token to demand: it is
+            # authorised by session code and refuses differently (403 without
+            # an allowed origin). tests/test_web_voice.py is its own sweep.
+            continue
         for route in resource:  # includes aiohttp's implicit HEAD for GETs
             resp = await client.request(route.method, path)
             assert resp.status == 401, f"{route.method} {path}"
