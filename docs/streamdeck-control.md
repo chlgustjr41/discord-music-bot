@@ -285,6 +285,17 @@ Once signed in, their authentication persists across restarts and key changes.
   authorised by the session code rather than a Discord sign-in, so it is
   rationed: a few requests a minute per session and `WEB_VOICE_DAILY_LIMIT`
   per day (default 300; 0 removes the button).
+
+  Beside the button is a **Search effort** setting, used only when a request
+  creates a playlist: **Quick** (one web search, light checks), **Balanced**
+  (up to two, each song checked — the default, and what the Stream Deck key
+  uses) and **Thorough** (up to four searches from more than one angle, with
+  every song verified against what you asked for — year, kind of artist,
+  mood). The AI is given your exact words to work the requirements out
+  from, and the playlist's record shows the effort used, the requirements
+  it checked against, and its reasoning. Each search is about a cent and
+  counts toward `AI_PLAYLIST_DAILY_SEARCHES`. A topic already searched at a
+  lower effort is searched again the first time a higher one is asked for.
 - Voice needs `OPENAI_API_KEY` on the bot. Without it the key reports
   "Voice off" (the route answers 503) — everything else keeps working. The
   same key covers both transcription and interpretation; no second credential.

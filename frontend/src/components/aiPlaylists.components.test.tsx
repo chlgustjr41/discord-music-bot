@@ -39,6 +39,9 @@ const WEB_LOG: AiLogEntry[] = [
       "Read the request as current K-pop hits, 30 songs.",
       "Searched the Melon weekly chart and kept the top entries.",
     ],
+    criteria: ["K-pop", "released in 2026"],
+    effort: "thorough",
+    searches: 3,
     found: 64,
     added: 64,
     taste: false,
@@ -86,6 +89,25 @@ describe("AiBuildRecord", () => {
     expect(screen.getByText(/You said:/).parentElement).toHaveTextContent(
       "You said: “create a new kpop playlist of 30 songs”",
     );
+  });
+
+  it("shows the effort the search ran at and what each song was checked against", () => {
+    render(<AiBuildRecord playlist={playlist()} />);
+    expect(
+      screen.getByText("Search effort: Thorough — up to four searches, every song verified"),
+    ).toBeInTheDocument();
+    const list = screen.getByText("Checked every song against").nextElementSibling!;
+    expect(within(list as HTMLElement).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "K-pop",
+      "released in 2026",
+    ]);
+  });
+
+  it("says nothing about effort or checks for a record that has none", () => {
+    const log = [{ ...(WEB_LOG[0] as object), effort: undefined, criteria: undefined }] as AiLogEntry[];
+    render(<AiBuildRecord playlist={playlist({ log })} />);
+    expect(screen.queryByText(/Search effort:/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Checked every song against")).not.toBeInTheDocument();
   });
 
   it("shows the AI's reasoning step by step, as it wrote it", () => {

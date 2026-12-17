@@ -10,6 +10,43 @@ export const VOICE_LANGUAGES: { code: string; label: string }[] = [
 ];
 
 const LANGUAGE_KEY = "jacky:voiceLanguage";
+const EFFORT_KEY = "jacky:voiceEffort";
+
+/**
+ * How hard the AI should work when a spoken request creates a playlist. It
+ * changes nothing for other commands (skip, pause, play a song…). Mirrors
+ * EFFORT in services/bot/src/jacky/api/playlist_curator.py: the number of
+ * web searches allowed, and how strictly each song is checked against what
+ * was asked for.
+ */
+export const VOICE_EFFORTS: { code: string; label: string; hint: string }[] = [
+  { code: "quick", label: "Quick", hint: "1 web search, light checks" },
+  { code: "balanced", label: "Balanced", hint: "up to 2 searches, each song checked" },
+  {
+    code: "thorough",
+    label: "Thorough",
+    hint: "up to 4 searches, every song verified against your request",
+  },
+];
+export const DEFAULT_VOICE_EFFORT = "balanced";
+
+export function initialVoiceEffort(): string {
+  try {
+    const saved = localStorage.getItem(EFFORT_KEY);
+    if (saved && VOICE_EFFORTS.some((e) => e.code === saved)) return saved;
+  } catch {
+    // Storage blocked: use the default.
+  }
+  return DEFAULT_VOICE_EFFORT;
+}
+
+export function rememberVoiceEffort(code: string): void {
+  try {
+    localStorage.setItem(EFFORT_KEY, code);
+  } catch {
+    // Not worth interrupting anyone over.
+  }
+}
 
 /** The saved choice, else the browser's language if the bot speaks it. */
 export function initialVoiceLanguage(): string {
@@ -61,11 +98,13 @@ export async function sendVoice(
   sessionCode: string,
   wav: Uint8Array,
   language: string,
+  effort: string = DEFAULT_VOICE_EFFORT,
   fetchFn: typeof fetch = fetch,
 ): Promise<VoiceOutcome> {
   let response: Response;
+  const query = `language=${encodeURIComponent(language)}&effort=${encodeURIComponent(effort)}`;
   try {
-    response = await fetchFn(`${url}?language=${encodeURIComponent(language)}`, {
+    response = await fetchFn(`${url}?${query}`, {
       method: "POST",
       headers: { "Content-Type": "audio/wav", "X-Session-Code": sessionCode },
       body: new Blob([wav.buffer as ArrayBuffer], { type: "audio/wav" }),

@@ -36,21 +36,42 @@ function searchDate(epochSeconds: number): string {
 
 /** What was searched for, which sites were read, the model's step-by-step
  *  reasoning, and its own summary note. */
+const EFFORT_LABEL: Record<string, string> = {
+  quick: "Quick — one search, light checks",
+  balanced: "Balanced — up to two searches, each song checked",
+  thorough: "Thorough — up to four searches, every song verified",
+};
+
 function SearchTrail({
   queries,
   sources,
   note,
   reasoning,
+  criteria,
+  effort,
 }: {
   queries: string[];
   sources: string[];
   note: string;
   reasoning: string[];
+  criteria: string[];
+  effort?: string;
 }) {
   return (
     <>
+      {effort && EFFORT_LABEL[effort] && <p>Search effort: {EFFORT_LABEL[effort]}</p>}
       {queries.length > 0 && <p>Searched for: {quoted(queries)}</p>}
       {sources.length > 0 && <p>Read: {sources.join(", ")}</p>}
+      {criteria.length > 0 && (
+        <div className="space-y-1">
+          <p className="font-medium">Checked every song against</p>
+          <ul className="list-disc space-y-0.5 pl-5 marker:text-muted-foreground">
+            {criteria.map((c, i) => (
+              <li key={i}>{c}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {reasoning.length > 0 && (
         <div className="space-y-1">
           <p className="font-medium">The AI’s reasoning</p>
@@ -147,6 +168,8 @@ export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
                     sources={e.sources ?? []}
                     note={e.note}
                     reasoning={e.reasoning ?? []}
+                    criteria={e.criteria ?? []}
+                    effort={e.effort}
                   />
                 </Step>
               );
@@ -162,6 +185,8 @@ export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
                     sources={e.sources ?? []}
                     note={e.note}
                     reasoning={e.reasoning ?? []}
+                    criteria={e.criteria ?? []}
+                    effort={e.effort}
                   />
                 </Step>
               );

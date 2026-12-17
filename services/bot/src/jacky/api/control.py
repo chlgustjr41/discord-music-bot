@@ -27,7 +27,9 @@ from aiohttp import web
 from jacky.api.dashboard_link import entry_url, session_url
 from jacky.api.ratelimit import SlidingWindow
 from jacky.api.transcribe import normalize_language
-from jacky.api.voice_actions import MAX_ACTIONS, enforce_intent
+from dataclasses import replace
+
+from jacky.api.voice_actions import MAX_ACTIONS, enforce_intent, normalize_effort
 from jacky.api.voice_grammar import parse_structured
 from jacky.state.untrusted import as_volume
 
@@ -623,6 +625,14 @@ def register_control_routes(
         # is this route's own blast-radius bound — one dispatch and one history
         # row per action. It must not depend on a collaborator to enforce it.
         actions = actions[:MAX_ACTIONS]
+        # How hard a playlist search should work is the caller's setting, not
+        # something said or inferred: it rides in on the request and is
+        # stamped here, after every pass that handles untrusted output.
+        effort = normalize_effort(request.query.get("effort"))
+        actions = [
+            replace(a, effort=effort) if a.action == "create_playlist" else a
+            for a in actions
+        ]
         # The same fact the INFO log above reports, as a VALUE the debug echo
         # can carry: which layer produced what is about to run. Read after the
         # enforcement passes, so an action list emptied there reads "nothing"

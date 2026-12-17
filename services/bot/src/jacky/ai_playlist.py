@@ -54,7 +54,7 @@ from jacky.api.playlist_curator import (
     CuratorSpentError,
     looks_like_link,
 )
-from jacky.api.voice_actions import Action
+from jacky.api.voice_actions import DEFAULT_EFFORT, EFFORTS, Action
 from jacky.api.voice_grammar import normalize_playlist_name
 
 log = logging.getLogger("jacky.ai_playlist")
@@ -264,6 +264,16 @@ def _pool_entries(pool: object) -> list[dict]:
     return out
 
 
+def _effort_name(value: object) -> str:
+    return value if value in EFFORTS else DEFAULT_EFFORT
+
+
+def _effort_rank(value: object) -> int:
+    """quick < balanced < thorough. A pool saved before effort levels existed
+    was searched the way "balanced" searches now."""
+    return EFFORTS.index(_effort_name(value))
+
+
 def _brief(title: object, artist: object) -> dict:
     """A song as the progress document names it: two bounded strings."""
     def text(value: object) -> str:
@@ -304,6 +314,7 @@ class BuildProgress:
             "topic": action.query,
             "source": action.source,
             "requestedCount": action.count,
+            "effort": action.effort,
             "searched": False,
             # The model's own summary of how it chose, once known. The
             # dashboard shows it as the bubble's last word.
@@ -492,6 +503,7 @@ class AiPlaylistBuilder:
             "requestedCount": count,
             # What the user was heard to say — the record's first line.
             "prompt": action.prompt,
+            "effort": action.effort,
             # How it was made: every step, and the totals.
             "log": progress.log,
             "basis": list(progress.data["basis"]),
@@ -579,9 +591,16 @@ class AiPlaylistBuilder:
         now = self.clock()
 
         alive = sum(1 for e in entries if not e["dead"])
+        # Asking for MORE effort than the pool's songs were found with is a
+        # reason to search again: "thorough" must not be quietly served the
+        # results of an earlier "quick" look. Once upgraded, the pool is at
+        # that level and later requests reuse it like any other.
+        pool_effort = last_search.get("effort")
+        upgrade = bool(entries) and _effort_rank(action.effort) > _effort_rank(pool_effort)
         wants_refresh = (
             not entries
             or now - refreshed_at > POOL_TTL_S
+            or upgrade
             or (not saturated and (
                 uses >= POOL_USES_PER_REFRESH or alive < 2 * count
             ))
@@ -601,11 +620,18 @@ class AiPlaylistBuilder:
                     "sources": list(result.sources),
                     "note": result.note,
                     "reasoning": list(result.reasoning),
+                    "criteria": list(result.criteria),
+                    # The highest level this pool has been searched at.
+                    "effort": max(
+                        (action.effort, pool_effort), key=_effort_rank
+                    ),
                 }
                 progress.record(
                     self.clock(), "search",
                     queries=list(result.queries), sources=list(result.sources),
                     note=result.note, reasoning=list(result.reasoning),
+                    criteria=list(result.criteria), effort=action.effort,
+                    searches=max(1, result.searches),
                     found=len(result.candidates),
                     added=len(merged) - before, taste=bool(taste),
                 )
@@ -625,6 +651,10 @@ class AiPlaylistBuilder:
                 reasoning=[
                     r for r in last_search.get("reasoning") or [] if isinstance(r, str)
                 ],
+                criteria=[
+                    c for c in last_search.get("criteria") or [] if isinstance(c, str)
+                ],
+                effort=_effort_name(last_search.get("effort")),
             )
         progress.data["note"] = str(last_search.get("note") or "")
 
@@ -670,6 +700,10 @@ class AiPlaylistBuilder:
             result = await self.curator.curate(
                 action.query, want=want, language=action.language,
                 taste=taste, avoid=avoid,
+                effort=action.effort, prompt=action.prompt,
+                # A thorough search may run several; never more than today
+                # has left.
+                max_searches=self.daily_search_cap - spent,
             )
         except CuratorSpentError as exc:
             # Billed, though nothing usable came back.
