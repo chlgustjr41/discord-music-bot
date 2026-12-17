@@ -1,0 +1,221 @@
+/**
+ * The AI Playlists section: where each playlist's songs came from, and the
+ * record of how it was made. Rendered from documents shaped exactly as the
+ * bot saves them.
+ */
+
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AiBuildRecord } from "./AiBuildRecord";
+import { AiPlaylists } from "./AiPlaylists";
+import type { AiLogEntry, AiPlaylist } from "../types";
+
+const store = vi.hoisted(() => ({ docs: [] as { id: string; data: () => unknown }[] }));
+
+vi.mock("../firebase", () => ({ db: {} }));
+vi.mock("../lib/identity", () => ({ getIdentityName: () => "Ada" }));
+vi.mock("firebase/firestore", () => ({
+  collection: (...path: unknown[]) => ({ path }),
+  doc: (...path: unknown[]) => ({ path }),
+  onSnapshot: (_ref: unknown, next: (snap: unknown) => void) => {
+    next({ docs: store.docs });
+    return () => {};
+  },
+  getDoc: vi.fn(),
+  updateDoc: vi.fn(),
+  deleteDoc: vi.fn(),
+}));
+
+const cand = (n: number) => ({ title: `Song ${n}`, artist: `Artist ${n}` });
+
+const WEB_LOG: AiLogEntry[] = [
+  {
+    t: 6.2,
+    kind: "search",
+    queries: ["kpop hits 2026", "melon chart top 100"],
+    sources: ["melon.com", "billboard.com"],
+    note: "Chosen from the Melon and Billboard K-pop charts.",
+    found: 64,
+    added: 64,
+    taste: false,
+  },
+  { t: 7.0, kind: "pick", candidate: cand(1), track: { title: "Song 1 (Official MV)", artist: "HYBE" }, how: "title+artist" },
+  { t: 7.1, kind: "skip", candidate: cand(2), why: "no-match" },
+  { t: 7.9, kind: "pick", candidate: cand(3), track: { title: "봄날", artist: "HYBE" }, how: "artist" },
+];
+
+function playlist(over: Partial<AiPlaylist> = {}): AiPlaylist {
+  return {
+    name: "kpop",
+    tracks: [
+      { title: "Song 1 (Official MV)", artist: "HYBE", url: "https://youtu.be/a", thumbnail: "", duration: 200 },
+    ],
+    createdBy: "AI",
+    createdAt: null,
+    topic: "kpop",
+    source: "web",
+    basis: ["web"],
+    log: WEB_LOG,
+    stats: { searched: true, found: 64, picked: 2, skipped: 1, seconds: 8.4 },
+    ...over,
+  };
+}
+
+describe("AiBuildRecord", () => {
+  it("labels a web search and shows what was searched, read and noted", () => {
+    render(<AiBuildRecord playlist={playlist()} />);
+    expect(screen.getByText("Web search")).toBeInTheDocument();
+    expect(
+      screen.getByText("Searched for: “kpop hits 2026”, “melon chart top 100”"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Read: melon.com, billboard.com")).toBeInTheDocument();
+    expect(
+      screen.getByText("Chosen from the Melon and Billboard K-pop charts."),
+    ).toBeInTheDocument();
+    // Site names are text, never links.
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  it("lists every candidate in order with the decision in words", () => {
+    render(<AiBuildRecord playlist={playlist()} />);
+    const list = screen.getByText("Songs considered, in order (3)").nextElementSibling!;
+    const rows = within(list as HTMLElement).getAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual([
+      "PickedArtist 1 – Song 1YouTube: HYBE – Song 1 (Official MV) — title and artist both matched",
+      "SkippedArtist 2 – Song 2no matching video on YouTube",
+      "PickedArtist 3 – Song 3YouTube: HYBE – 봄날 — first result by the artist — the title did not match",
+    ]);
+    expect(
+      screen.getByText("2 picked of 3 considered · 1 had no match · took 8.4 s"),
+    ).toBeInTheDocument();
+  });
+
+  it("never presents reused songs as a new search", () => {
+    const log: AiLogEntry[] = [
+      {
+        t: 0,
+        kind: "pool",
+        size: 58,
+        searchedAt: Date.UTC(2026, 11, 10, 12) / 1000,
+        queries: ["kpop hits 2026"],
+        sources: ["melon.com"],
+        note: "From the Melon chart.",
+      },
+      { t: 0.1, kind: "pick", candidate: cand(4), track: cand(4), how: "remembered" },
+    ];
+    render(<AiBuildRecord playlist={playlist({ basis: ["pool"], log })} />);
+    expect(screen.getByText("Earlier web search")).toBeInTheDocument();
+    expect(screen.queryByText("Web search")).not.toBeInTheDocument();
+    expect(screen.getByText(/No new web search was run for this playlist/)).toHaveTextContent(
+      /drawn from 58 found by a web search on .*2026/,
+    );
+    expect(screen.getByText("already found for an earlier playlist")).toBeInTheDocument();
+  });
+
+  it("labels a history playlist as history, with no AI involved", () => {
+    const log: AiLogEntry[] = [{ t: 0, kind: "history", which: "top", found: 20 }];
+    render(
+      <AiBuildRecord
+        playlist={playlist({ source: "history_top", basis: ["history"], log, stats: undefined })}
+      />,
+    );
+    expect(screen.getByText("Play history")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Took the 20 most played tracks from this server’s play history/),
+    ).toHaveTextContent("No AI and no web search were used.");
+    expect(screen.queryByText("Web search")).not.toBeInTheDocument();
+  });
+
+  it("shows the history check and the web search as separate labelled steps", () => {
+    const log: AiLogEntry[] = [
+      { t: 0.1, kind: "taste", tracks: 120 },
+      { ...(WEB_LOG[0] as Extract<AiLogEntry, { kind: "search" }>), taste: true },
+    ];
+    render(<AiBuildRecord playlist={playlist({ source: "taste", basis: ["history", "web"], log })} />);
+    const labels = screen.getAllByText(/^(Play history|Web search)$/).map((el) => el.textContent);
+    expect(labels).toEqual(["Play history", "Web search"]);
+    expect(screen.getByText(/Read 120 tracks this server plays/)).toHaveTextContent(
+      "titles and artists only",
+    );
+    expect(screen.getByText(/steered by the play history above/)).toBeInTheDocument();
+  });
+
+  it("says when a due search could not run", () => {
+    const log: AiLogEntry[] = [
+      { t: 0, kind: "no_search", why: "daily-limit" },
+      { t: 0, kind: "pool", size: 40, searchedAt: 0, queries: [], sources: [], note: "" },
+    ];
+    render(<AiBuildRecord playlist={playlist({ basis: ["pool"], log })} />);
+    expect(
+      screen.getByText(/A fresh web search was due but today’s search limit had been reached/),
+    ).toBeInTheDocument();
+  });
+
+  it("is honest about playlists made before records existed", () => {
+    render(<AiBuildRecord playlist={playlist({ log: undefined, basis: undefined })} />);
+    expect(screen.getByText(/No record was kept for this playlist/)).toBeInTheDocument();
+  });
+});
+
+describe("AiPlaylists", () => {
+  beforeEach(() => {
+    store.docs = [
+      { id: "kpop", data: () => playlist() },
+      {
+        id: "Most Played",
+        data: () =>
+          playlist({
+            name: "Most Played",
+            source: "history_top",
+            topic: "",
+            basis: ["history"],
+            log: [{ t: 0, kind: "history", which: "top", found: 1 }],
+          }),
+      },
+    ];
+  });
+
+  function open() {
+    render(<AiPlaylists serverId="1" />);
+    fireEvent.click(screen.getByRole("button", { name: /AI Playlists/ }));
+  }
+
+  it("shows each playlist's origin on its row without opening anything", () => {
+    open();
+    const rows = screen.getAllByRole("listitem").filter((li) => li.parentElement?.className === "space-y-1");
+    expect(within(rows[0]).getByText("Web search")).toBeInTheDocument();
+    expect(within(rows[1]).getByText("Play history")).toBeInTheDocument();
+  });
+
+  it("opens the record from a labelled button that reports its state", () => {
+    open();
+    const toggle = screen.getByRole("button", { name: "How kpop was made" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const panel = document.getElementById(toggle.getAttribute("aria-controls")!);
+    expect(panel).not.toBeNull();
+    expect(panel).not.toBeVisible();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(panel).toBeVisible();
+    expect(within(panel!).getByText("How it was made")).toBeInTheDocument();
+    expect(within(panel!).getByText("Read: melon.com, billboard.com")).toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(panel).not.toBeVisible();
+  });
+
+  it("opens the track list independently, with resolvable aria-controls", () => {
+    open();
+    const name = screen.getByRole("button", { name: /^kpop/ });
+    expect(document.getElementById(name.getAttribute("aria-controls")!)).not.toBeNull();
+    fireEvent.click(name);
+    expect(name).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Song 1 (Official MV)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "How kpop was made" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+  });
+});

@@ -1,0 +1,202 @@
+import type { ReactNode } from "react";
+import { AlertTriangle } from "lucide-react";
+import { OriginBadge } from "./AiOrigin";
+import type { AiLogEntry, AiPlaylist } from "../types";
+
+type Pick = Extract<AiLogEntry, { kind: "pick" }>;
+type Skip = Extract<AiLogEntry, { kind: "skip" }>;
+type Decision = Pick | Skip;
+
+const HOW: Record<Pick["how"], string> = {
+  "title+artist": "title and artist both matched",
+  title: "title matched",
+  artist: "first result by the artist — the title did not match",
+  remembered: "already found for an earlier playlist",
+};
+
+const WHY: Record<Skip["why"], string> = {
+  "no-match": "no matching video on YouTube",
+  "lookup-failed": "the YouTube lookup failed",
+  duplicate: "same video as another pick",
+};
+
+const song = (s: { title: string; artist: string }) =>
+  s.artist ? `${s.artist} – ${s.title}` : s.title;
+
+const quoted = (items: string[]) => items.map((q) => `“${q}”`).join(", ");
+
+function searchDate(epochSeconds: number): string {
+  if (!epochSeconds) return "an earlier date";
+  return new Date(epochSeconds * 1000).toLocaleDateString([], {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+/** What was searched for, which sites were read, and the model's own note. */
+function SearchTrail({
+  queries,
+  sources,
+  note,
+}: {
+  queries: string[];
+  sources: string[];
+  note: string;
+}) {
+  return (
+    <>
+      {queries.length > 0 && <p>Searched for: {quoted(queries)}</p>}
+      {sources.length > 0 && <p>Read: {sources.join(", ")}</p>}
+      {note && (
+        <p className="border-l-2 border-primary/50 pl-2 italic">
+          <span className="not-italic text-muted-foreground">The AI’s note: </span>
+          {note}
+        </p>
+      )}
+    </>
+  );
+}
+
+function Step({ badge, children }: { badge: ReactNode; children: ReactNode }) {
+  return (
+    <li className="space-y-1">
+      <div>{badge}</div>
+      <div className="space-y-1 text-xs text-foreground">{children}</div>
+    </li>
+  );
+}
+
+/**
+ * How one AI playlist was made, from the record the bot saved with it.
+ *
+ * Two parts. First, WHERE the songs came from — each source under its own
+ * label (play history, web search, earlier web search), with what was
+ * searched, which sites were read and the model's note on how it chose.
+ * Then every candidate in the order it was considered, with the YouTube
+ * result it was matched to and on what grounds, or why it was passed over.
+ *
+ * Everything here is plain text. Site names are never links: they are host
+ * names taken from a search, shown to say where songs came from, not to be
+ * followed.
+ */
+export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
+  const log = Array.isArray(playlist.log) ? playlist.log : [];
+  if (log.length === 0) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        No record was kept for this playlist — it was made before records existed.
+      </p>
+    );
+  }
+  const steps = log.filter((e) => e.kind !== "pick" && e.kind !== "skip");
+  const decisions = log.filter((e): e is Decision => e.kind === "pick" || e.kind === "skip");
+  const stats = playlist.stats;
+
+  return (
+    <div className="space-y-3">
+      <ol className="space-y-3">
+        {steps.map((e, i) => {
+          switch (e.kind) {
+            case "history":
+              return (
+                <Step key={i} badge={<OriginBadge origin="history" />}>
+                  <p>
+                    Took the {e.found} {e.which === "top" ? "most played" : "most recently played"}{" "}
+                    tracks from this server’s play history. No AI and no web search were used.
+                  </p>
+                </Step>
+              );
+            case "taste":
+              return (
+                <Step key={i} badge={<OriginBadge origin="history" />}>
+                  <p>
+                    Read {e.tracks} tracks this server plays — titles and artists only — and gave
+                    them to the AI as a guide to its taste.
+                  </p>
+                </Step>
+              );
+            case "search":
+              return (
+                <Step key={i} badge={<OriginBadge origin="web" />}>
+                  <p>
+                    The AI searched the web
+                    {e.taste ? ", steered by the play history above" : ""} and suggested {e.found}{" "}
+                    songs ({e.added} new to this topic).
+                  </p>
+                  <SearchTrail queries={e.queries ?? []} sources={e.sources ?? []} note={e.note} />
+                </Step>
+              );
+            case "pool":
+              return (
+                <Step key={i} badge={<OriginBadge origin="pool" />}>
+                  <p>
+                    No new web search was run for this playlist. Its songs were drawn from {e.size}{" "}
+                    found by a web search on {searchDate(e.searchedAt)}.
+                  </p>
+                  <SearchTrail queries={e.queries ?? []} sources={e.sources ?? []} note={e.note} />
+                </Step>
+              );
+            case "no_search":
+              return (
+                <li key={i} className="flex items-start gap-1.5 text-xs text-foreground">
+                  <AlertTriangle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-chart-3" />
+                  <p>
+                    A fresh web search was due but{" "}
+                    {e.why === "daily-limit"
+                      ? "today’s search limit had been reached"
+                      : "the search failed"}
+                    , so earlier results were used.
+                  </p>
+                </li>
+              );
+            default:
+              return null;
+          }
+        })}
+      </ol>
+
+      {decisions.length > 0 && (
+        <div className="space-y-1">
+          <p className="text-xs font-medium text-foreground">
+            Songs considered, in order ({decisions.length})
+          </p>
+          <ol className="space-y-1">
+            {decisions.map((d, i) => (
+              <li key={i} className="flex items-start gap-2 text-xs">
+                <span
+                  className={
+                    d.kind === "pick"
+                      ? "mt-px w-14 shrink-0 rounded-full bg-accent/15 px-1.5 text-center text-[10px] font-medium leading-4 text-accent"
+                      : "mt-px w-14 shrink-0 rounded-full bg-muted px-1.5 text-center text-[10px] font-medium leading-4 text-muted-foreground"
+                  }
+                >
+                  {d.kind === "pick" ? "Picked" : "Skipped"}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="text-foreground">{song(d.candidate)}</span>
+                  {d.kind === "pick" ? (
+                    <span className="block text-muted-foreground">
+                      {d.how === "remembered" ? "" : `YouTube: ${song(d.track)} — `}
+                      {HOW[d.how] ?? d.how}
+                    </span>
+                  ) : (
+                    <span className="block text-muted-foreground">{WHY[d.why] ?? d.why}</span>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+
+      {stats && (
+        <p className="text-xs text-muted-foreground">
+          {stats.picked} picked
+          {decisions.length > 0 ? ` of ${decisions.length} considered` : ""}
+          {stats.skipped > 0 ? ` · ${stats.skipped} had no match` : ""} · took {stats.seconds} s
+        </p>
+      )}
+    </div>
+  );
+}

@@ -227,9 +227,10 @@ async def test_curator_returns_candidates_and_the_billable_search_count():
     got = await OpenAIPlaylistCurator(http, "sk-test", "gpt-4o-mini").curate(
         "kpop", want=60
     )
-    assert got == CuratorResult(
-        [Candidate("Ditto", "NewJeans 뉴진스"), Candidate("좋은 날", "아이유 IU")], 2
-    )
+    assert got.candidates == [
+        Candidate("Ditto", "NewJeans 뉴진스"), Candidate("좋은 날", "아이유 IU")
+    ]
+    assert got.searches == 2
 
 
 async def test_curator_request_shape():
@@ -253,6 +254,8 @@ async def test_curator_request_shape():
     assert body["text"]["format"]["type"] == "json_schema"
     assert body["text"]["format"]["strict"] is True
     assert body["store"] is False
+    assert body["include"] == ["web_search_call.action.sources"]
+    assert body["text"]["format"]["schema"]["required"] == ["note", "songs"]
     # Stable-first ordering: history, then the avoid list, then the request.
     text = body["input"]
     assert text.index("IU - Good Day") < text.index("NewJeans - Ditto") < text.index("케이팝")
@@ -319,6 +322,78 @@ async def test_a_truncated_answer_still_builds_a_result():
     curator = OpenAIPlaylistCurator(_Http(_Resp(200, payload)), "sk", "m")
     got = await curator.curate("kpop", want=60)
     assert got.candidates == [Candidate("Ditto", "NewJeans 뉴진스")]
+
+
+async def test_curator_keeps_the_trail_of_how_it_searched():
+    payload = _response(SONGS)
+    payload["output"][0]["action"] = {
+        "type": "search",
+        "queries": ["  kpop hits  2026 ", "melon chart top 100"],
+        "query": "kpop hits 2026",
+        "sources": [
+            {"type": "url", "url": "https://www.melon.com/chart/index.htm?x=1"},
+            {"type": "url", "url": "https://Melon.com/other"},
+            {"type": "url", "url": "https://kpop.fandom.com/wiki/2026"},
+            {"type": "url", "url": "javascript:alert(1)"},
+            {"type": "url", "url": "not a url"},
+            {"type": "url", "url": 7},
+            "nonsense",
+        ],
+    }
+    text = json.dumps({"note": "  Picked from the Melon  chart. ", "songs": SONGS})
+    payload["output"][-1]["content"][0]["text"] = text
+    got = await OpenAIPlaylistCurator(_Http(_Resp(200, payload)), "sk", "m").curate(
+        "kpop", want=60
+    )
+    assert got.queries == ("kpop hits 2026", "melon chart top 100")
+    # Host names only — never a link someone could be shown.
+    assert got.sources == ("melon.com", "kpop.fandom.com")
+    assert got.note == "Picked from the Melon chart."
+
+
+class _HttpSeq:
+    """Answers each post with the next response in turn."""
+
+    def __init__(self, *responses):
+        self._responses, self.calls = list(responses), []
+
+    def post(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        return self._responses[len(self.calls) - 1]
+
+
+async def test_a_rejected_request_is_retried_once_without_the_optional_include():
+    http = _HttpSeq(_Resp(400, {}), _Resp(200, _response(SONGS)))
+    got = await OpenAIPlaylistCurator(http, "sk", "m").curate("kpop", want=60)
+    assert [c.title for c in got.candidates] == ["Ditto", "좋은 날"]
+    first, second = (kwargs["json"] for _url, kwargs in http.calls)
+    assert "include" in first and "include" not in second
+    # Everything else about the request is unchanged.
+    assert {k: v for k, v in first.items() if k != "include"} == second
+
+
+async def test_a_request_rejected_twice_fails_without_a_third_try():
+    http = _HttpSeq(_Resp(400, {}), _Resp(400, {}))
+    with pytest.raises(CuratorError, match="curation failed: 400"):
+        await OpenAIPlaylistCurator(http, "sk", "m").curate("kpop", want=60)
+    assert len(http.calls) == 2
+
+
+async def test_other_failures_are_not_retried():
+    http = _HttpSeq(_Resp(500, {}), _Resp(200, _response(SONGS)))
+    with pytest.raises(CuratorError, match="curation failed: 500"):
+        await OpenAIPlaylistCurator(http, "sk", "m").curate("kpop", want=60)
+    assert len(http.calls) == 1
+
+
+def test_the_note_survives_an_answer_cut_off_mid_list():
+    from jacky.api.playlist_curator import note_from_text
+
+    whole = json.dumps({"note": 'From "Melon" charts.', "songs": SONGS})
+    assert note_from_text(whole[:-20]) == 'From "Melon" charts.'
+    assert note_from_text("not json") == ""
+    assert note_from_text(json.dumps({"note": 7, "songs": []})) == ""
+    assert len(note_from_text(json.dumps({"note": "x" * 900}))) == 300
 
 
 def test_searches_are_counted_from_output_items_when_usage_is_absent():
@@ -408,7 +483,11 @@ class FakeCurator:
         for _ in range(self.per_call):
             self._next += 1
             out.append(Candidate(f"Song {self._next}", f"Artist {self._next}"))
-        return CuratorResult(out, self.searches)
+        return CuratorResult(
+            out, self.searches,
+            queries=(f"best {topic} songs",), sources=("melon.com",),
+            note=f"Chosen from charts for {topic}.",
+        )
 
 
 class Clock:
@@ -703,6 +782,247 @@ async def test_names_never_collide_with_a_saved_playlist(builder, service, sid, 
     outcome = await builder.build(guild_id, _web(5))
     assert outcome.name == "kpop 2"
     assert service.repo.playlists[sid]["K-Pop"]["tracks"] == [{"title": "mine"}]
+
+
+# ── live progress: what the dashboard is shown ──────────────────────────
+
+
+def _builds(repo, sid):
+    return repo.__dict__.get("ai_builds", {}).get(sid, [])
+
+
+async def test_progress_narrates_a_web_build_step_by_step(
+    builder, service, sid, guild_id
+):
+    await builder.build(guild_id, _web(10))
+    writes = _builds(service.repo, sid)
+
+    # starting -> searching (a paid search really ran) -> picking -> done.
+    statuses = [w["status"] for w in writes]
+    order = list(dict.fromkeys(statuses))
+    assert order == ["starting", "searching", "picking", "done"]
+    assert all(w["id"] == writes[0]["id"] for w in writes)
+    assert writes[0]["label"] == "kpop playlist" and writes[0]["requestedCount"] == 10
+
+    # Picks only ever grow, one batch at a time, and end at the full playlist.
+    counts = [len(w["picked"]) for w in writes]
+    assert counts == sorted(counts) and counts[-1] == 10
+    assert max(b - a for a, b in zip(counts, counts[1:], strict=False)) <= 3
+
+    picking = [w for w in writes if w["status"] == "picking"]
+    shown = {(c["title"], c["artist"]) for c in picking[0]["candidates"]}
+    assert len(shown) == 24 and picking[0]["found"] == 60
+    # What it says it is looking up is what it was shown weighing...
+    looked_up = [c for w in picking for c in w["considering"]]
+    assert looked_up and {(c["title"], c["artist"]) for c in looked_up} <= shown
+    # ...and no more than the lookup fan-out at a time.
+    assert max(len(w["considering"]) for w in picking) <= 3
+
+    done = writes[-1]
+    assert done["name"] == "kpop" and done["queued"] is True and done["searched"] is True
+    assert done["considering"] == [] and done["error"] == ""
+    saved = service.repo.ai_playlists[sid]["kpop"]["tracks"]
+    assert [p["title"] for p in done["picked"]] == [t["title"] for t in saved]
+    assert set(done["picked"][0]) == {"title", "artist", "thumbnail"}
+
+
+async def test_a_build_served_from_the_pool_never_claims_to_search(
+    builder, service, sid, guild_id
+):
+    await builder.build(guild_id, _web(10))
+    service.repo.ai_builds[sid].clear()
+    await builder.build(guild_id, _web(10))
+    writes = _builds(service.repo, sid)
+    assert "searching" not in {w["status"] for w in writes}
+    assert writes[-1]["status"] == "done" and writes[-1]["searched"] is False
+
+
+async def test_progress_counts_candidates_that_matched_nothing(
+    builder, service, sid, guild_id
+):
+    for n in range(1, 61, 2):
+        service.node.load_results[f"ytsearch:Artist {n} Song {n}"] = LoadResult(
+            kind="search", tracks=[make_track(title="Minecraft", author="Gamer")]
+        )
+    await builder.build(guild_id, _web(10))
+    done = _builds(service.repo, sid)[-1]
+    dead = sum(1 for e in service.repo.topic_pools["t_kpop"]["entries"] if e["dead"])
+    assert done["skipped"] == dead > 0 and len(done["picked"]) == 10
+
+
+async def test_history_build_reports_its_tracks_without_any_weighing(
+    builder, service, sid, guild_id
+):
+    service.repo.music_rows = {sid: [_row(n) for n in range(1, 31)]}
+    await builder.build(
+        guild_id, Action("create_playlist", count=5, source="history_top")
+    )
+    writes = _builds(service.repo, sid)
+    assert [w["status"] for w in writes] == ["starting", "picking", "done"]
+    assert writes[-1]["candidates"] == [] and writes[-1]["searched"] is False
+    assert [p["title"] for p in writes[-1]["picked"]] == [f"Hit {n}" for n in range(1, 6)]
+    assert writes[-1]["name"] == "Most Played"
+
+
+async def test_a_failed_build_publishes_the_same_fixed_phrase(
+    builder, service, sid, guild_id, curator
+):
+    curator.error = CuratorError("curation failed: 500")
+    with pytest.raises(BuildError):
+        await builder.build(guild_id, _web(5, topic="SECRET TOPIC"))
+    last = _builds(service.repo, sid)[-1]
+    assert last["status"] == "failed" and last["considering"] == []
+    assert last["error"] == "the song search failed. Try again."
+
+
+async def test_an_unexpected_crash_is_published_as_failed_too(
+    builder, service, sid, guild_id, curator
+):
+    curator.error = RuntimeError("boom with SECRET TOPIC inside")
+    with pytest.raises(RuntimeError):
+        await builder.build(guild_id, _web(5))
+    last = _builds(service.repo, sid)[-1]
+    assert (last["status"], last["error"]) == ("failed", "something went wrong.")
+
+
+async def test_progress_is_best_effort_and_cannot_fail_the_build(
+    builder, service, sid, guild_id
+):
+    async def broken(_sid, _data):
+        raise RuntimeError("firestore unavailable")
+
+    service.repo.set_ai_build = broken
+    outcome = await builder.build(guild_id, _web(10))
+    assert outcome.tracks == 10
+    assert len(service.repo.ai_playlists[sid]["kpop"]["tracks"]) == 10
+
+
+# ── the saved record: how each playlist was made ────────────────────────
+
+
+def _kinds(playlist):
+    return [e["kind"] for e in playlist["log"]]
+
+
+async def test_a_web_playlist_records_its_search_and_every_decision(
+    builder, service, sid, guild_id
+):
+    for n in (1, 2, 3, 4, 5, 6, 7, 8):       # a few candidates match nothing
+        service.node.load_results[f"ytsearch:Artist {n} Song {n}"] = LoadResult(
+            kind="search", tracks=[make_track(title="Minecraft", author="Gamer")]
+        )
+    await builder.build(guild_id, _web(10))
+    saved = service.repo.ai_playlists[sid]["kpop"]
+    log = saved["log"]
+
+    # It says, first, WHERE the songs came from: a web search, with what the
+    # model searched for, the sites it read, and its own note.
+    assert saved["basis"] == ["web"]
+    search = log[0]
+    assert search["kind"] == "search" and search["taste"] is False
+    assert search["queries"] == ["best kpop songs"] and search["sources"] == ["melon.com"]
+    assert search["note"] == "Chosen from charts for kpop." and search["found"] == 60
+
+    # Then one entry per candidate considered, in order.
+    picks = [e for e in log if e["kind"] == "pick"]
+    skips = [e for e in log if e["kind"] == "skip"]
+    assert [p["track"]["title"] for p in picks] == [t["title"] for t in saved["tracks"]]
+    assert all(p["how"] == "title+artist" for p in picks)
+    assert all(p["candidate"]["title"] == p["track"]["title"] for p in picks)
+    assert skips and all(s_["why"] == "no-match" for s_ in skips)
+    assert {s_["candidate"]["title"] for s_ in skips} <= {f"Song {n}" for n in range(1, 9)}
+    times = [e["t"] for e in log]
+    assert times == sorted(times) and times[0] >= 0
+
+    assert saved["stats"] == {
+        "searched": True, "found": 60, "picked": 10,
+        "skipped": len(skips), "seconds": saved["stats"]["seconds"],
+    }
+
+
+async def test_a_playlist_from_the_pool_says_so_and_cites_the_earlier_search(
+    builder, service, sid, guild_id, clock
+):
+    await builder.build(guild_id, _web(10))
+    first_search_at = clock.now
+    clock.now += 3600
+    await builder.build(guild_id, _web(10))
+    saved = service.repo.ai_playlists[sid]["kpop 2"]
+    # No web search ran for THIS playlist, and the record does not claim one.
+    assert saved["basis"] == ["pool"] and saved["stats"]["searched"] is False
+    assert "search" not in _kinds(saved)
+    pool = saved["log"][0]
+    assert pool["kind"] == "pool" and pool["size"] == 60
+    assert pool["searchedAt"] == first_search_at
+    assert pool["queries"] == ["best kpop songs"]
+    assert pool["note"] == "Chosen from charts for kpop."
+
+
+async def test_remembered_tracks_are_recorded_as_remembered(builder, service, sid, guild_id):
+    await builder.build(guild_id, _web(10))
+    for entry in service.repo.topic_pools["t_kpop"]["entries"]:
+        entry["served"] = 0 if entry["track"] else 5
+    await builder.build(guild_id, _web(10))
+    picks = [e for e in service.repo.ai_playlists[sid]["kpop 2"]["log"] if e["kind"] == "pick"]
+    assert len(picks) == 10 and {p["how"] for p in picks} == {"remembered"}
+
+
+async def test_a_history_playlist_is_labelled_as_history_only(
+    builder, service, sid, guild_id
+):
+    service.repo.music_rows = {sid: [_row(n) for n in range(1, 31)]}
+    await builder.build(
+        guild_id, Action("create_playlist", count=5, source="history_top")
+    )
+    saved = service.repo.ai_playlists[sid]["Most Played"]
+    assert saved["basis"] == ["history"]
+    assert saved["log"] == [{"t": 0.0, "kind": "history", "which": "top", "found": 5}]
+    assert _builds(service.repo, sid)[-1]["basis"] == ["history"]
+
+
+async def test_a_taste_playlist_shows_the_history_check_then_the_web_search(
+    builder, service, sid, guild_id
+):
+    service.repo.music_rows = {sid: [_row(n) for n in range(1, 6)]}
+    await builder.build(guild_id, Action(
+        "create_playlist", query="chill", count=5, source="taste",
+    ))
+    saved = service.repo.ai_playlists[sid]["chill"]
+    assert saved["basis"] == ["history", "web"]
+    assert _kinds(saved)[:2] == ["taste", "search"]
+    assert saved["log"][0]["tracks"] == 5 and saved["log"][1]["taste"] is True
+    # Live, the two origins appear in the order they happened.
+    seen = [w["basis"] for w in _builds(service.repo, sid)]
+    assert seen[0] == [] and ["history"] in seen and seen[-1] == ["history", "web"]
+
+
+async def test_the_record_says_when_a_due_search_could_not_run(
+    builder, service, sid, guild_id
+):
+    await builder.build(guild_id, _web(5))
+    builder.daily_search_cap = 1
+    for _ in range(POOL_USES_PER_REFRESH):
+        await builder.build(guild_id, _web(5))
+    last = sorted(service.repo.ai_playlists[sid])[-1]
+    kinds = _kinds(service.repo.ai_playlists[sid][last])
+    assert kinds[:2] == ["no_search", "pool"]
+    assert service.repo.ai_playlists[sid][last]["log"][0]["why"] == "daily-limit"
+
+
+async def test_match_grounds_are_reported():
+    from jacky.ai_playlist import pick_match_explained
+
+    both = _yt("NewJeans (뉴진스) 'Ditto' Official MV", "HYBE LABELS")
+    assert pick_match_explained(Candidate("Ditto", "NewJeans"), [both]) == (both, "title+artist")
+    title_only = _yt("Bohemian Rhapsody (Remastered)", "Some Channel")
+    assert pick_match_explained(
+        Candidate("Bohemian Rhapsody", "Queen"), [title_only]
+    ) == (title_only, "title")
+    artist_only = _yt("방탄소년단 - 봄날", "HYBE LABELS")
+    assert pick_match_explained(
+        Candidate("Spring Day", "BTS 방탄소년단"), [artist_only]
+    ) == (artist_only, "artist")
+    assert pick_match_explained(Candidate("X Y Z", "Nobody"), [both]) == (None, "")
 
 
 # ── start(): the background task and its announcement ───────────────────

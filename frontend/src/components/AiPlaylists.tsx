@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   collection,
   deleteDoc,
@@ -10,6 +10,7 @@ import {
 import { db } from "../firebase";
 import { safeArtworkUrl } from "../lib/artwork";
 import { getIdentityName } from "../lib/identity";
+import { origins } from "../lib/aiBuild";
 import type { AiPlaylist, Track } from "../types";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -20,6 +21,8 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { ResizableList } from "./ResizableList";
+import { AiBuildRecord } from "./AiBuildRecord";
+import { OriginBadges } from "./AiOrigin";
 import {
   Sparkles,
   Trash2,
@@ -28,6 +31,7 @@ import {
   Music,
   ListPlus,
   Replace,
+  ScrollText,
 } from "lucide-react";
 
 interface Props {
@@ -73,6 +77,152 @@ function formatCreated(ts: unknown): string {
 const formatDuration = (s: number) =>
   `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 
+interface RowProps {
+  playlist: AiPlaylist;
+  onLoad: (p: AiPlaylist, mode: "add" | "replace") => void;
+  onDelete: (name: string) => void;
+}
+
+// Icon-only actions get a 44px target and a visible focus ring.
+const ACTION =
+  "size-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+
+/**
+ * One AI playlist: its name, where its songs came from, and two things that
+ * open beneath it — the tracks, and the record of how it was made.
+ */
+function AiPlaylistRow({ playlist: p, onLoad, onDelete }: RowProps) {
+  const [tracksOpen, setTracksOpen] = useState(false);
+  const [recordOpen, setRecordOpen] = useState(false);
+  const tracksId = useId();
+  const recordId = useId();
+  const tracks = p.tracks ?? [];
+  const meta = [`${tracks.length} tracks`, describeSource(p), formatCreated(p.createdAt)].filter(
+    Boolean,
+  );
+
+  return (
+    <li>
+      <div className="flex items-center gap-2 rounded-md p-2 transition-colors hover:bg-muted/50">
+        <button
+          type="button"
+          className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          aria-expanded={tracksOpen}
+          aria-controls={tracksId}
+          onClick={() => setTracksOpen((open) => !open)}
+        >
+          {tracksOpen ? (
+            <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0 text-muted-foreground" />
+          ) : (
+            <ChevronRight aria-hidden="true" className="h-4 w-4 shrink-0 text-muted-foreground" />
+          )}
+          <span className="min-w-0 flex-1">
+            <span className="block truncate">
+              <span className="text-sm font-medium">{p.name}</span>
+              <span className="ml-2 text-xs text-muted-foreground">{meta.join(" · ")}</span>
+            </span>
+          </span>
+        </button>
+        <div className="flex gap-1">
+          <Button
+            size="sm"
+            variant="ghost"
+            className={ACTION}
+            title="How it was made"
+            aria-label={`How ${p.name} was made`}
+            aria-expanded={recordOpen}
+            aria-controls={recordId}
+            onClick={() => setRecordOpen((open) => !open)}
+          >
+            <ScrollText aria-hidden="true" className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className={ACTION}
+            title="Add to queue"
+            aria-label={`Add ${p.name} to queue`}
+            onClick={() => onLoad(p, "add")}
+          >
+            <ListPlus aria-hidden="true" className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className={ACTION}
+            title="Replace queue"
+            aria-label={`Replace queue with ${p.name}`}
+            onClick={() => onLoad(p, "replace")}
+          >
+            <Replace aria-hidden="true" className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className={`${ACTION} text-destructive hover:text-destructive`}
+            title="Delete playlist"
+            aria-label={`Delete ${p.name}`}
+            onClick={() => onDelete(p.name)}
+          >
+            <Trash2 aria-hidden="true" className="h-3 w-3" />
+          </Button>
+        </div>
+      </div>
+
+      {/* Where the songs came from, always visible on the row. */}
+      <OriginBadges origins={origins(p.basis, p.source)} className="ml-8 pb-1" />
+
+      <div id={recordId} hidden={!recordOpen} className="ml-8 mr-2 mb-2">
+        {recordOpen && (
+          <div className="rounded-md border border-border bg-muted/30 p-3">
+            <p className="mb-2 font-heading text-sm">How it was made</p>
+            <ResizableList defaultHeight={260} minHeight={100} maxHeight={520}>
+              <AiBuildRecord playlist={p} />
+            </ResizableList>
+          </div>
+        )}
+      </div>
+
+      <div id={tracksId} hidden={!tracksOpen}>
+        {tracksOpen && (
+          <ResizableList defaultHeight={200} minHeight={80} maxHeight={400}>
+            <ul className="ml-6 space-y-0.5">
+              {tracks.map((t, i) => {
+                const artwork = safeArtworkUrl(t.thumbnail);
+                return (
+                  <li key={`${t.url}-${i}`} className="flex items-center gap-2 rounded p-1.5">
+                    <span className="w-5 text-right text-xs text-muted-foreground/60">
+                      {i + 1}.
+                    </span>
+                    {artwork ? (
+                      <img
+                        src={artwork}
+                        alt=""
+                        className="h-7 w-7 shrink-0 rounded object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-muted">
+                        <Music aria-hidden="true" className="h-3 w-3 text-muted-foreground" />
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm">{t.title}</p>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {t.artist}
+                        {t.duration > 0 && ` — ${formatDuration(t.duration)}`}
+                      </p>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </ResizableList>
+        )}
+      </div>
+    </li>
+  );
+}
+
 /**
  * Playlists the bot built from a voice request ("create a new kpop playlist of
  * 30 songs"). The bot writes them; this section lists them live — one appears
@@ -83,7 +233,6 @@ const formatDuration = (s: number) =>
 export function AiPlaylists({ serverId }: Props) {
   const [expanded, setExpanded] = useState(false);
   const [playlists, setPlaylists] = useState<AiPlaylist[]>([]);
-  const [openPlaylist, setOpenPlaylist] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState("");
 
   // Subscribed while collapsed too: the badge is how a user who just spoke
@@ -102,12 +251,6 @@ export function AiPlaylists({ serverId }: Props) {
     );
     return () => unsub();
   }, [serverId]);
-
-  // Collapsing the section also closes whichever playlist was open in it.
-  function onExpandedChange(open: boolean) {
-    setExpanded(open);
-    if (!open) setOpenPlaylist(null);
-  }
 
   function showMsg(msg: string) {
     setActionMsg(msg);
@@ -141,12 +284,11 @@ export function AiPlaylists({ serverId }: Props) {
 
   async function deletePlaylist(name: string) {
     await deleteDoc(doc(db, "servers", serverId, "aiPlaylists", name));
-    if (openPlaylist === name) setOpenPlaylist(null);
   }
 
   return (
     <Card>
-      <Collapsible open={expanded} onOpenChange={onExpandedChange}>
+      <Collapsible open={expanded} onOpenChange={setExpanded}>
         <CardHeader className="pb-3">
           <CollapsibleTrigger className="flex w-full items-center gap-2">
             <CardTitle className="flex items-center gap-2 text-lg">
@@ -179,106 +321,14 @@ export function AiPlaylists({ serverId }: Props) {
               </div>
             ) : (
               <ul className="space-y-1">
-                {playlists.map((p) => {
-                  const isOpen = openPlaylist === p.name;
-                  const tracks = p.tracks ?? [];
-                  const meta = [
-                    `${tracks.length} tracks`,
-                    describeSource(p),
-                    formatCreated(p.createdAt),
-                  ].filter(Boolean);
-                  return (
-                    <li key={p.name}>
-                      <div className="flex items-center gap-2 rounded-md p-2 transition-colors hover:bg-muted/50">
-                        <button
-                          type="button"
-                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                          aria-expanded={isOpen}
-                          onClick={() => setOpenPlaylist(isOpen ? null : p.name)}
-                        >
-                          {isOpen ? (
-                            <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
-                          ) : (
-                            <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
-                          )}
-                          <span className="min-w-0 flex-1 truncate">
-                            <span className="text-sm font-medium">{p.name}</span>
-                            <span className="ml-2 text-xs text-muted-foreground">
-                              {meta.join(" · ")}
-                            </span>
-                          </span>
-                        </button>
-                        <div className="flex gap-1">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            title="Add to queue"
-                            aria-label={`Add ${p.name} to queue`}
-                            onClick={() => loadPlaylist(p, "add")}
-                          >
-                            <ListPlus className="h-3.5 w-3.5" />
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            title="Replace queue"
-                            aria-label={`Replace queue with ${p.name}`}
-                            onClick={() => loadPlaylist(p, "replace")}
-                          >
-                            <Replace className="h-3.5 w-3.5" />
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="text-destructive hover:text-destructive"
-                            title="Delete playlist"
-                            aria-label={`Delete ${p.name}`}
-                            onClick={() => deletePlaylist(p.name)}
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </Button>
-                        </div>
-                      </div>
-                      {isOpen && (
-                        <ResizableList defaultHeight={200} minHeight={80} maxHeight={400}>
-                          <ul className="ml-6 space-y-0.5">
-                            {tracks.map((t, i) => {
-                              const artwork = safeArtworkUrl(t.thumbnail);
-                              return (
-                                <li
-                                  key={`${t.url}-${i}`}
-                                  className="flex items-center gap-2 rounded p-1.5"
-                                >
-                                  <span className="w-5 text-right text-xs text-muted-foreground/60">
-                                    {i + 1}.
-                                  </span>
-                                  {artwork ? (
-                                    <img
-                                      src={artwork}
-                                      alt=""
-                                      className="h-7 w-7 shrink-0 rounded object-cover"
-                                    />
-                                  ) : (
-                                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-muted">
-                                      <Music className="h-3 w-3 text-muted-foreground" />
-                                    </div>
-                                  )}
-                                  <div className="min-w-0 flex-1">
-                                    <p className="truncate text-sm">{t.title}</p>
-                                    <p className="truncate text-xs text-muted-foreground">
-                                      {t.artist}
-                                      {t.duration > 0 && ` — ${formatDuration(t.duration)}`}
-                                    </p>
-                                  </div>
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        </ResizableList>
-                      )}
-                    </li>
-                  );
-                })}
+                {playlists.map((p) => (
+                  <AiPlaylistRow
+                    key={p.name}
+                    playlist={p}
+                    onLoad={loadPlaylist}
+                    onDelete={deletePlaylist}
+                  />
+                ))}
               </ul>
             )}
           </CardContent>

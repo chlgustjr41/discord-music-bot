@@ -6,6 +6,7 @@
  *   commandHistory  bot writes        dashboard reads + deletes rows
  *   musicHistory    bot writes        dashboard reads + deletes rows
  *   aiPlaylists     bot writes        dashboard reads + deletes playlists
+ *   aiBuilds        bot writes        dashboard reads only (live progress)
  *   dragStats       dashboard only    read; +1 per write; no delete
  *   memberStats     dashboard only    read; keyed by uid / browser id
  *   history         bot only          nothing for clients
@@ -93,6 +94,7 @@ describe("subcollections — only the named ones exist for clients", () => {
     "commandHistory",
     "musicHistory",
     "aiPlaylists",
+    "aiBuilds",
     "playlists",
     "memberStats",
     "dragStats",
@@ -391,6 +393,49 @@ describe("aiPlaylists", () => {
       updateDoc(doc(sub(db(), "aiPlaylists"), "kpop"), { tracks: [track(9)] }),
     );
     await assertFails(updateDoc(doc(sub(db(), "aiPlaylists"), "kpop"), { createdBy: "Mallory" }));
+  });
+});
+
+// ── aiBuilds ──────────────────────────────────────────────────────────────
+
+describe("aiBuilds", () => {
+  const progress = {
+    id: "1800000000000",
+    status: "picking",
+    label: "kpop playlist",
+    topic: "kpop",
+    source: "web",
+    requestedCount: 20,
+    searched: true,
+    found: 60,
+    candidates: [{ title: "Ditto", artist: "NewJeans" }],
+    considering: [{ title: "Ditto", artist: "NewJeans" }],
+    picked: [],
+    skipped: 0,
+    name: "",
+    queued: false,
+    error: "",
+    updatedAt: serverTimestamp(),
+  };
+
+  beforeEach(async () => {
+    await setDoc(doc(sub(admin(), "aiBuilds"), "current"), progress);
+  });
+
+  it("useAiBuild.ts: live listen on the one progress document", async () => {
+    const snap = await assertSucceeds(firstSnapshot(doc(sub(anon(), "aiBuilds"), "current")));
+    expect(snap.data()?.status).toBe("picking");
+  });
+
+  it.each([
+    ["signed out", () => anon()],
+    ["signed in", () => asUser("mallory")],
+  ])("progress cannot be forged, edited or removed (%s)", async (_who, db) => {
+    const ref = doc(sub(db(), "aiBuilds"), "current");
+    await assertFails(setDoc(ref, { ...progress, status: "done" }));
+    await assertFails(updateDoc(ref, { picked: [{ title: "x", artist: "y", thumbnail: "" }] }));
+    await assertFails(deleteDoc(ref));
+    await assertFails(setDoc(doc(sub(db(), "aiBuilds"), "other"), progress));
   });
 });
 

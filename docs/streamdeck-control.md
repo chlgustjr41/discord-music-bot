@@ -151,6 +151,16 @@ Once signed in, their authentication persists across restarts and key changes.
     interrupts), and the playlist appears in the dashboard's **AI Playlists**
     section, where it can be queued again or deleted. `play playlist <name>`
     works for it too.
+  - While it builds, the dashboard shows a floating "dream" bubble: where
+    the songs are coming from (**Web search**, **Earlier web search**, or
+    **Play history**), the candidates being weighed, the ones being looked
+    up on YouTube at that moment, and each track as it is picked. It can be
+    hidden; hiding it does not stop the build.
+  - Each AI playlist keeps a record of **how it was made**, opened from its
+    row in the AI Playlists section: what the AI searched for, which sites it
+    read, its own note on how it chose, and every candidate in the order it
+    was considered — the YouTube result it was matched to and on what
+    grounds, or why it was skipped.
   - Works in every Voice-key language. Set the key's language to Korean and
     the request is transcribed in Korean, searched in Korean sources, and the
     playlist is named in Korean.
