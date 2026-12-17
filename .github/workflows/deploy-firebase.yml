@@ -1,0 +1,108 @@
+name: Deploy Firebase
+
+# Publishes the web dashboard (Firebase Hosting) and firestore.rules whenever
+# a change to either lands on main — which, main being protected, means
+# whenever a pull request that touched them is merged. Nothing else deploys
+# from here: the bot stack runs on the home NAS and is updated there
+# (`make deploy`), because nothing on the internet can reach it.
+#
+# The workflow file itself is deliberately NOT in the path list: editing how
+# deploys work must not, by itself, publish whatever main happens to hold.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "frontend/**"
+      - "firestore.rules"
+      - "firebase.json"
+      - ".firebaserc"
+  # A manual run, for a first deploy or a re-deploy with nothing changed.
+  workflow_dispatch:
+
+# The workflow token only reads the repo. Firebase access comes from the
+# service-account secret below, not from this token.
+permissions:
+  contents: read
+
+# One deploy at a time, in order. A deploy in flight is never cancelled:
+# half-published rules beside an old site is the state to avoid.
+concurrency:
+  group: deploy-firebase
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    # The two secrets live in this environment, which is restricted to main
+    # in the repository settings — so a workflow edited on some other branch
+    # cannot read them.
+    environment: production
+    steps:
+      # Manual runs can be started from any branch in the UI; only main may
+      # publish.
+      - name: Only main deploys
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Deploys run from main only (this is ${GITHUB_REF})."
+          exit 1
+
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # The dashboard's build-time settings (the VITE_* values in
+      # frontend/.env, which is not committed). They end up in the public
+      # bundle, so they are not secret in themselves; a secret is simply the
+      # one place a multi-line file fits.
+      - name: Write the dashboard build settings
+        env:
+          FRONTEND_ENV: ${{ secrets.FRONTEND_ENV }}
+        run: |
+          if [ -z "$FRONTEND_ENV" ]; then
+            echo "::error::The FRONTEND_ENV secret is empty or missing."
+            exit 1
+          fi
+          printf '%s\n' "$FRONTEND_ENV" > frontend/.env
+          # A site built without its Firebase settings loads and then cannot
+          # connect to anything. Refuse to publish one.
+          grep -q '^VITE_FIREBASE_PROJECT_ID=.' frontend/.env || {
+            echo "::error::FRONTEND_ENV has no VITE_FIREBASE_PROJECT_ID."
+            exit 1
+          }
+
+      - name: Install
+        working-directory: frontend
+        run: npm ci
+
+      # The same gate a pull request passes, repeated here: what is about to
+      # be published is this exact commit, not the one CI saw before a merge.
+      - name: Test
+        working-directory: frontend
+        run: npx vitest run
+
+      - name: Build
+        working-directory: frontend
+        run: npm run build
+
+      - name: Deploy hosting and Firestore rules
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            echo "::error::The FIREBASE_SERVICE_ACCOUNT secret is empty or missing."
+            exit 1
+          fi
+          test -s frontend/dist/index.html
+          key="$RUNNER_TEMP/firebase-service-account.json"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$key"
+          export GOOGLE_APPLICATION_CREDENTIALS="$key"
+          # Same pinned CLI as firestore-tests/. The project comes from
+          # .firebaserc; the rules and their database from firebase.json.
+          npx -y firebase-tools@15.35.0 deploy \
+            --only hosting,firestore:rules \
+            --non-interactive \
+            --message "${GITHUB_SHA::7}"

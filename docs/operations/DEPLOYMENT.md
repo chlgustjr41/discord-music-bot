@@ -5,6 +5,54 @@ The deploy contract on ANY Linux host with Docker:
 No cloud-specific dependencies, and no inbound network access: every
 connection the stack makes is outbound.
 
+## Development workflow
+
+`main` is the only long-lived branch and it is protected: nothing is pushed
+to it directly.
+
+1. Branch from `main`, commit, push the branch.
+2. Open a pull request into `main`. CI (`.github/workflows/ci.yml`) runs on
+   it: Python lint and tests, compose validation, image builds, the
+   dashboard's type-check and unit tests, and `firestore.rules` against the
+   emulator. The Integration workflow also runs when `services/` or
+   `deploy/` change.
+3. Merge when the checks are green.
+
+What happens after a merge depends on what the pull request touched:
+
+| Changed | Deployed by | How |
+|---|---|---|
+| `frontend/`, `firestore.rules`, `firebase.json`, `.firebaserc` | GitHub Actions, automatically | `.github/workflows/deploy-firebase.yml` builds the dashboard and runs `firebase deploy --only hosting,firestore:rules` |
+| `services/`, `deploy/` | You, on the NAS | `make deploy` (pulls `main`, rebuilds, restarts). No runner can reach the NAS — it accepts no inbound connections |
+
+A change that needs both (a new dashboard feature with new bot behaviour)
+is deployed in two halves: Firebase goes out on merge, the bot when
+`make deploy` is run. Merge such changes when you are ready to run it.
+
+The Firebase deploy can also be started by hand from the Actions tab
+("Deploy Firebase" → Run workflow), for a re-deploy with nothing changed.
+
+### Repository settings this relies on
+
+These live in GitHub's settings, not in the repo:
+
+- **Default branch** `main`.
+- **Branch ruleset on `main`**: require a pull request before merging;
+  require the status checks `lint`, `test (bot)`, `test (guardian)`,
+  `test (token-minter)`, `compose-validate`, `docker-build (bot)`,
+  `docker-build (guardian)`, `docker-build (lavalink)`,
+  `docker-build (token-minter)`, `frontend` and `firestore-rules`; block
+  force pushes and deletion.
+- **Environment `production`**, limited to the `main` branch, holding two
+  secrets:
+  - `FRONTEND_ENV` — the full contents of `frontend/.env` (the `VITE_*`
+    build settings).
+  - `FIREBASE_SERVICE_ACCOUNT` — the JSON key of a service account used
+    only for deploys, with the roles Firebase Hosting Admin, Firebase Rules
+    Admin and Service Usage Consumer on the Firebase project. It is NOT the
+    bot's service account (see Secrets below), which must never leave the
+    host.
+
 ## Target host: home NAS (UGREEN DXP2800)
 
 Step-by-step installation, including the host firewall rule that keeps the
