@@ -4,6 +4,9 @@ import type { AiBuild, AiOrigin } from "../types";
 // to finish appearing one by one.
 export const DONE_LINGER_MS = 8_000;
 export const FAILED_LINGER_MS = 12_000;
+// Extra time on screen when the finished bubble ends with the AI's note,
+// which is a sentence or two to read rather than a tick to glance at.
+export const NOTE_LINGER_MS = 9_000;
 // A build that has said nothing for this long is not running any more — the
 // bot restarted mid-build, say. Without this the indicator would sit there
 // forever, since nothing is left to write "failed".
@@ -58,7 +61,12 @@ export function updatedAtMs(build: AiBuild): number | null {
 export function visibleUntil(build: AiBuild, seenAt: number): number {
   if (build.status === "failed") return seenAt + FAILED_LINGER_MS;
   if (build.status === "done") {
-    return seenAt + (build.picked?.length ?? 0) * REVEAL_STEP_MS + DONE_LINGER_MS;
+    return (
+      seenAt +
+      (build.picked?.length ?? 0) * REVEAL_STEP_MS +
+      DONE_LINGER_MS +
+      (build.note ? NOTE_LINGER_MS : 0)
+    );
   }
   return seenAt + ACTIVE_STALE_MS;
 }

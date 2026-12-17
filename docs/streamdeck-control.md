@@ -157,10 +157,13 @@ Once signed in, their authentication persists across restarts and key changes.
     up on YouTube at that moment, and each track as it is picked. It can be
     hidden; hiding it does not stop the build.
   - Each AI playlist keeps a record of **how it was made**, opened from its
-    row in the AI Playlists section: what the AI searched for, which sites it
-    read, its own note on how it chose, and every candidate in the order it
-    was considered — the YouTube result it was matched to and on what
-    grounds, or why it was skipped.
+    row in the AI Playlists section: what you were heard to say, where the
+    songs came from (web search, earlier web search or play history — shown
+    here rather than on the row), what the AI searched for and which sites it
+    read, its step-by-step reasoning and its summary note, and every
+    candidate in the order it was considered — why the AI suggested it, the
+    YouTube result it was matched to and on what grounds, or why it was
+    skipped. The bubble ends on the AI's note.
   - Works in every Voice-key language. Set the key's language to Korean and
     the request is transcribed in Korean, searched in Korean sources, and the
     playlist is named in Korean.

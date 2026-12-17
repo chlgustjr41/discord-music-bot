@@ -133,8 +133,20 @@ def test_create_is_dropped_when_the_user_never_asked_for_one():
 
 def test_create_survives_and_is_stamped_with_the_spoken_language():
     actions = [Action("create_playlist", query="케이팝", count=30)]
-    got = enforce_intent(actions, "케이팝 플레이리스트 30곡 만들어줘", "ko")
-    assert got == [Action("create_playlist", query="케이팝", count=30, language="ko")]
+    got = enforce_intent(actions, "케이팝  플레이리스트 30곡 만들어줘", "ko")
+    assert got == [Action(
+        "create_playlist", query="케이팝", count=30, language="ko",
+        # What was heard rides along, whitespace tidied, for the record.
+        prompt="케이팝 플레이리스트 30곡 만들어줘",
+    )]
+
+
+def test_the_recognized_prompt_is_bounded_and_only_on_creates():
+    long = "create a playlist of " + "very " * 200 + "good songs"
+    [created] = enforce_intent([Action("create_playlist", query="good songs")], long, "en")
+    assert len(created.prompt) == 300 and created.prompt.startswith("create a playlist of very")
+    [played] = enforce_intent([Action("play", query="creep")], "play creep", "en")
+    assert played.prompt == ""
 
 
 def test_sibling_play_actions_are_dropped_beside_a_create():
@@ -255,7 +267,9 @@ async def test_curator_request_shape():
     assert body["text"]["format"]["strict"] is True
     assert body["store"] is False
     assert body["include"] == ["web_search_call.action.sources"]
-    assert body["text"]["format"]["schema"]["required"] == ["note", "songs"]
+    schema = body["text"]["format"]["schema"]
+    assert schema["required"] == ["note", "reasoning", "songs"]
+    assert schema["properties"]["songs"]["items"]["required"] == ["title", "artist", "reason"]
     # Stable-first ordering: history, then the avoid list, then the request.
     text = body["input"]
     assert text.index("IU - Good Day") < text.index("NewJeans - Ditto") < text.index("케이팝")
@@ -386,6 +400,49 @@ async def test_other_failures_are_not_retried():
     assert len(http.calls) == 1
 
 
+def test_reasoning_and_per_song_reasons_are_read_and_bounded():
+    from jacky.api.playlist_curator import reasoning_from_text
+
+    text = json.dumps({
+        "note": "n",
+        "reasoning": ["  Read it as  girl-group K-pop. ", "Searched Melon.", 7, "", "x" * 900]
+        + [f"step {n}" for n in range(30)],
+        "songs": [
+            {"title": "Ditto", "artist": "NewJeans", "reason": " No. 3 on Melon  weekly "},
+            {"title": "OMG", "artist": "NewJeans", "reason": "https://evil.example/why"},
+            {"title": "ETA", "artist": "NewJeans"},
+        ],
+    })
+    steps = reasoning_from_text(text)
+    assert steps[:2] == ("Read it as girl-group K-pop.", "Searched Melon.")
+    assert len(steps) == 12 and len(steps[2]) == 400
+    assert candidates_from_text(text) == [
+        Candidate("Ditto", "NewJeans", "No. 3 on Melon weekly"),
+        Candidate("OMG", "NewJeans", ""),      # a link is never kept as a reason
+        Candidate("ETA", "NewJeans", ""),
+    ]
+    assert reasoning_from_text("not json") == ()
+    assert reasoning_from_text(json.dumps({"reasoning": "nope"})) == ()
+
+
+def test_reasoning_and_reasons_survive_an_answer_cut_off_mid_list():
+    from jacky.api.playlist_curator import reasoning_from_text
+
+    whole = json.dumps({
+        "note": "n",
+        "reasoning": ['Read it as "upbeat" K-pop.', "Searched Melon."],
+        "songs": [
+            {"title": "Ditto", "artist": "NewJeans", "reason": "No. 3 on Melon"},
+            {"title": "OMG", "artist": "NewJeans", "reason": "title track"},
+        ],
+    })
+    cut = whole[: whole.index("title track")]
+    with pytest.raises(ValueError):
+        json.loads(cut)
+    assert reasoning_from_text(cut) == ('Read it as "upbeat" K-pop.', "Searched Melon.")
+    assert candidates_from_text(cut) == [Candidate("Ditto", "NewJeans", "No. 3 on Melon")]
+
+
 def test_the_note_survives_an_answer_cut_off_mid_list():
     from jacky.api.playlist_curator import note_from_text
 
@@ -482,11 +539,14 @@ class FakeCurator:
         out = []
         for _ in range(self.per_call):
             self._next += 1
-            out.append(Candidate(f"Song {self._next}", f"Artist {self._next}"))
+            out.append(Candidate(
+                f"Song {self._next}", f"Artist {self._next}", f"chart #{self._next}",
+            ))
         return CuratorResult(
             out, self.searches,
             queries=(f"best {topic} songs",), sources=("melon.com",),
             note=f"Chosen from charts for {topic}.",
+            reasoning=(f"Read the request as {topic}.", "Searched the Melon chart."),
         )
 
 
@@ -820,6 +880,9 @@ async def test_progress_narrates_a_web_build_step_by_step(
 
     done = writes[-1]
     assert done["name"] == "kpop" and done["queued"] is True and done["searched"] is True
+    # The model's note is published once the search is back — never before.
+    assert writes[0]["note"] == "" and done["note"] == "Chosen from charts for kpop."
+    assert all(w["note"] == "" for w in writes if w["status"] in ("starting", "searching"))
     assert done["considering"] == [] and done["error"] == ""
     saved = service.repo.ai_playlists[sid]["kpop"]["tracks"]
     assert [p["title"] for p in done["picked"]] == [t["title"] for t in saved]
@@ -911,7 +974,9 @@ async def test_a_web_playlist_records_its_search_and_every_decision(
         service.node.load_results[f"ytsearch:Artist {n} Song {n}"] = LoadResult(
             kind="search", tracks=[make_track(title="Minecraft", author="Gamer")]
         )
-    await builder.build(guild_id, _web(10))
+    await builder.build(
+        guild_id, _web(10, prompt="create a new kpop playlist of ten songs")
+    )
     saved = service.repo.ai_playlists[sid]["kpop"]
     log = saved["log"]
 
@@ -922,6 +987,10 @@ async def test_a_web_playlist_records_its_search_and_every_decision(
     assert search["kind"] == "search" and search["taste"] is False
     assert search["queries"] == ["best kpop songs"] and search["sources"] == ["melon.com"]
     assert search["note"] == "Chosen from charts for kpop." and search["found"] == 60
+    # ...its working, step by step, exactly as it wrote it...
+    assert search["reasoning"] == ["Read the request as kpop.", "Searched the Melon chart."]
+    # ...and what the user was heard to say that started all this.
+    assert saved["prompt"] == "create a new kpop playlist of ten songs"
 
     # Then one entry per candidate considered, in order.
     picks = [e for e in log if e["kind"] == "pick"]
@@ -929,6 +998,11 @@ async def test_a_web_playlist_records_its_search_and_every_decision(
     assert [p["track"]["title"] for p in picks] == [t["title"] for t in saved["tracks"]]
     assert all(p["how"] == "title+artist" for p in picks)
     assert all(p["candidate"]["title"] == p["track"]["title"] for p in picks)
+    # Each decision carries the model's reason for suggesting that song.
+    assert all(
+        e["reason"] == f"chart #{e['candidate']['title'].split()[1]}"
+        for e in picks + skips
+    )
     assert skips and all(s_["why"] == "no-match" for s_ in skips)
     assert {s_["candidate"]["title"] for s_ in skips} <= {f"Song {n}" for n in range(1, 9)}
     times = [e["t"] for e in log]
@@ -956,6 +1030,13 @@ async def test_a_playlist_from_the_pool_says_so_and_cites_the_earlier_search(
     assert pool["searchedAt"] == first_search_at
     assert pool["queries"] == ["best kpop songs"]
     assert pool["note"] == "Chosen from charts for kpop."
+    # The earlier search's working is kept with the pool and cited too, and
+    # the songs keep the reasons they were suggested for.
+    assert pool["reasoning"] == ["Read the request as kpop.", "Searched the Melon chart."]
+    picks = [e for e in saved["log"] if e["kind"] == "pick"]
+    assert picks and all(e["reason"].startswith("chart #") for e in picks)
+    # The bubble's last word is the note, whichever search it came from.
+    assert _builds(service.repo, sid)[-1]["note"] == "Chosen from charts for kpop."
 
 
 async def test_remembered_tracks_are_recorded_as_remembered(builder, service, sid, guild_id):

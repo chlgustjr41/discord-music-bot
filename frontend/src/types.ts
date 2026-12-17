@@ -71,6 +71,8 @@ export interface AiPlaylist {
   source?: "web" | "history_top" | "history_recent" | "taste";
   language?: string;
   requestedCount?: number;
+  // What the user was heard to say that started the build.
+  prompt?: string;
   // How it was made. Absent on playlists built before the record existed.
   basis?: AiOrigin[];
   log?: AiLogEntry[];
@@ -98,6 +100,7 @@ export type AiLogEntry =
       queries: string[];
       sources: string[]; // host names
       note: string; // the model's own account of how it chose
+      reasoning?: string[]; // its working, one step per entry, as written
       found: number;
       added: number;
       taste: boolean;
@@ -110,12 +113,14 @@ export type AiLogEntry =
       queries: string[];
       sources: string[];
       note: string;
+      reasoning?: string[];
     }
   | { t: number; kind: "no_search"; why: "daily-limit" | "search-failed" }
   | {
       t: number;
       kind: "pick";
       candidate: AiBuildSong;
+      reason?: string; // the model's few words on why it suggested this song
       track: AiBuildSong;
       how: "title+artist" | "title" | "artist" | "remembered";
     }
@@ -123,6 +128,7 @@ export type AiLogEntry =
       t: number;
       kind: "skip";
       candidate: AiBuildSong;
+      reason?: string;
       why: "no-match" | "lookup-failed" | "duplicate";
     };
 
@@ -143,6 +149,7 @@ export interface AiBuild {
   source: "web" | "history_top" | "history_recent" | "taste";
   requestedCount: number;
   searched: boolean; // a web search ran for this build
+  note?: string; // the model's own summary of how it chose, once known
   basis: AiOrigin[]; // where the songs come from, as it becomes known
   found: number; // candidates available to choose from
   candidates: AiBuildSong[]; // in the order they are considered

@@ -257,6 +257,7 @@ def _pool_entries(pool: object) -> list[dict]:
             "title": title,
             "artist": artist,
             "track": track,
+            "reason": entry.get("reason") if isinstance(entry.get("reason"), str) else "",
             "dead": bool(entry.get("dead")) and track is None,
             "served": served if isinstance(served, int) and served >= 0 else 0,
         })
@@ -304,6 +305,9 @@ class BuildProgress:
             "source": action.source,
             "requestedCount": action.count,
             "searched": False,
+            # The model's own summary of how it chose, once known. The
+            # dashboard shows it as the bubble's last word.
+            "note": "",
             "basis": [],
             "found": 0,
             "candidates": [],
@@ -486,6 +490,8 @@ class AiPlaylistBuilder:
             "source": action.source,
             "language": action.language,
             "requestedCount": count,
+            # What the user was heard to say — the record's first line.
+            "prompt": action.prompt,
             # How it was made: every step, and the totals.
             "log": progress.log,
             "basis": list(progress.data["basis"]),
@@ -594,11 +600,13 @@ class AiPlaylistBuilder:
                     "queries": list(result.queries),
                     "sources": list(result.sources),
                     "note": result.note,
+                    "reasoning": list(result.reasoning),
                 }
                 progress.record(
                     self.clock(), "search",
                     queries=list(result.queries), sources=list(result.sources),
-                    note=result.note, found=len(result.candidates),
+                    note=result.note, reasoning=list(result.reasoning),
+                    found=len(result.candidates),
                     added=len(merged) - before, taste=bool(taste),
                 )
                 entries, refreshed_at, uses = merged, now, 0
@@ -614,7 +622,11 @@ class AiPlaylistBuilder:
                 queries=list(last_search.get("queries") or []),
                 sources=list(last_search.get("sources") or []),
                 note=str(last_search.get("note") or ""),
+                reasoning=[
+                    r for r in last_search.get("reasoning") or [] if isinstance(r, str)
+                ],
             )
+        progress.data["note"] = str(last_search.get("note") or "")
 
         tracks = await self._draw(entries, count, progress)
         if key:
@@ -688,6 +700,7 @@ class AiPlaylistBuilder:
             known.add(ckey)
             merged.append({
                 "title": cand.title, "artist": cand.artist,
+                "reason": cand.reason,
                 "track": None, "dead": False, "served": 0,
             })
         return merged, result
@@ -717,15 +730,19 @@ class AiPlaylistBuilder:
             if not track or len(chosen) >= count:
                 return
             candidate = _brief(entry["title"], entry["artist"])
+            reason = entry.get("reason") or ""
             if track["url"] in seen_urls:
                 # Two candidates that turned out to be the same video.
-                progress.record(self.clock(), "skip", candidate=candidate, why="duplicate")
+                progress.record(
+                    self.clock(), "skip", candidate=candidate, reason=reason,
+                    why="duplicate",
+                )
                 return
             seen_urls.add(track["url"])
             chosen.append({k: track.get(k, "") for k in _TRACK_KEYS})
             entry["served"] += 1
             progress.record(
-                self.clock(), "pick", candidate=candidate,
+                self.clock(), "pick", candidate=candidate, reason=reason,
                 track=_brief(track["title"], track["artist"]), how=how,
             )
 
@@ -776,11 +793,13 @@ class AiPlaylistBuilder:
             )
             for entry, result in zip(batch, results, strict=True):
                 candidate = _brief(entry["title"], entry["artist"])
+                reason = entry.get("reason") or ""
                 if isinstance(result, BaseException):
                     errors_in_a_row += 1
                     # Not a verdict on the song: the lookup itself failed.
                     progress.record(
-                        self.clock(), "skip", candidate=candidate, why="lookup-failed"
+                        self.clock(), "skip", candidate=candidate, reason=reason,
+                        why="lookup-failed",
                     )
                     continue
                 errors_in_a_row = 0
@@ -788,7 +807,8 @@ class AiPlaylistBuilder:
                     entry["dead"] = True
                     skipped += 1
                     progress.record(
-                        self.clock(), "skip", candidate=candidate, why="no-match"
+                        self.clock(), "skip", candidate=candidate, reason=reason,
+                        why="no-match",
                     )
                 else:
                     entry["track"], how = result

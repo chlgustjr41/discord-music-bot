@@ -34,20 +34,33 @@ function searchDate(epochSeconds: number): string {
   });
 }
 
-/** What was searched for, which sites were read, and the model's own note. */
+/** What was searched for, which sites were read, the model's step-by-step
+ *  reasoning, and its own summary note. */
 function SearchTrail({
   queries,
   sources,
   note,
+  reasoning,
 }: {
   queries: string[];
   sources: string[];
   note: string;
+  reasoning: string[];
 }) {
   return (
     <>
       {queries.length > 0 && <p>Searched for: {quoted(queries)}</p>}
       {sources.length > 0 && <p>Read: {sources.join(", ")}</p>}
+      {reasoning.length > 0 && (
+        <div className="space-y-1">
+          <p className="font-medium">The AI’s reasoning</p>
+          <ol className="list-decimal space-y-1 pl-5 marker:text-muted-foreground">
+            {reasoning.map((step, i) => (
+              <li key={i}>{step}</li>
+            ))}
+          </ol>
+        </div>
+      )}
       {note && (
         <p className="border-l-2 border-primary/50 pl-2 italic">
           <span className="not-italic text-muted-foreground">The AI’s note: </span>
@@ -70,7 +83,7 @@ function Step({ badge, children }: { badge: ReactNode; children: ReactNode }) {
 /**
  * How one AI playlist was made, from the record the bot saved with it.
  *
- * Two parts. First, WHERE the songs came from — each source under its own
+ * It opens with what the user was heard to say. Then two parts. First, WHERE the songs came from — each source under its own
  * label (play history, web search, earlier web search), with what was
  * searched, which sites were read and the model's note on how it chose.
  * Then every candidate in the order it was considered, with the YouTube
@@ -95,6 +108,11 @@ export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
 
   return (
     <div className="space-y-3">
+      {playlist.prompt && (
+        <p className="text-xs text-foreground">
+          <span className="text-muted-foreground">You said: </span>“{playlist.prompt}”
+        </p>
+      )}
       <ol className="space-y-3">
         {steps.map((e, i) => {
           switch (e.kind) {
@@ -124,7 +142,12 @@ export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
                     {e.taste ? ", steered by the play history above" : ""} and suggested {e.found}{" "}
                     songs ({e.added} new to this topic).
                   </p>
-                  <SearchTrail queries={e.queries ?? []} sources={e.sources ?? []} note={e.note} />
+                  <SearchTrail
+                    queries={e.queries ?? []}
+                    sources={e.sources ?? []}
+                    note={e.note}
+                    reasoning={e.reasoning ?? []}
+                  />
                 </Step>
               );
             case "pool":
@@ -134,7 +157,12 @@ export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
                     No new web search was run for this playlist. Its songs were drawn from {e.size}{" "}
                     found by a web search on {searchDate(e.searchedAt)}.
                   </p>
-                  <SearchTrail queries={e.queries ?? []} sources={e.sources ?? []} note={e.note} />
+                  <SearchTrail
+                    queries={e.queries ?? []}
+                    sources={e.sources ?? []}
+                    note={e.note}
+                    reasoning={e.reasoning ?? []}
+                  />
                 </Step>
               );
             case "no_search":
@@ -175,6 +203,9 @@ export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="text-foreground">{song(d.candidate)}</span>
+                  {d.reason && (
+                    <span className="block text-muted-foreground">Suggested because: {d.reason}</span>
+                  )}
                   {d.kind === "pick" ? (
                     <span className="block text-muted-foreground">
                       {d.how === "remembered" ? "" : `YouTube: ${song(d.track)} — `}

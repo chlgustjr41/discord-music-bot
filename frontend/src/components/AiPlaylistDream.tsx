@@ -133,7 +133,7 @@ export function DreamCloud({ build, onHide }: CloudProps) {
         {/* The thought field. Pure illustration of the list the status line
             and the counter already describe, so it is hidden from assistive
             technology rather than read out bubble by bubble. */}
-        <div aria-hidden="true" className="relative mt-3 h-44">
+        <div aria-hidden={settled ? undefined : true} className="relative mt-3 h-44">
           {bubbles.map((b) => {
             const slot = SLOTS[b.slot];
             return (
@@ -203,6 +203,13 @@ export function DreamCloud({ build, onHide }: CloudProps) {
               <p className="max-w-[90%] truncate font-heading text-base">
                 {build.status === "failed" ? "No playlist this time" : build.name}
               </p>
+              {/* The bubble's last word: the AI's own summary of how it
+                  chose. Real text, so it is read out with the rest. */}
+              {build.status === "done" && build.note && (
+                <p className="line-clamp-4 max-w-[92%] text-xs italic text-muted-foreground">
+                  “{build.note}”
+                </p>
+              )}
             </div>
           )}
         </div>

@@ -26,6 +26,9 @@ MAX_PLAYLIST_COUNT = 50
 # A topic is a few spoken words. The cap bounds what one utterance can put
 # into a prompt and into a Firestore document id derived from it.
 MAX_TOPIC_CHARS = 80
+# The recognized speech kept with a created playlist, as its record's first
+# line. A voice clip is at most 15 seconds; this is far more than it can say.
+MAX_PROMPT_CHARS = 300
 
 _VERBS = (
     "play", "playlist", "skip", "pause", "resume",
@@ -61,6 +64,10 @@ class Action:
     # searches in the language the user spoke.
     source: str = "web"
     language: str = "en"
+    # What the user was heard to say, stamped by enforce_intent alongside the
+    # language. Kept ONLY on create_playlist, and only so the playlist's
+    # record can show it — the same transcript the command history stores.
+    prompt: str = ""
 
 
 ACTION_SCHEMA = {
@@ -347,7 +354,10 @@ def enforce_intent(
     for action in actions:
         if action.action == "create_playlist":
             if may_create:
-                out.append(replace(action, language=language))
+                out.append(replace(
+                    action, language=language,
+                    prompt=" ".join(transcript.split())[:MAX_PROMPT_CHARS],
+                ))
             continue
         if creating and action.action in _INTERRUPTING:
             continue
