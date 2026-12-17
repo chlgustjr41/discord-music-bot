@@ -1,0 +1,113 @@
+/** Languages the bot's transcriber accepts (services/bot .../transcribe.py). */
+export const VOICE_LANGUAGES: { code: string; label: string }[] = [
+  { code: "en", label: "English" },
+  { code: "ko", label: "한국어" },
+  { code: "ja", label: "日本語" },
+  { code: "es", label: "Español" },
+  { code: "fr", label: "Français" },
+  { code: "de", label: "Deutsch" },
+  { code: "zh", label: "中文" },
+];
+
+const LANGUAGE_KEY = "jacky:voiceLanguage";
+
+/** The saved choice, else the browser's language if the bot speaks it. */
+export function initialVoiceLanguage(): string {
+  const known = new Set(VOICE_LANGUAGES.map((l) => l.code));
+  try {
+    const saved = localStorage.getItem(LANGUAGE_KEY);
+    if (saved && known.has(saved)) return saved;
+  } catch {
+    // Storage blocked: fall through to the browser's language.
+  }
+  const browser = (typeof navigator !== "undefined" ? navigator.language : "").slice(0, 2);
+  return known.has(browser) ? browser : "en";
+}
+
+export function rememberVoiceLanguage(code: string): void {
+  try {
+    localStorage.setItem(LANGUAGE_KEY, code);
+  } catch {
+    // Not worth interrupting anyone over.
+  }
+}
+
+export interface VoiceOutcome {
+  ok: boolean;
+  /** What to show: what the bot did, or why nothing happened. */
+  message: string;
+  /** What the bot heard, when it heard anything. */
+  transcript?: string;
+}
+
+const REFUSALS: Record<string, string> = {
+  "no-speech": "Didn’t catch a command — try again.",
+  "no-audio": "No sound was recorded. Check the microphone.",
+  "too-large": "That was too long. Keep it under 15 seconds.",
+  unauthorized: "This session has ended. Reload the page.",
+  "rate-limited": "Too many requests. Wait a moment.",
+  "daily-limit": "Today’s voice limit has been reached.",
+  "voice-disabled": "Voice commands are switched off.",
+  "stt-failed": "The speech service did not answer. Try again.",
+  "dispatch-failed": "The bot could not run that. Try again.",
+};
+
+/**
+ * Send one recorded clip to the bot and say what came of it. Never throws:
+ * every failure is an outcome with a sentence the button can show.
+ */
+export async function sendVoice(
+  url: string,
+  sessionCode: string,
+  wav: Uint8Array,
+  language: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<VoiceOutcome> {
+  let response: Response;
+  try {
+    response = await fetchFn(`${url}?language=${encodeURIComponent(language)}`, {
+      method: "POST",
+      headers: { "Content-Type": "audio/wav", "X-Session-Code": sessionCode },
+      body: new Blob([wav.buffer as ArrayBuffer], { type: "audio/wav" }),
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch {
+    return { ok: false, message: "Couldn’t reach the bot. Check your connection." };
+  }
+  let body: Record<string, unknown> = {};
+  try {
+    body = (await response.json()) as Record<string, unknown>;
+  } catch {
+    // A non-JSON answer is handled as a bare status below.
+  }
+  if (!response.ok) {
+    const code = typeof body.error === "string" ? body.error : "";
+    return { ok: false, message: REFUSALS[code] ?? `The bot refused (${response.status}).` };
+  }
+  const detail = typeof body.detail === "string" && body.detail ? body.detail : "Done";
+  return {
+    ok: body.ok !== false,
+    message: detail,
+    transcript: typeof body.transcript === "string" ? body.transcript : undefined,
+  };
+}
+
+/**
+ * The bot's address for voice clips, as published in the session document —
+ * accepted only if it is what the bot would publish. The field is bot-owned
+ * (clients cannot write it), so this is a second lock, not the first: the
+ * microphone is never sent anywhere that is not an https control endpoint.
+ */
+export function safeVoiceUrl(url: unknown): string | null {
+  if (typeof url !== "string") return null;
+  try {
+    const parsed = new URL(url);
+    const local = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
+    if (parsed.protocol !== "https:" && !(local && parsed.protocol === "http:")) return null;
+    if (parsed.pathname !== "/control/web-voice" || parsed.search || parsed.hash) return null;
+    if (parsed.username || parsed.password) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}

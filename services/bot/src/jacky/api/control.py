@@ -13,15 +13,19 @@ is currently in a voice channel AND the bot holds a voice client (a live
 session). Same liveness signal PlayerService.handle_summon uses.
 """
 
+import datetime
 import hashlib
 import logging
 import re
+import time
+from collections.abc import Collection
 from typing import Any
 
 import discord
 from aiohttp import web
 
 from jacky.api.dashboard_link import entry_url, session_url
+from jacky.api.ratelimit import SlidingWindow
 from jacky.api.transcribe import normalize_language
 from jacky.api.voice_actions import MAX_ACTIONS, enforce_intent
 from jacky.api.voice_grammar import parse_structured
@@ -41,6 +45,18 @@ _TOKEN_RE = re.compile(r"[0-9a-f]{64}")
 
 # 600 KB ~= 18 s of 16 kHz mono WAV, comfortably above the client's 15 s cap.
 VOICE_MAX_BYTES = 600_000
+
+# ── web voice (the dashboard's Listen button) ────────────────────────────
+# The dashboard has no Discord identity to offer: its credential is the
+# session code, which already lets its holder run the queue. Voice adds one
+# thing the queue never had — every request costs money — so this route is
+# rationed four ways, cheapest check first.
+_SESSION_CODE_RE = re.compile(r"[A-Z0-9]{6}")
+WEB_VOICE_PER_IP = (20, 60.0)        # requests, seconds — per client address
+WEB_VOICE_LOOKUPS = (60, 60.0)       # Firestore code lookups, all callers
+WEB_VOICE_PER_SESSION = (8, 60.0)    # accepted requests per session
+WEB_VOICE_CODE_TTL_S = 60.0          # how long a resolved code is remembered
+_WEB_VOICE_HEADERS = "Content-Type, X-Session-Code"
 
 # Maps a voice verb to the j! command name the dashboard's history DISPLAYS,
 # so a spoken command reads the same as the typed one it corresponds to.
@@ -149,6 +165,7 @@ def register_control_routes(
     app: web.Application, *, bot: Any, service: Any, token_store: Any, limiter: Any,
     transcriber: Any = None, voice_dispatcher: Any = None,
     interpreter: Any = None, announcer: Any = None,
+    web_origins: Collection[str] = (), web_voice_daily_limit: int = 0,
 ) -> None:
     def guarded(handler):
         async def wrapper(request: web.Request) -> web.Response:
@@ -520,6 +537,13 @@ def register_control_routes(
         if guild is None:
             # Before transcription: never pay for a request that cannot succeed.
             return web.json_response({"error": "no-active-session"}, status=409)
+        return await run_voice(request, guild, "Voice")
+
+    async def run_voice(request: web.Request, guild: Any, who: str) -> web.Response:
+        """Everything after "which session is this for": transcribe, resolve,
+        dispatch, log. Shared by the Stream Deck route and the dashboard's,
+        which differ only in how they answer that first question. `who` is
+        the name the command-history rows are logged under."""
         audio = await request.read()
         if len(audio) > VOICE_MAX_BYTES:
             return web.json_response({"error": "too-large"}, status=413)
@@ -650,7 +674,7 @@ def register_control_routes(
             )
             await service.repo.log_command(
                 str(guild.id), _LOG_COMMAND_FOR.get(action.action, action.action),
-                log_args, "Voice",
+                log_args, who,
                 source="voice", transcript=transcript,
             )
         if debug:
@@ -714,7 +738,123 @@ def register_control_routes(
             return web.json_response({"error": "join-failed"}, status=502)
         return web.json_response({"action": "joined", "sessionCode": code})
 
+    # ── web voice: the dashboard's Listen button ─────────────────────────
+    ip_limiter = SlidingWindow(*WEB_VOICE_PER_IP)
+    lookup_limiter = SlidingWindow(*WEB_VOICE_LOOKUPS)
+    session_limiter = SlidingWindow(*WEB_VOICE_PER_SESSION)
+    # code -> (guild id, the voice client it was resolved against, expiry)
+    code_cache: dict[str, tuple[int, Any, float]] = {}
+    daily_used: dict[int, tuple[str, int]] = {}
+    allowed_origins = frozenset(o.rstrip("/") for o in web_origins if o)
+
+    def cors(request: web.Request) -> dict[str, str] | None:
+        """CORS headers for an allowed dashboard origin, or None. The origin
+        check is not what protects this route — any non-browser client can
+        claim an origin — it is what stops some OTHER website's script from
+        using a visitor's browser to reach it."""
+        origin = request.headers.get("Origin", "")
+        if origin not in allowed_origins:
+            return None
+        return {"Access-Control-Allow-Origin": origin, "Vary": "Origin"}
+
+    async def web_voice_preflight(request: web.Request) -> web.Response:
+        headers = cors(request)
+        if headers is None:
+            return web.Response(status=403)
+        return web.Response(status=204, headers={
+            **headers,
+            "Access-Control-Allow-Methods": "POST",
+            "Access-Control-Allow-Headers": _WEB_VOICE_HEADERS,
+            "Access-Control-Max-Age": "600",
+        })
+
+    async def guild_for_code(code: str):
+        """The live session this code belongs to, or None.
+
+        A resolved code is remembered briefly, so a session in use costs one
+        Firestore read a minute rather than one per press — and lookups for
+        codes NOT in memory are capped across all callers, so guessing codes
+        cannot be turned into a stream of reads, nor starve a session that
+        is already in use. A remembered code is only good for the SAME voice
+        connection it was resolved against: a session that ended, or ended
+        and began again under a new code, does not honour the old one for
+        even a minute. Activation is re-checked on every call.
+        """
+        now = time.monotonic()
+        cached = code_cache.get(code)
+        guild = None
+        if cached and cached[2] > now:
+            candidate = bot.get_guild(cached[0])
+            if candidate is not None and candidate.voice_client is cached[1]:
+                guild = candidate
+        if guild is None and lookup_limiter.allow("lookup"):
+            code_cache.pop(code, None)
+            for candidate in bot.guilds:
+                if candidate.voice_client is None:
+                    continue
+                state = await service.repo.get_state(str(candidate.id)) or {}
+                if state.get("sessionCode") == code:
+                    guild = candidate
+                    # Bounded: one entry per live session, pruned on expiry.
+                    for stale in [k for k, v in code_cache.items() if v[2] <= now]:
+                        del code_cache[stale]
+                    code_cache[code] = (
+                        candidate.id, candidate.voice_client,
+                        now + WEB_VOICE_CODE_TTL_S,
+                    )
+                    break
+        if guild is None or guild.voice_client is None:
+            code_cache.pop(code, None)
+            return None
+        if not await service.repo.is_activated(str(guild.id)):
+            return None
+        return guild
+
+    def within_daily_limit(guild_id: int) -> bool:
+        day = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d")
+        used_day, used = daily_used.get(guild_id, (day, 0))
+        if used_day != day:
+            used = 0
+        if used >= web_voice_daily_limit:
+            return False
+        daily_used[guild_id] = (day, used + 1)
+        return True
+
+    async def web_voice(request: web.Request) -> web.Response:
+        """The dashboard's Listen button: a clip recorded in the browser,
+        authorised by the session code instead of a Discord token."""
+        headers = cors(request)
+        if headers is None:
+            return web.Response(status=403)
+
+        def answer(body: dict, status: int = 200) -> web.Response:
+            return web.json_response(body, status=status, headers=headers)
+
+        if transcriber is None or voice_dispatcher is None or web_voice_daily_limit <= 0:
+            return answer({"error": "voice-disabled"}, 503)
+        # Behind the tunnel every request arrives from the same address; the
+        # tunnel reports the real one in a header only it can set.
+        client = request.headers.get("CF-Connecting-IP") or request.remote or "?"
+        if not ip_limiter.allow(client):
+            return answer({"error": "rate-limited"}, 429)
+        code = request.headers.get("X-Session-Code", "")
+        # Shape first, lookup second — same reasoning as the bearer token.
+        if not _SESSION_CODE_RE.fullmatch(code):
+            return answer({"error": "unauthorized"}, 401)
+        guild = await guild_for_code(code)
+        if guild is None:
+            return answer({"error": "unauthorized"}, 401)
+        if not session_limiter.allow(str(guild.id)):
+            return answer({"error": "rate-limited"}, 429)
+        if not within_daily_limit(guild.id):
+            return answer({"error": "daily-limit"}, 429)
+        response = await run_voice(request, guild, "Web voice")
+        response.headers.update(headers)
+        return response
+
     app.add_routes([
+        web.post("/control/web-voice", web_voice),
+        web.options("/control/web-voice", web_voice_preflight),
         web.get("/control/now-playing", guarded(now_playing)),
         web.post("/control/play-pause", guarded(play_pause)),
         web.post("/control/skip", guarded(skip)),

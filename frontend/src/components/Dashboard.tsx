@@ -13,6 +13,8 @@ import { SearchPanel } from "./SearchPanel";
 import { PlaylistManager } from "./PlaylistManager";
 import { AiPlaylists } from "./AiPlaylists";
 import { AiPlaylistDream } from "./AiPlaylistDream";
+import { VoiceListen } from "./VoiceListen";
+import { safeVoiceUrl } from "../lib/webVoice";
 import { CommandHistory } from "./CommandHistory";
 import { MusicHistory } from "./MusicHistory";
 import { StatsPanel } from "./StatsPanel";
@@ -53,6 +55,7 @@ function DashboardView({ sessionCode }: { sessionCode: string | undefined }) {
   const { participants, selfId } = usePresence(sessionCode, user);
 
   const botConnected = !!state?.voiceChannelId;
+  const voiceUrl = safeVoiceUrl(state?.webVoiceUrl);
   // Only ever load the icon from a known host — see lib/artwork.ts. Named
   // `icon`, not `serverIcon`, so the checked value cannot be mistaken for the
   // raw field at the <img> below.
@@ -256,6 +259,9 @@ function DashboardView({ sessionCode }: { sessionCode: string | undefined }) {
 
       <NowPlaying track={state.currentTrack} isPaused={state.isPaused || !botConnected} serverId={serverId} />
       <PlaybackControls state={state} serverId={serverId} disabled={!botConnected} />
+      {voiceUrl && sessionCode && (
+        <VoiceListen url={voiceUrl} sessionCode={sessionCode} disabled={!botConnected} />
+      )}
       <Queue queue={state.queue} serverId={serverId} />
       <SearchPanel serverId={serverId} searchResults={state.searchResults} searchQuery={state.searchQuery} searchPlaylistName={state.searchPlaylistName} />
       <PlaylistManager

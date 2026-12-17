@@ -25,6 +25,7 @@ class Settings:
     openai_intent_model: str
     openai_playlist_model: str
     ai_playlist_daily_searches: int
+    web_voice_daily_limit: int
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -71,6 +72,12 @@ class Settings:
             # playlists off while leaving the free history ones working.
             ai_playlist_daily_searches=max(
                 0, int(os.environ.get("AI_PLAYLIST_DAILY_SEARCHES") or "20")
+            ),
+            # Voice requests the dashboard's Listen button may make per
+            # server per UTC day. 0 turns the button off (the Stream Deck
+            # key is unaffected).
+            web_voice_daily_limit=max(
+                0, int(os.environ.get("WEB_VOICE_DAILY_LIMIT") or "300")
             ),
         )
 

@@ -174,6 +174,24 @@ class PlayerService:
             log.error("play rejected for guild %s: %s", guild_id, exc)
             return False
 
+    def web_voice_url(self) -> str | None:
+        """Where the dashboard's Listen button sends its clips, or None when
+        the button should not be offered (no voice key, or switched off).
+
+        Published in the server document rather than baked into the
+        dashboard build, so the two can never disagree about the address —
+        and safely: clients cannot write this field (firestore.rules lists
+        the fields they may change, and this is not one), so nobody in a
+        session can point other people's microphones somewhere else.
+        """
+        settings = self.settings
+        if not getattr(settings, "openai_api_key", ""):
+            return None
+        if getattr(settings, "web_voice_daily_limit", 0) <= 0:
+            return None
+        base = getattr(settings, "public_control_url", "")
+        return f"{base}/control/web-voice" if base else None
+
     # ── session lifecycle ────────────────────────────────────────────────
 
     async def begin_session(
@@ -201,6 +219,7 @@ class PlayerService:
             "isPaused": False,
             "serverName": guild.name,
             "serverIcon": str(guild.icon.url) if guild.icon else "",
+            "webVoiceUrl": self.web_voice_url(),
         })
         self.history_buffer[guild.id] = []
         self.session_start[guild.id] = datetime.datetime.now(timezone.utc)
@@ -769,6 +788,9 @@ class PlayerService:
             await self.teardown_session(guild_id, requeue_current=True, disconnect=False)
             return
         log.info("convergence: re-joining %s in guild %s", channel.name, sid)
+        # A session that outlived a restart keeps its document; refresh the
+        # one field whose right value depends on THIS process's settings.
+        await self.repo.update_state(sid, {"webVoiceUrl": self.web_voice_url()})
         await channel.connect(cls=LavalinkVoiceClient)
         self.start_listener(guild_id)
         await self._set_nickname(guild_id, state.get("sessionCode"))
