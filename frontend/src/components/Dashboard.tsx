@@ -12,6 +12,7 @@ import { PlaybackControls } from "./PlaybackControls";
 import { SearchPanel } from "./SearchPanel";
 import { PlaylistManager } from "./PlaylistManager";
 import { AiPlaylists } from "./AiPlaylists";
+import { AiPlaylistDream } from "./AiPlaylistDream";
 import { CommandHistory } from "./CommandHistory";
 import { MusicHistory } from "./MusicHistory";
 import { StatsPanel } from "./StatsPanel";
@@ -270,6 +271,7 @@ function DashboardView({ sessionCode }: { sessionCode: string | undefined }) {
       <MusicHistory serverId={serverId} />
       <CommandHistory serverId={serverId} />
       <ActivityLog entries={logEntries} />
+      <AiPlaylistDream serverId={serverId} />
       </div>
     </>
   );

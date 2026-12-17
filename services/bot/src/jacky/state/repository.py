@@ -246,6 +246,20 @@ class ServerRepository:
     async def list_ai_playlists(self, server_id: str) -> list:
         return await self._run(self._list_ai_playlists, server_id)
 
+    # Live progress of the build in flight, for the dashboard. ONE document
+    # per server, overwritten by each build: clients may read it and nothing
+    # else (firestore.rules).
+
+    def _set_ai_build(self, server_id: str, data: dict) -> None:
+        (self.db.collection("servers").document(server_id)
+         .collection("aiBuilds").document("current").set({
+             **data,
+             "updatedAt": firestore.SERVER_TIMESTAMP,
+         }))
+
+    async def set_ai_build(self, server_id: str, data: dict) -> None:
+        await self._run(self._set_ai_build, server_id, data)
+
     # Candidate pools per topic, and the per-server daily search count. Both
     # are bot-only bookkeeping: no rule grants a client any access to them
     # (firestore.rules ends in a deny-all).

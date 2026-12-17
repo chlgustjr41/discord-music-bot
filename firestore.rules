@@ -209,6 +209,15 @@ service cloud.firestore {
         allow create, update: if false;
       }
 
+      // Live progress of the AI playlist being built right now (one
+      // document, `current`, rewritten by the bot as the build advances).
+      // The dashboard only watches it: no client can write or delete it, so
+      // the "thinking" bubbles can never show something the bot did not do.
+      match /aiBuilds/{buildId} {
+        allow read: if isSnowflake(serverId);
+        allow write: if false;
+      }
+
       // "Most dragged" leaderboard. Written only by the dashboard, one
       // increment per drag. The id is derived from the track URL by the
       // client (see logDrag in frontend/src/components/Queue.tsx).

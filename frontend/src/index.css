@@ -150,3 +150,54 @@
     font-family: 'JetBrains Mono', 'Courier New', monospace;
   }
 }
+
+/* ── AI playlist "dream" indicator (components/AiPlaylistDream.tsx) ────────
+   Candidate songs drift in a thought cloud; the ones being checked glow;
+   decided ones pop; picked ones drop into the playlist row. Position/drift
+   and enter/exit are on SEPARATE elements so their transforms never fight. */
+@keyframes dream-drift {
+  from { transform: translate(0, 0); }
+  to { transform: translate(var(--dream-dx, 6px), var(--dream-dy, -8px)); }
+}
+@keyframes dream-in {
+  from { opacity: 0; transform: scale(0.55); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes dream-pop {
+  to { opacity: 0; transform: scale(1.4); filter: blur(3px); }
+}
+@keyframes dream-think {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(29, 245, 192, 0); }
+  50% { box-shadow: 0 0 0 6px rgba(29, 245, 192, 0.22); }
+}
+@keyframes dream-land {
+  from { opacity: 0; transform: translateY(-18px) scale(0.4); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes dream-rise {
+  from { opacity: 0; transform: translateY(14px) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes dream-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+
+.dream-drift {
+  animation: dream-drift var(--dream-dur, 6s) ease-in-out var(--dream-delay, 0s) infinite alternate;
+}
+.dream-in { animation: dream-in 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.2) both; }
+.dream-pop { animation: dream-pop 0.4s ease-out forwards; }
+.dream-think { animation: dream-in 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.2) both, dream-think 1.2s ease-in-out infinite; }
+.dream-land { animation: dream-land 0.4s cubic-bezier(0.2, 0.9, 0.3, 1.2) both; }
+.dream-rise { animation: dream-rise 0.35s ease-out both; }
+.dream-bob { animation: dream-bob 3.2s ease-in-out var(--dream-delay, 0s) infinite; }
+
+/* Reduced motion: nothing drifts, bobs or scales. State still changes — a
+   decided candidate simply disappears and a pick simply appears. */
+@media (prefers-reduced-motion: reduce) {
+  .dream-drift, .dream-in, .dream-think, .dream-land, .dream-rise, .dream-bob {
+    animation: none;
+  }
+  .dream-pop { animation: none; opacity: 0; }
+}

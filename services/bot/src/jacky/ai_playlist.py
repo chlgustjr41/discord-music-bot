@@ -22,6 +22,21 @@ one topic overlap as little as the pool allows.
 Building takes longer than a key press may wait (a web search plus dozens of
 YouTube lookups), so `start` returns at once and the result is announced in
 the session's text channel.
+
+While it runs, the build narrates itself to `servers/{id}/aiBuilds/current`
+(BuildProgress): which candidates it is weighing, which it is looking up right
+now, and each track as it is picked. The dashboard draws that document live.
+It is a report of what the build actually did, never a script for an
+animation — and it is strictly best-effort: a failed progress write is
+logged and the build carries on.
+
+The same build keeps a RECORD of how the playlist was made (BuildProgress.log)
+and saves it with the playlist: the web searches the model ran and the sites
+they read, the model's own note on how it chose, and then every candidate in
+the order it was considered — which YouTube result it was matched to and on
+what grounds, or why it was passed over. That is the whole of the "thinking"
+there is to show: the model's part is its searches and its note, and the rest
+is this module's rules. Nothing in the record is invented after the fact.
 """
 
 import asyncio
@@ -69,6 +84,13 @@ MAX_CONSECUTIVE_ERRORS = 4
 DIGEST_TTL_S = 30 * 60
 DIGEST_TOP, DIGEST_RECENT, DIGEST_MAX_LINES = 100, 100, 150
 _DIGEST_LINE_CHARS = 90
+
+# ── live progress (dashboard) ────────────────────────────────────────────
+PROGRESS_CANDIDATES_MAX = 24    # candidates shown floating; the rest are implied
+_PROGRESS_TEXT_CHARS = 120
+# The saved record: one entry per decision, so bounded by the lookups a build
+# may make plus a handful of step entries.
+LOG_MAX_ENTRIES = 250
 
 QUEUE_MAX = 1000                # same bound firestore.rules puts on clients
 REQUESTED_BY = "AI playlist"
@@ -120,7 +142,16 @@ def _tokens(text: str) -> set[str]:
 
 
 def pick_match(candidate: Candidate, tracks: list) -> dict | None:
-    """The search result that IS the candidate, or None.
+    """The search result that IS the candidate, or None. See
+    pick_match_explained, which also says on what grounds."""
+    return pick_match_explained(candidate, tracks)[0]
+
+
+def pick_match_explained(candidate: Candidate, tracks: list) -> tuple[dict | None, str]:
+    """(the search result that IS the candidate, why) — or (None, "").
+
+    `why` is one of "title+artist", "title" or "artist", and is what the
+    playlist's build record shows next to the pick.
 
     A YouTube search always returns something, so "the first result" would
     turn an invented song into whatever video ranked first. A result is
@@ -154,13 +185,13 @@ def pick_match(candidate: Candidate, tracks: list) -> dict | None:
         usable.append((track, title_ok, artist_ok))
     for track, title_ok, artist_ok in usable:
         if title_ok and artist_ok:
-            return track
+            return track, "title+artist"
     for track, title_ok, _ in usable:
         if title_ok and len(title_norm) >= 4:
-            return track
+            return track, "title"
     if usable and usable[0][2]:
-        return usable[0][0]
-    return None
+        return usable[0][0], "artist"
+    return None, ""
 
 
 def clean_name(text: str) -> str:
@@ -230,6 +261,91 @@ def _pool_entries(pool: object) -> list[dict]:
             "served": served if isinstance(served, int) and served >= 0 else 0,
         })
     return out
+
+
+def _brief(title: object, artist: object) -> dict:
+    """A song as the progress document names it: two bounded strings."""
+    def text(value: object) -> str:
+        return value[:_PROGRESS_TEXT_CHARS] if isinstance(value, str) else ""
+    return {"title": text(title), "artist": text(artist)}
+
+
+class BuildProgress:
+    """One build's live state, mirrored to servers/{id}/aiBuilds/current.
+
+    `status` moves starting -> (searching ->) picking -> done | failed.
+    "searching" appears only when a paid web search is actually running, so a
+    build served from the topic pool never claims to be searching the web.
+
+    Every field is something the build really did:
+      basis        where the songs come from, as it becomes known — any of
+                   "history" (the server's play log was read), "web" (a web
+                   search ran for this build), "pool" (songs remembered from
+                   an earlier web search). Shown as labels, live and after.
+      candidates   the first songs in the order they will be considered
+      considering  the songs being looked up on YouTube right now
+      picked       tracks accepted so far, in playlist order
+      skipped      candidates that had no acceptable match
+
+    The document holds only what the finished playlist will hold anyway —
+    the topic as spoken, song names, artwork links — and it is readable by
+    the same people (anyone with the session code). Nothing here is logged.
+    """
+
+    def __init__(self, repo: Any, sid: str, action: Action, label: str, now: float) -> None:
+        self.repo, self.sid = repo, sid
+        self.data: dict = {
+            # Distinguishes one build from the next in the same document, so
+            # a dashboard can tell "new build" from "same build, new step".
+            "id": str(int(now * 1000)),
+            "status": "starting",
+            "label": label,
+            "topic": action.query,
+            "source": action.source,
+            "requestedCount": action.count,
+            "searched": False,
+            "basis": [],
+            "found": 0,
+            "candidates": [],
+            "considering": [],
+            "picked": [],
+            "skipped": 0,
+            "name": "",
+            "queued": False,
+            "error": "",
+        }
+        # The record saved with the playlist (see the module docstring). Not
+        # part of the live document: it is written once, at the end.
+        self.started = now
+        self.log: list[dict] = []
+
+    def record(self, now: float, kind: str, **fields: Any) -> None:
+        """Append one step to the playlist's build record. `t` is seconds
+        since the build began."""
+        if len(self.log) < LOG_MAX_ENTRIES:
+            self.log.append({"t": round(max(0.0, now - self.started), 1),
+                             "kind": kind, **fields})
+
+    def based_on(self, origin: str) -> list[str]:
+        """Note one more place this build's songs come from; returns the
+        list so far, for the next `update`."""
+        basis = self.data["basis"]
+        if origin not in basis:
+            basis.append(origin)
+        return list(basis)
+
+    async def update(self, **patch: Any) -> None:
+        """Merge `patch` and publish. Never raises: the dashboard's view of a
+        build must not be able to fail the build."""
+        self.data.update(patch)
+        try:
+            # `basis` is the one field mutated in place; publish a copy so a
+            # snapshot of this write never changes after the fact.
+            await self.repo.set_ai_build(
+                self.sid, {**self.data, "basis": list(self.data["basis"])}
+            )
+        except Exception as exc:  # noqa: BLE001 — best-effort by design
+            log.warning("ai playlist progress write failed: %s", type(exc).__name__)
 
 
 class AiPlaylistBuilder:
@@ -305,13 +421,52 @@ class AiPlaylistBuilder:
     # ── the build ────────────────────────────────────────────────────────
 
     async def build(self, guild_id: int, action: Action) -> BuildOutcome:
+        """Build, save and queue — publishing progress throughout, and the
+        outcome (done, or failed with the same fixed phrase the channel
+        gets) at the end."""
+        progress = BuildProgress(
+            self.repo, str(guild_id), action, self.label(action), self.clock()
+        )
+        await progress.update()
+        try:
+            outcome = await self._build(guild_id, action, progress)
+        except BuildError as exc:
+            await progress.update(status="failed", considering=[], error=str(exc))
+            raise
+        except Exception:
+            await progress.update(
+                status="failed", considering=[], error="something went wrong."
+            )
+            raise
+        await progress.update(
+            status="done", considering=[], name=outcome.name, queued=outcome.queued
+        )
+        return outcome
+
+    async def _build(
+        self, guild_id: int, action: Action, progress: BuildProgress
+    ) -> BuildOutcome:
         sid = str(guild_id)
         count = action.count
         if action.source in ("history_top", "history_recent"):
             tracks = await self._history_tracks(sid, action.source, count)
             base = "Most Played" if action.source == "history_top" else "Recently Played"
+            # Nothing was weighed or looked up: the history IS the playlist.
+            progress.record(
+                self.clock(), "history",
+                which="top" if action.source == "history_top" else "recent",
+                found=len(tracks),
+            )
+            await progress.update(
+                status="picking", found=len(tracks),
+                basis=progress.based_on("history"),
+                picked=[
+                    {**_brief(t["title"], t["artist"]), "thumbnail": t["thumbnail"]}
+                    for t in tracks
+                ],
+            )
         else:
-            tracks = await self._curated_tracks(sid, action, count)
+            tracks = await self._curated_tracks(sid, action, count, progress)
             base = clean_name(action.query) or "For You"
         if not tracks:
             raise BuildError("no playable songs were found.")
@@ -331,6 +486,16 @@ class AiPlaylistBuilder:
             "source": action.source,
             "language": action.language,
             "requestedCount": count,
+            # How it was made: every step, and the totals.
+            "log": progress.log,
+            "basis": list(progress.data["basis"]),
+            "stats": {
+                "searched": bool(progress.data["searched"]),
+                "found": int(progress.data["found"]),
+                "picked": len(tracks),
+                "skipped": int(progress.data["skipped"]),
+                "seconds": round(max(0.0, self.clock() - progress.started), 1),
+            },
         })
         queued = await self._queue(guild_id, sid, tracks)
         return BuildOutcome(name, len(tracks), queued)
@@ -382,12 +547,19 @@ class AiPlaylistBuilder:
             return f"s{sid}_{key or 't_'}"
         return key
 
-    async def _curated_tracks(self, sid: str, action: Action, count: int) -> list[dict]:
+    async def _curated_tracks(
+        self, sid: str, action: Action, count: int, progress: BuildProgress
+    ) -> list[dict]:
         taste: list[str] = []
         if action.source == "taste":
             taste = await self._digest(sid)
             if not taste and not action.query:
                 raise BuildError("there is no play history yet.")
+            if taste:
+                # Said as its own step, before any search: the history was
+                # read, and how much of it will steer the choice.
+                progress.record(self.clock(), "taste", tracks=len(taste))
+                await progress.update(basis=progress.based_on("history"))
         key = self._pool_key(sid, action)
         stored = await self.repo.get_topic_pool(key) if key else None
         entries = _pool_entries(stored)
@@ -396,6 +568,8 @@ class AiPlaylistBuilder:
         refreshed_at = refreshed_at if isinstance(refreshed_at, (int, float)) else 0.0
         uses = uses if isinstance(uses, int) and uses >= 0 else 0
         saturated = bool(stored.get("saturated")) if isinstance(stored, dict) else False
+        last_search = stored.get("lastSearch") if isinstance(stored, dict) else None
+        last_search = last_search if isinstance(last_search, dict) else {}
         now = self.clock()
 
         alive = sum(1 for e in entries if not e["dead"])
@@ -406,16 +580,43 @@ class AiPlaylistBuilder:
                 uses >= POOL_USES_PER_REFRESH or alive < 2 * count
             ))
         )
+        fresh = None
         if wants_refresh:
             before = len(entries)
-            fresh = await self._refresh(sid, action, count, taste, entries)
+            fresh = await self._refresh(sid, action, count, taste, entries, progress)
             if fresh is not None:
-                saturated = len(fresh) - before < POOL_SATURATED_BELOW
-                entries, refreshed_at, uses = fresh, now, 0
+                merged, result = fresh
+                saturated = len(merged) - before < POOL_SATURATED_BELOW
+                # Kept with the pool, so a later playlist drawn from it can
+                # still say which search its songs came from.
+                last_search = {
+                    "at": now,
+                    "queries": list(result.queries),
+                    "sources": list(result.sources),
+                    "note": result.note,
+                }
+                progress.record(
+                    self.clock(), "search",
+                    queries=list(result.queries), sources=list(result.sources),
+                    note=result.note, found=len(result.candidates),
+                    added=len(merged) - before, taste=bool(taste),
+                )
+                entries, refreshed_at, uses = merged, now, 0
             elif not entries:
                 raise BuildError("the daily AI search limit has been reached.")
+        if fresh is None:
+            # Drawn from songs an earlier search found: say which one.
+            progress.based_on("pool")
+            progress.record(
+                self.clock(), "pool",
+                size=sum(1 for e in entries if not e["dead"]),
+                searchedAt=last_search.get("at") or refreshed_at,
+                queries=list(last_search.get("queries") or []),
+                sources=list(last_search.get("sources") or []),
+                note=str(last_search.get("note") or ""),
+            )
 
-        tracks = await self._draw(entries, count)
+        tracks = await self._draw(entries, count, progress)
         if key:
             await self.repo.save_topic_pool(key, {
                 "topic": action.query,
@@ -423,16 +624,17 @@ class AiPlaylistBuilder:
                 "refreshedAt": refreshed_at,
                 "uses": uses + 1,
                 "saturated": saturated,
+                "lastSearch": last_search,
             })
         return tracks
 
     async def _refresh(
         self, sid: str, action: Action, count: int,
-        taste: list[str], entries: list[dict],
-    ) -> list[dict] | None:
-        """One paid search, merged into `entries`. None when it could not
-        run or failed — the caller then draws from what it already has, if
-        anything."""
+        taste: list[str], entries: list[dict], progress: BuildProgress,
+    ) -> tuple[list[dict], Any] | None:
+        """One paid search, merged into `entries`: (merged entries, the
+        curator's result). None when it could not run or failed — the caller
+        then draws from what it already has, if anything."""
         day = datetime.datetime.fromtimestamp(
             self.clock(), datetime.UTC
         ).strftime("%Y-%m-%d")
@@ -440,8 +642,13 @@ class AiPlaylistBuilder:
         spent = usage.get("searches") if usage.get("day") == day else 0
         spent = spent if isinstance(spent, int) and spent >= 0 else 0
         if spent >= self.daily_search_cap:
+            progress.record(self.clock(), "no_search", why="daily-limit")
             return None
 
+        # Only now, with the search about to run, does the build say so.
+        await progress.update(
+            status="searching", searched=True, basis=progress.based_on("web")
+        )
         want = min(POOL_FETCH_MAX, max(POOL_FETCH_MIN, 2 * count))
         avoid = [
             f"{e['artist']} - {e['title']}".strip(" -")
@@ -457,6 +664,7 @@ class AiPlaylistBuilder:
             await self.repo.set_ai_usage(sid, day, spent + max(1, exc.searches))
             log.warning("ai playlist curation failed (%s)", exc)
             if entries:
+                progress.record(self.clock(), "no_search", why="search-failed")
                 return None
             raise BuildError("the song search failed. Try again.") from exc
         except CuratorError as exc:
@@ -464,6 +672,7 @@ class AiPlaylistBuilder:
             # status, an exception TYPE, or a fixed string.
             log.warning("ai playlist curation failed (%s)", exc)
             if entries:
+                progress.record(self.clock(), "no_search", why="search-failed")
                 return None
             raise BuildError("the song search failed. Try again.") from exc
         # Floor of 1: a call that answered was a call that searched
@@ -481,9 +690,11 @@ class AiPlaylistBuilder:
                 "title": cand.title, "artist": cand.artist,
                 "track": None, "dead": False, "served": 0,
             })
-        return merged
+        return merged, result
 
-    async def _draw(self, entries: list[dict], count: int) -> list[dict]:
+    async def _draw(
+        self, entries: list[dict], count: int, progress: BuildProgress
+    ) -> list[dict]:
         """Pick `count` playable tracks from the pool, least-served first.
 
         Mutates `entries` in place — a resolved track is remembered so the
@@ -497,13 +708,40 @@ class AiPlaylistBuilder:
 
         chosen: list[dict] = []
         seen_urls: set[str] = set()
+        skipped = 0
 
-        def take(entry: dict) -> None:
+        def take(entry: dict, how: str) -> None:
+            """Accept an entry's track. `how` is the ground it was matched
+            on, or "remembered" for a track resolved by an earlier build."""
             track = entry["track"]
-            if track and track["url"] not in seen_urls and len(chosen) < count:
-                seen_urls.add(track["url"])
-                chosen.append({k: track.get(k, "") for k in _TRACK_KEYS})
-                entry["served"] += 1
+            if not track or len(chosen) >= count:
+                return
+            candidate = _brief(entry["title"], entry["artist"])
+            if track["url"] in seen_urls:
+                # Two candidates that turned out to be the same video.
+                progress.record(self.clock(), "skip", candidate=candidate, why="duplicate")
+                return
+            seen_urls.add(track["url"])
+            chosen.append({k: track.get(k, "") for k in _TRACK_KEYS})
+            entry["served"] += 1
+            progress.record(
+                self.clock(), "pick", candidate=candidate,
+                track=_brief(track["title"], track["artist"]), how=how,
+            )
+
+        def picked() -> list[dict]:
+            return [
+                {**_brief(t["title"], t["artist"]), "thumbnail": t["thumbnail"]}
+                for t in chosen
+            ]
+
+        await progress.update(
+            status="picking", found=len(order), basis=list(progress.data["basis"]),
+            candidates=[
+                _brief(e["title"], e["artist"])
+                for e in order[:PROGRESS_CANDIDATES_MAX]
+            ],
+        )
 
         lookups_left = 2 * count + 10
         errors_in_a_row = 0
@@ -518,7 +756,7 @@ class AiPlaylistBuilder:
                 entry = order[position]
                 position += 1
                 if entry["track"]:
-                    take(entry)
+                    take(entry, "remembered")
                 elif lookups_left > 0:
                     lookups_left -= 1
                     batch.append(entry)
@@ -526,34 +764,51 @@ class AiPlaylistBuilder:
                 # The scan above only stops short of a full batch at the end
                 # of the pool or once enough tracks are chosen.
                 break
-            results = await asyncio.gather(
-                *(self._resolve(e) for e in batch), return_exceptions=True
+            # The progress write rides alongside the lookups it describes
+            # rather than in front of them: it costs the build no time.
+            _, *results = await asyncio.gather(
+                progress.update(
+                    considering=[_brief(e["title"], e["artist"]) for e in batch],
+                    picked=picked(), skipped=skipped,
+                ),
+                *(self._resolve(e) for e in batch),
+                return_exceptions=True,
             )
             for entry, result in zip(batch, results, strict=True):
+                candidate = _brief(entry["title"], entry["artist"])
                 if isinstance(result, BaseException):
                     errors_in_a_row += 1
+                    # Not a verdict on the song: the lookup itself failed.
+                    progress.record(
+                        self.clock(), "skip", candidate=candidate, why="lookup-failed"
+                    )
                     continue
                 errors_in_a_row = 0
                 if result is None:
                     entry["dead"] = True
+                    skipped += 1
+                    progress.record(
+                        self.clock(), "skip", candidate=candidate, why="no-match"
+                    )
                 else:
-                    entry["track"] = result
-                    take(entry)
+                    entry["track"], how = result
+                    take(entry, how)
             if errors_in_a_row >= MAX_CONSECUTIVE_ERRORS:
                 # Lavalink (or YouTube behind it) is failing, not the songs.
                 # Stop asking rather than mark a whole pool dead.
                 break
+        await progress.update(considering=[], picked=picked(), skipped=skipped)
         return chosen
 
-    async def _resolve(self, entry: dict) -> dict | None:
-        """One candidate -> track data, or None when nothing acceptable came
-        back. Raises on a transport fault, which is NOT evidence about the
-        song."""
+    async def _resolve(self, entry: dict) -> tuple[dict, str] | None:
+        """One candidate -> (track data, the ground it was matched on), or
+        None when nothing acceptable came back. Raises on a transport fault,
+        which is NOT evidence about the song."""
         candidate = Candidate(entry["title"], entry["artist"])
         result = await self.service.resolve(candidate.search_text)
         if result.unsupported or not result.tracks:
             return None
-        match = pick_match(candidate, result.tracks)
+        match, how = pick_match_explained(candidate, result.tracks)
         if match is None:
             return None
         info = match.get("info") or {}
@@ -570,7 +825,7 @@ class AiPlaylistBuilder:
             "url": url,
             "thumbnail": thumbnail,
             "duration": (info.get("length") or 0) // 1000,
-        }
+        }, how
 
     # ── taste digest ─────────────────────────────────────────────────────
 

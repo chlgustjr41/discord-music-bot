@@ -64,6 +64,10 @@ class FakeRepo:
             "day": day, "searches": searches,
         }
 
+    async def set_ai_build(self, sid, data):
+        # Every write, in order: tests read the sequence a dashboard would see.
+        self.__dict__.setdefault("ai_builds", {}).setdefault(sid, []).append(dict(data))
+
     async def music_history_top(self, sid, limit):
         return list(self.__dict__.get("music_rows", {}).get(sid, []))[:limit]
 

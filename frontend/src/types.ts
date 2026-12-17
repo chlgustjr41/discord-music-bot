@@ -68,6 +68,88 @@ export interface AiPlaylist {
   source?: "web" | "history_top" | "history_recent" | "taste";
   language?: string;
   requestedCount?: number;
+  // How it was made. Absent on playlists built before the record existed.
+  basis?: AiOrigin[];
+  log?: AiLogEntry[];
+  stats?: {
+    searched: boolean;
+    found: number;
+    picked: number;
+    skipped: number;
+    seconds: number;
+  };
+}
+
+// Where a build's songs came from: a web search run for this build, songs
+// remembered from an earlier web search, or the server's own play history.
+export type AiOrigin = "web" | "pool" | "history";
+
+// One step of a build, as the bot recorded it (BuildProgress.record in
+// services/bot/src/jacky/ai_playlist.py). `t` is seconds since the build began.
+export type AiLogEntry =
+  | { t: number; kind: "history"; which: "top" | "recent"; found: number }
+  | { t: number; kind: "taste"; tracks: number }
+  | {
+      t: number;
+      kind: "search";
+      queries: string[];
+      sources: string[]; // host names
+      note: string; // the model's own account of how it chose
+      found: number;
+      added: number;
+      taste: boolean;
+    }
+  | {
+      t: number;
+      kind: "pool";
+      size: number;
+      searchedAt: number; // epoch seconds of the search these came from
+      queries: string[];
+      sources: string[];
+      note: string;
+    }
+  | { t: number; kind: "no_search"; why: "daily-limit" | "search-failed" }
+  | {
+      t: number;
+      kind: "pick";
+      candidate: AiBuildSong;
+      track: AiBuildSong;
+      how: "title+artist" | "title" | "artist" | "remembered";
+    }
+  | {
+      t: number;
+      kind: "skip";
+      candidate: AiBuildSong;
+      why: "no-match" | "lookup-failed" | "duplicate";
+    };
+
+// Live progress of the AI playlist being built right now
+// (servers/{id}/aiBuilds/current). Written by the bot only; every field
+// reports something the build actually did. See BuildProgress in
+// services/bot/src/jacky/ai_playlist.py.
+export interface AiBuildSong {
+  title: string;
+  artist: string;
+}
+
+export interface AiBuild {
+  id: string; // one value per build; changes when a new build starts
+  status: "starting" | "searching" | "picking" | "done" | "failed";
+  label: string; // "kpop playlist"
+  topic: string;
+  source: "web" | "history_top" | "history_recent" | "taste";
+  requestedCount: number;
+  searched: boolean; // a web search ran for this build
+  basis: AiOrigin[]; // where the songs come from, as it becomes known
+  found: number; // candidates available to choose from
+  candidates: AiBuildSong[]; // in the order they are considered
+  considering: AiBuildSong[]; // being looked up on YouTube at this moment
+  picked: (AiBuildSong & { thumbnail: string })[];
+  skipped: number; // candidates with no acceptable match
+  name: string; // the saved playlist's name, once done
+  queued: boolean;
+  error: string;
+  updatedAt: unknown; // Firestore Timestamp
 }
 
 export interface HistorySession {
