@@ -529,14 +529,15 @@ class FakeCurator:
         self.per_call, self.searches = per_call, searches
         self.calls: list[dict] = []
         self.error: Exception | None = None
+        self.answers_as: str | None = None
         self._next = 0
 
     async def curate(self, topic, *, want, language="en", taste=(), avoid=(),
-                     effort="balanced", prompt="", max_searches=None):
+                     effort="balanced", prompt="", max_searches=None, model=None):
         self.calls.append({"topic": topic, "want": want, "language": language,
                            "taste": list(taste), "avoid": list(avoid),
                            "effort": effort, "prompt": prompt,
-                           "max_searches": max_searches})
+                           "max_searches": max_searches, "model": model})
         if self.error:
             raise self.error
         out = []
@@ -551,6 +552,9 @@ class FakeCurator:
             note=f"Chosen from charts for {topic}.",
             reasoning=(f"Read the request as {topic}.", "Searched the Melon chart."),
             criteria=(f"is {topic}",),
+            # `answers_as` lets a test play a refused tier: the default model
+            # answering in its place.
+            model=self.answers_as or model or "gpt-4o-mini",
         )
 
 
@@ -600,6 +604,7 @@ async def builder(service, sid, curator, clock):
     return AiPlaylistBuilder(
         service, service.repo, curator,
         daily_search_cap=20, clock=clock, rng=random.Random(7),
+        models={"luna": "gpt-6-luna", "sol": "gpt-6.2-sol", "astra": "gpt-6.3-astra"},
     )
 
 
@@ -1222,6 +1227,152 @@ async def test_a_pool_from_before_effort_levels_counts_as_balanced(
     assert len(curator.calls) == 1
     await builder.build(guild_id, _web(5, effort="thorough"))
     assert len(curator.calls) == 2
+
+
+# ── model tiers ─────────────────────────────────────────────────────────
+
+
+def test_each_tier_stands_for_the_latest_model_of_its_family():
+    """OpenAI has no rolling alias for these families, so "latest" is this
+    table. Pinned on purpose: bumping a version is a one-line change HERE,
+    made deliberately, and this test is where it is acknowledged."""
+    from jacky.api.playlist_curator import LATEST_MODELS
+    from jacky.api.voice_actions import MODEL_TIERS
+
+    assert tuple(LATEST_MODELS) == MODEL_TIERS == ("luna", "terra", "sol", "astra")
+    assert LATEST_MODELS == {
+        "luna": "gpt-6-luna",
+        "terra": "gpt-6.1-terra",
+        "sol": "gpt-6.2-sol",
+        "astra": "gpt-6.3-astra",
+    }
+
+
+def test_settings_offer_the_latest_models_unless_told_otherwise():
+    from jacky.config import _tier_models
+
+    assert _tier_models({}) == {
+        "luna": "gpt-6-luna", "terra": "gpt-6.1-terra",
+        "sol": "gpt-6.2-sol", "astra": "gpt-6.3-astra",
+    }
+    # Which tiers are offered, cheapest first whatever order they were listed in...
+    assert list(_tier_models({"AI_PLAYLIST_MODEL_TIERS": "Sol, luna ,nonsense"})) == ["luna", "sol"]
+    assert _tier_models({"AI_PLAYLIST_MODEL_TIERS": "none"}) == {}
+    # ...and what a tier stands for, without a release.
+    assert _tier_models({"OPENAI_MODEL_ASTRA": "gpt-6.4-astra"})["astra"] == "gpt-6.4-astra"
+    # compose passes unset variables through as empty strings.
+    assert _tier_models({"AI_PLAYLIST_MODEL_TIERS": "", "OPENAI_MODEL_LUNA": ""})["luna"] == "gpt-6-luna"
+
+
+def test_model_choice_is_normalized_to_a_tier_or_nothing():
+    from jacky.api.voice_actions import normalize_model
+
+    assert [normalize_model(v) for v in ("luna", " ASTRA ", "Sol")] == ["luna", "astra", "sol"]
+    assert [normalize_model(v) for v in (None, "", "gpt-6.3-astra", "opus", 7)] == [""] * 5
+
+
+@pytest.mark.parametrize("effort, thinking", [
+    ("quick", "low"), ("balanced", "medium"), ("thorough", "high"),
+])
+async def test_a_chosen_tier_model_is_used_and_told_how_hard_to_think(effort, thinking):
+    http = _Http(_Resp(200, _response(SONGS)))
+    got = await OpenAIPlaylistCurator(http, "sk", "gpt-4o-mini").curate(
+        "kpop", want=60, effort=effort, model="gpt-6.3-astra",
+    )
+    body = http.calls[0][1]["json"]
+    assert body["model"] == "gpt-6.3-astra"
+    assert body["reasoning"] == {"effort": thinking}
+    assert body["max_output_tokens"] == 12000
+    assert got.model == "gpt-6.3-astra"
+
+
+async def test_the_default_model_is_never_sent_a_reasoning_setting():
+    """It may not be a reasoning model at all, and would reject the field."""
+    http = _Http(_Resp(200, _response(SONGS)))
+    got = await OpenAIPlaylistCurator(http, "sk", "gpt-4o-mini").curate("kpop", want=60)
+    body = http.calls[0][1]["json"]
+    assert body["model"] == "gpt-4o-mini" and "reasoning" not in body
+    assert body["max_output_tokens"] == 8000
+    assert got.model == "gpt-4o-mini"
+
+
+@pytest.mark.parametrize("refusal", [400, 404])
+async def test_a_refused_tier_model_falls_back_to_the_default_model(refusal):
+    """A tier that was renamed or withdrawn costs a playlist its pedigree,
+    not its existence. Neither refusal is billed."""
+    http = _HttpSeq(_Resp(refusal, {}), _Resp(refusal, {}), _Resp(200, _response(SONGS)))
+    got = await OpenAIPlaylistCurator(http, "sk", "gpt-4o-mini").curate(
+        "kpop", want=60, effort="thorough", model="gpt-9-astra",
+    )
+    bodies = [kwargs["json"] for _url, kwargs in http.calls]
+    assert [b["model"] for b in bodies] == ["gpt-9-astra", "gpt-9-astra", "gpt-4o-mini"]
+    assert "include" in bodies[0] and "include" not in bodies[1]
+    assert "reasoning" not in bodies[2]
+    # The search effort itself survives the fallback.
+    assert bodies[2]["max_tool_calls"] == 4
+    assert got.model == "gpt-4o-mini" and got.candidates
+
+
+async def test_a_tier_model_failure_that_is_not_a_refusal_is_not_retried():
+    http = _HttpSeq(_Resp(500, {}), _Resp(200, _response(SONGS)))
+    with pytest.raises(CuratorError, match="curation failed: 500"):
+        await OpenAIPlaylistCurator(http, "sk", "gpt-4o-mini").curate(
+            "kpop", want=60, model="gpt-6.3-astra",
+        )
+    assert len(http.calls) == 1
+
+
+async def test_the_build_runs_on_the_chosen_tier_and_records_which_model_answered(
+    builder, service, sid, guild_id, curator
+):
+    await builder.build(guild_id, _web(5, model="astra"))
+    assert curator.calls[0]["model"] == "gpt-6.3-astra"
+    saved = service.repo.ai_playlists[sid]["kpop"]
+    search = saved["log"][0]
+    assert saved["model"] == "astra"
+    assert (search["tier"], search["model"], search["fellBack"]) == (
+        "astra", "gpt-6.3-astra", False,
+    )
+    pool = service.repo.topic_pools["t_kpop"]["lastSearch"]
+    assert (pool["tier"], pool["model"]) == ("astra", "gpt-6.3-astra")
+    assert _builds(service.repo, sid)[0]["model"] == "astra"
+
+
+async def test_no_tier_or_a_tier_this_bot_does_not_offer_uses_the_default_model(
+    builder, service, sid, guild_id, curator
+):
+    await builder.build(guild_id, _web(5))
+    await builder.build(guild_id, _web(5, topic="rock", model="terra"))   # not offered
+    assert [c["model"] for c in curator.calls] == [None, None]
+    search = service.repo.ai_playlists[sid]["rock"]["log"][0]
+    assert (search["tier"], search["fellBack"]) == ("", False)
+
+
+async def test_the_record_says_when_the_default_model_stood_in_for_a_tier(
+    builder, service, sid, guild_id, curator
+):
+    curator.answers_as = "gpt-4o-mini"
+    await builder.build(guild_id, _web(5, model="astra"))
+    search = service.repo.ai_playlists[sid]["kpop"]["log"][0]
+    assert (search["tier"], search["model"], search["fellBack"]) == (
+        "astra", "gpt-4o-mini", True,
+    )
+
+
+async def test_asking_for_a_stronger_model_than_the_pool_had_searches_again_once(
+    builder, service, sid, guild_id, curator
+):
+    await builder.build(guild_id, _web(5))                    # the default model
+    await builder.build(guild_id, _web(5, model="luna"))      # same rung: reuse
+    assert len(curator.calls) == 1
+    await builder.build(guild_id, _web(5, model="astra"))     # stronger: search
+    assert [c["model"] for c in curator.calls] == [None, "gpt-6.3-astra"]
+    await builder.build(guild_id, _web(5, model="astra"))
+    await builder.build(guild_id, _web(5, model="sol"))       # weaker: reuse
+    assert len(curator.calls) == 2
+    last = sorted(service.repo.ai_playlists[sid])[-1]
+    pool = service.repo.ai_playlists[sid][last]["log"][0]
+    assert (pool["kind"], pool["tier"], pool["model"]) == ("pool", "astra", "gpt-6.3-astra")
 
 
 # ── start(): the background task and its announcement ───────────────────

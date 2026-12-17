@@ -82,6 +82,29 @@ _MAX_REASON_CHARS = 160
 MAX_QUERIES, _MAX_QUERY_CHARS = 6, 150
 MAX_SOURCES = 12
 _MAX_OUTPUT_TOKENS = 8000
+# The tier models reason before they answer, and those tokens count against
+# the same limit — so they get more room. This is also the ceiling on what
+# one call's output can cost on the most expensive tier.
+_MAX_OUTPUT_TOKENS_REASONING = 12000
+
+# ── model tiers ──────────────────────────────────────────────────────────
+# The model each tier means: the LATEST version of that family. OpenAI
+# publishes no rolling alias for these (no "luna-latest"), so "latest" is
+# kept true here, by hand: when a newer version of a family ships, change
+# its line and nothing else. Each can also be overridden per deployment
+# (OPENAI_MODEL_LUNA …, see config.py) without a release.
+# Checked against the models page on 2026-12-17. All four take the Responses
+# API, the web_search tool and structured outputs, and all four are
+# reasoning models.
+LATEST_MODELS: dict[str, str] = {
+    "luna": "gpt-6-luna",       # cost efficiency
+    "terra": "gpt-6.1-terra",   # fast responses
+    "sol": "gpt-6.2-sol",       # price-performance balance
+    "astra": "gpt-6.3-astra",   # state-of-the-art
+}
+# How hard a tier model is asked to think, per search-effort level. low,
+# medium and high are the values every one of the four accepts.
+_REASONING_EFFORT = {"quick": "low", "balanced": "medium", "thorough": "high"}
 
 # Where the search runs from, per Voice-key language. Left out for English
 # (the API's default is the United States) and for any code not listed.
@@ -207,6 +230,9 @@ class CuratorResult:
     reasoning: tuple[str, ...] = ()
     # The requirements it derived from the request and checked songs against.
     criteria: tuple[str, ...] = ()
+    # The model that actually answered — which is not the one asked for when
+    # that one was refused and the default stood in.
+    model: str = ""
 
 
 def looks_like_link(text: str) -> bool:
@@ -479,8 +505,10 @@ class OpenAIPlaylistCurator:
         self, topic: str, want: int, language: str,
         taste: Sequence[str], avoid: Sequence[str],
         *, effort: str = DEFAULT_EFFORT, prompt: str = "",
-        max_searches: int | None = None,
+        max_searches: int | None = None, model: str | None = None,
     ) -> dict:
+        """The request for one curation call. `model` is a tier model chosen
+        for THIS call; None means the curator's own default model."""
         level = EFFORT.get(effort, EFFORT[DEFAULT_EFFORT])
         # Never more than the level allows, the curator was built to allow,
         # or the caller has budget left for.
@@ -491,8 +519,17 @@ class OpenAIPlaylistCurator:
         country = _COUNTRY_FOR.get(language)
         if country:
             tool["user_location"] = {"type": "approximate", "country": country}
+        chosen: dict = {}
+        if model:
+            # Only a chosen tier model is told how hard to think: the default
+            # model is whatever was configured and may not reason at all,
+            # in which case the API would reject the field.
+            chosen = {"reasoning": {
+                "effort": _REASONING_EFFORT.get(effort, _REASONING_EFFORT[DEFAULT_EFFORT]),
+            }}
         return {
-            "model": self.model,
+            "model": model or self.model,
+            **chosen,
             "instructions": INSTRUCTIONS,
             "input": build_input(
                 topic, want, language, taste, avoid, effort=effort, prompt=prompt,
@@ -502,7 +539,9 @@ class OpenAIPlaylistCurator:
             # "latest hits" request from memory is the failure this avoids.
             "tool_choice": "required",
             "max_tool_calls": searches,
-            "max_output_tokens": _MAX_OUTPUT_TOKENS,
+            "max_output_tokens": (
+                _MAX_OUTPUT_TOKENS_REASONING if model else _MAX_OUTPUT_TOKENS
+            ),
             "text": {
                 "format": {
                     "type": "json_schema",
@@ -521,18 +560,31 @@ class OpenAIPlaylistCurator:
         self, topic: str, *, want: int, language: str = "en",
         taste: Sequence[str] = (), avoid: Sequence[str] = (),
         effort: str = DEFAULT_EFFORT, prompt: str = "",
-        max_searches: int | None = None,
+        max_searches: int | None = None, model: str | None = None,
     ) -> CuratorResult:
-        body = self.request_body(
-            topic, want, language, taste, avoid,
-            effort=effort, prompt=prompt, max_searches=max_searches,
-        )
-        # `include` only decorates the playlist's record with the sites a
-        # search read. If the API rejects the request outright (400 — which
-        # is not billed), it is sent once more without that one optional
-        # field, so a nicety can never be what stops playlists being built.
-        attempts = [body, {k: v for k, v in body.items() if k != "include"}]
+        """`model` asks for this call to be run on a tier model instead of
+        the default. If the API refuses that model's request, the default
+        model answers instead and `CuratorResult.model` says so."""
+        def body_for(model_id: str | None) -> dict:
+            return self.request_body(
+                topic, want, language, taste, avoid, effort=effort,
+                prompt=prompt, max_searches=max_searches, model=model_id,
+            )
+
+        # A request the API rejects outright (400, or 404 for a model id it
+        # does not know) is not billed, so it is safe to try again in a
+        # plainer form. Two things are optional and are dropped in turn:
+        #   - `include`, which only decorates the record with the sites a
+        #     search read;
+        #   - the chosen tier model, in favour of the default one — a tier
+        #     that was renamed or withdrawn must cost a playlist its
+        #     pedigree, not its existence.
+        attempts: list[dict] = []
+        for model_id in ([model, None] if model and model != self.model else [None]):
+            body = body_for(model_id)
+            attempts += [body, {k: v for k, v in body.items() if k != "include"}]
         payload = None
+        answered_by = ""
         try:
             for attempt in attempts:
                 async with self.http.post(
@@ -540,12 +592,13 @@ class OpenAIPlaylistCurator:
                     headers={"Authorization": f"Bearer {self.api_key}"},
                     timeout=aiohttp.ClientTimeout(total=TIMEOUT_S),
                 ) as resp:
-                    if resp.status == 400 and attempt is not attempts[-1]:
+                    if resp.status in (400, 404) and attempt is not attempts[-1]:
                         continue
                     if resp.status != 200:
                         # Status only — never the topic.
                         raise CuratorError(f"curation failed: {resp.status}")
                     payload = await resp.json()
+                    answered_by = attempt["model"]
                     break
         except CuratorError:
             raise
@@ -572,5 +625,6 @@ class OpenAIPlaylistCurator:
             queries=queries, sources=sources, note=note_from_text(text),
             reasoning=reasoning_from_text(text),
             criteria=criteria_from_text(text),
+            model=answered_by,
         )
 

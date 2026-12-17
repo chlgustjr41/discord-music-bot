@@ -54,7 +54,7 @@ from jacky.api.playlist_curator import (
     CuratorSpentError,
     looks_like_link,
 )
-from jacky.api.voice_actions import DEFAULT_EFFORT, EFFORTS, Action
+from jacky.api.voice_actions import DEFAULT_EFFORT, EFFORTS, MODEL_TIERS, Action
 from jacky.api.voice_grammar import normalize_playlist_name
 
 log = logging.getLogger("jacky.ai_playlist")
@@ -274,6 +274,13 @@ def _effort_rank(value: object) -> int:
     return EFFORTS.index(_effort_name(value))
 
 
+def _tier_rank(value: object) -> int:
+    """Luna and the bot's default model share the bottom rung: both are the
+    inexpensive option, and a pool one of them found does not need searching
+    again just because the other was asked for. terra < sol < astra above."""
+    return max(0, MODEL_TIERS.index(value)) if value in MODEL_TIERS else 0
+
+
 def _brief(title: object, artist: object) -> dict:
     """A song as the progress document names it: two bounded strings."""
     def text(value: object) -> str:
@@ -315,6 +322,7 @@ class BuildProgress:
             "source": action.source,
             "requestedCount": action.count,
             "effort": action.effort,
+            "model": action.model if action.model in MODEL_TIERS else "",
             "searched": False,
             # The model's own summary of how it chose, once known. The
             # dashboard shows it as the bubble's last word.
@@ -366,11 +374,14 @@ class BuildProgress:
 class AiPlaylistBuilder:
     def __init__(
         self, service: Any, repo: Any, curator: Any,
-        *, daily_search_cap: int = 20,
+        *, daily_search_cap: int = 20, models: dict[str, str] | None = None,
         clock=time.time, rng: random.Random | None = None,
     ) -> None:
         self.service, self.repo, self.curator = service, repo, curator
         self.daily_search_cap = daily_search_cap
+        # tier -> model id, for the tiers this deployment offers. A request
+        # for a tier that is not here is served by the curator's default.
+        self.models = dict(models or {})
         self.clock = clock
         self.rng = rng or random.Random()
         self._tasks: dict[int, asyncio.Task] = {}
@@ -504,6 +515,7 @@ class AiPlaylistBuilder:
             # What the user was heard to say — the record's first line.
             "prompt": action.prompt,
             "effort": action.effort,
+            "model": action.model if action.model in MODEL_TIERS else "",
             # How it was made: every step, and the totals.
             "log": progress.log,
             "basis": list(progress.data["basis"]),
@@ -596,7 +608,14 @@ class AiPlaylistBuilder:
         # results of an earlier "quick" look. Once upgraded, the pool is at
         # that level and later requests reuse it like any other.
         pool_effort = last_search.get("effort")
-        upgrade = bool(entries) and _effort_rank(action.effort) > _effort_rank(pool_effort)
+        # The same goes for the model tier: songs a cheaper model found are
+        # not what someone choosing a stronger one asked for.
+        pool_tier = last_search.get("tier")
+        tier = action.model if action.model in self.models else ""
+        upgrade = bool(entries) and (
+            _effort_rank(action.effort) > _effort_rank(pool_effort)
+            or _tier_rank(tier) > _tier_rank(pool_tier)
+        )
         wants_refresh = (
             not entries
             or now - refreshed_at > POOL_TTL_S
@@ -625,12 +644,20 @@ class AiPlaylistBuilder:
                     "effort": max(
                         (action.effort, pool_effort), key=_effort_rank
                     ),
+                    # ...and the strongest tier, with the model that answered.
+                    "tier": max((tier, pool_tier or ""), key=_tier_rank),
+                    "model": result.model,
                 }
                 progress.record(
                     self.clock(), "search",
                     queries=list(result.queries), sources=list(result.sources),
                     note=result.note, reasoning=list(result.reasoning),
                     criteria=list(result.criteria), effort=action.effort,
+                    # The tier asked for, and the model that answered. They
+                    # differ when the tier's model was refused and the
+                    # default stood in — which the record then says.
+                    tier=tier, model=result.model,
+                    fellBack=bool(tier) and result.model != self.models.get(tier),
                     searches=max(1, result.searches),
                     found=len(result.candidates),
                     added=len(merged) - before, taste=bool(taste),
@@ -655,6 +682,8 @@ class AiPlaylistBuilder:
                     c for c in last_search.get("criteria") or [] if isinstance(c, str)
                 ],
                 effort=_effort_name(last_search.get("effort")),
+                tier=pool_tier if pool_tier in MODEL_TIERS else "",
+                model=str(last_search.get("model") or ""),
             )
         progress.data["note"] = str(last_search.get("note") or "")
 
@@ -704,6 +733,7 @@ class AiPlaylistBuilder:
                 # A thorough search may run several; never more than today
                 # has left.
                 max_searches=self.daily_search_cap - spent,
+                model=self.models.get(action.model),
             )
         except CuratorSpentError as exc:
             # Billed, though nothing usable came back.

@@ -42,6 +42,27 @@ const EFFORT_LABEL: Record<string, string> = {
   thorough: "Thorough — up to four searches, every song verified",
 };
 
+const TIER_LABEL: Record<string, string> = {
+  luna: "Luna",
+  terra: "Terra",
+  sol: "Sol",
+  astra: "Astra",
+};
+
+/** Which model did the search: the tier that was chosen and the exact model
+ *  that answered — and, when they are not the same thing, that too. */
+function modelLine(tier?: string, model?: string, fellBack?: boolean): string | null {
+  const name = tier ? TIER_LABEL[tier] : undefined;
+  if (name && fellBack) {
+    return `Model: ${name} was chosen but was not available, so the standard model${
+      model ? ` (${model})` : ""
+    } answered instead.`;
+  }
+  if (name) return `Model: ${name}${model ? ` (${model})` : ""}`;
+  if (model) return `Model: standard (${model})`;
+  return null;
+}
+
 function SearchTrail({
   queries,
   sources,
@@ -49,6 +70,9 @@ function SearchTrail({
   reasoning,
   criteria,
   effort,
+  tier,
+  model,
+  fellBack,
 }: {
   queries: string[];
   sources: string[];
@@ -56,9 +80,14 @@ function SearchTrail({
   reasoning: string[];
   criteria: string[];
   effort?: string;
+  tier?: string;
+  model?: string;
+  fellBack?: boolean;
 }) {
+  const modelText = modelLine(tier, model, fellBack);
   return (
     <>
+      {modelText && <p>{modelText}</p>}
       {effort && EFFORT_LABEL[effort] && <p>Search effort: {EFFORT_LABEL[effort]}</p>}
       {queries.length > 0 && <p>Searched for: {quoted(queries)}</p>}
       {sources.length > 0 && <p>Read: {sources.join(", ")}</p>}
@@ -170,6 +199,9 @@ export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
                     reasoning={e.reasoning ?? []}
                     criteria={e.criteria ?? []}
                     effort={e.effort}
+                    tier={e.tier}
+                    model={e.model}
+                    fellBack={e.fellBack}
                   />
                 </Step>
               );
@@ -187,6 +219,8 @@ export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
                     reasoning={e.reasoning ?? []}
                     criteria={e.criteria ?? []}
                     effort={e.effort}
+                    tier={e.tier}
+                    model={e.model}
                   />
                 </Step>
               );

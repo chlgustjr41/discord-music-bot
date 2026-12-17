@@ -41,6 +41,9 @@ const WEB_LOG: AiLogEntry[] = [
     ],
     criteria: ["K-pop", "released in 2026"],
     effort: "thorough",
+    tier: "astra",
+    model: "gpt-6.3-astra",
+    fellBack: false,
     searches: 3,
     found: 64,
     added: 64,
@@ -101,6 +104,33 @@ describe("AiBuildRecord", () => {
       "K-pop",
       "released in 2026",
     ]);
+  });
+
+  it("names the model tier and the exact model that answered", () => {
+    render(<AiBuildRecord playlist={playlist()} />);
+    expect(screen.getByText("Model: Astra (gpt-6.3-astra)")).toBeInTheDocument();
+  });
+
+  it("says so when the chosen tier was unavailable and the standard model answered", () => {
+    const log = [
+      { ...(WEB_LOG[0] as object), model: "gpt-4o-mini", fellBack: true },
+    ] as AiLogEntry[];
+    render(<AiBuildRecord playlist={playlist({ log })} />);
+    expect(
+      screen.getByText(
+        "Model: Astra was chosen but was not available, so the standard model (gpt-4o-mini) answered instead.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("labels the bot's default model as standard, and omits the line when unknown", () => {
+    const standard = [{ ...(WEB_LOG[0] as object), tier: "", model: "gpt-4o-mini" }] as AiLogEntry[];
+    const { unmount } = render(<AiBuildRecord playlist={playlist({ log: standard })} />);
+    expect(screen.getByText("Model: standard (gpt-4o-mini)")).toBeInTheDocument();
+    unmount();
+    const old = [{ ...(WEB_LOG[0] as object), tier: undefined, model: undefined }] as AiLogEntry[];
+    render(<AiBuildRecord playlist={playlist({ log: old })} />);
+    expect(screen.queryByText(/^Model:/)).not.toBeInTheDocument();
   });
 
   it("says nothing about effort or checks for a record that has none", () => {

@@ -235,6 +235,7 @@ class JackyBot(commands.Bot):
                         self.settings.openai_playlist_model,
                     ),
                     daily_search_cap=self.settings.ai_playlist_daily_searches,
+                    models=self.settings.ai_playlist_models,
                 )
                 voice_dispatcher = VoiceIntentDispatcher(
                     self.service, self.repo, announcer, playlist_builder
