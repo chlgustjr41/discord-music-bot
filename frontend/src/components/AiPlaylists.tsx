@@ -10,7 +10,6 @@ import {
 import { db } from "../firebase";
 import { safeArtworkUrl } from "../lib/artwork";
 import { getIdentityName } from "../lib/identity";
-import { origins } from "../lib/aiBuild";
 import type { AiPlaylist, Track } from "../types";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -22,7 +21,6 @@ import {
 } from "@/components/ui/collapsible";
 import { ResizableList } from "./ResizableList";
 import { AiBuildRecord } from "./AiBuildRecord";
-import { OriginBadges } from "./AiOrigin";
 import {
   Sparkles,
   Trash2,
@@ -88,8 +86,10 @@ const ACTION =
   "size-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 
 /**
- * One AI playlist: its name, where its songs came from, and two things that
- * open beneath it — the tracks, and the record of how it was made.
+ * One AI playlist: its name and two things that open beneath it — the
+ * tracks, and the record of how it was made. Where the songs came from (web
+ * search, play history…) is part of that record and is shown when it is
+ * opened, not on the row.
  */
 function AiPlaylistRow({ playlist: p, onLoad, onDelete }: RowProps) {
   const [tracksOpen, setTracksOpen] = useState(false);
@@ -168,9 +168,6 @@ function AiPlaylistRow({ playlist: p, onLoad, onDelete }: RowProps) {
           </Button>
         </div>
       </div>
-
-      {/* Where the songs came from, always visible on the row. */}
-      <OriginBadges origins={origins(p.basis, p.source)} className="ml-8 pb-1" />
 
       <div id={recordId} hidden={!recordOpen} className="ml-8 mr-2 mb-2">
         {recordOpen && (

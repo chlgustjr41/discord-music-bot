@@ -35,11 +35,18 @@ const WEB_LOG: AiLogEntry[] = [
     queries: ["kpop hits 2026", "melon chart top 100"],
     sources: ["melon.com", "billboard.com"],
     note: "Chosen from the Melon and Billboard K-pop charts.",
+    reasoning: [
+      "Read the request as current K-pop hits, 30 songs.",
+      "Searched the Melon weekly chart and kept the top entries.",
+    ],
+    criteria: ["K-pop", "released in 2026"],
+    effort: "thorough",
+    searches: 3,
     found: 64,
     added: 64,
     taste: false,
   },
-  { t: 7.0, kind: "pick", candidate: cand(1), track: { title: "Song 1 (Official MV)", artist: "HYBE" }, how: "title+artist" },
+  { t: 7.0, kind: "pick", candidate: cand(1), reason: "No. 1 on Melon this week", track: { title: "Song 1 (Official MV)", artist: "HYBE" }, how: "title+artist" },
   { t: 7.1, kind: "skip", candidate: cand(2), why: "no-match" },
   { t: 7.9, kind: "pick", candidate: cand(3), track: { title: "봄날", artist: "HYBE" }, how: "artist" },
 ];
@@ -54,6 +61,7 @@ function playlist(over: Partial<AiPlaylist> = {}): AiPlaylist {
     createdAt: null,
     topic: "kpop",
     source: "web",
+    prompt: "create a new kpop playlist of 30 songs",
     basis: ["web"],
     log: WEB_LOG,
     stats: { searched: true, found: 64, picked: 2, skipped: 1, seconds: 8.4 },
@@ -76,12 +84,47 @@ describe("AiBuildRecord", () => {
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
   });
 
+  it("opens with what the user was heard to say", () => {
+    render(<AiBuildRecord playlist={playlist()} />);
+    expect(screen.getByText(/You said:/).parentElement).toHaveTextContent(
+      "You said: “create a new kpop playlist of 30 songs”",
+    );
+  });
+
+  it("shows the effort the search ran at and what each song was checked against", () => {
+    render(<AiBuildRecord playlist={playlist()} />);
+    expect(
+      screen.getByText("Search effort: Thorough — up to four searches, every song verified"),
+    ).toBeInTheDocument();
+    const list = screen.getByText("Checked every song against").nextElementSibling!;
+    expect(within(list as HTMLElement).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "K-pop",
+      "released in 2026",
+    ]);
+  });
+
+  it("says nothing about effort or checks for a record that has none", () => {
+    const log = [{ ...(WEB_LOG[0] as object), effort: undefined, criteria: undefined }] as AiLogEntry[];
+    render(<AiBuildRecord playlist={playlist({ log })} />);
+    expect(screen.queryByText(/Search effort:/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Checked every song against")).not.toBeInTheDocument();
+  });
+
+  it("shows the AI's reasoning step by step, as it wrote it", () => {
+    render(<AiBuildRecord playlist={playlist()} />);
+    const list = screen.getByText("The AI’s reasoning").nextElementSibling!;
+    expect(within(list as HTMLElement).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "Read the request as current K-pop hits, 30 songs.",
+      "Searched the Melon weekly chart and kept the top entries.",
+    ]);
+  });
+
   it("lists every candidate in order with the decision in words", () => {
     render(<AiBuildRecord playlist={playlist()} />);
     const list = screen.getByText("Songs considered, in order (3)").nextElementSibling!;
     const rows = within(list as HTMLElement).getAllByRole("listitem");
     expect(rows.map((r) => r.textContent)).toEqual([
-      "PickedArtist 1 – Song 1YouTube: HYBE – Song 1 (Official MV) — title and artist both matched",
+      "PickedArtist 1 – Song 1Suggested because: No. 1 on Melon this weekYouTube: HYBE – Song 1 (Official MV) — title and artist both matched",
       "SkippedArtist 2 – Song 2no matching video on YouTube",
       "PickedArtist 3 – Song 3YouTube: HYBE – 봄날 — first result by the artist — the title did not match",
     ]);
@@ -180,11 +223,15 @@ describe("AiPlaylists", () => {
     fireEvent.click(screen.getByRole("button", { name: /AI Playlists/ }));
   }
 
-  it("shows each playlist's origin on its row without opening anything", () => {
+  it("keeps the origin tag off the row until the record is opened", () => {
     open();
-    const rows = screen.getAllByRole("listitem").filter((li) => li.parentElement?.className === "space-y-1");
-    expect(within(rows[0]).getByText("Web search")).toBeInTheDocument();
-    expect(within(rows[1]).getByText("Play history")).toBeInTheDocument();
+    expect(screen.queryByText("Web search")).not.toBeInTheDocument();
+    expect(screen.queryByText("Play history")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "How kpop was made" }));
+    expect(screen.getByText("Web search")).toBeInTheDocument();
+    // Only the opened playlist's origin is revealed.
+    expect(screen.queryByText("Play history")).not.toBeInTheDocument();
   });
 
   it("opens the record from a labelled button that reports its state", () => {

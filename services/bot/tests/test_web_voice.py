@@ -79,6 +79,61 @@ async def test_a_valid_session_code_runs_the_spoken_command(web, service, sid, t
     assert (sid_, command, user, source, transcript) == (sid, "pause", "Web voice", "voice", "pause")
 
 
+class _RecordingBuilder:
+    def __init__(self):
+        self.started = []
+
+    def start(self, guild_id, action):
+        self.started.append(action)
+        return True, "Creating kpop playlist…"
+
+
+@pytest.mark.parametrize("query, expected", [
+    ("?effort=thorough", "thorough"),
+    ("?effort=quick&language=en", "quick"),
+    ("", "balanced"),
+    ("?effort=ludicrous", "balanced"),
+])
+async def test_the_chosen_effort_reaches_the_playlist_build(
+    service, sid, transcriber, query, expected
+):
+    """The dropdown's value rides in on the request and is stamped onto the
+    create_playlist action — never taken from what the model said."""
+    from jacky.announce import Announcer
+    from jacky.api.ratelimit import SlidingWindow
+    from jacky.api.voice_actions import Action
+    from jacky.core.health import build_app
+    from jacky.voice_control import VoiceIntentDispatcher
+
+    await service.repo.update_state(sid, {"sessionCode": CODE})
+    transcriber.text = "create a new kpop playlist of 30 songs"
+    interpreter = FakeInterpreter()
+    interpreter.actions = [
+        Action("create_playlist", query="kpop", count=30, effort="thorough"),
+        Action("volume", delta=10),
+    ]
+    builder = _RecordingBuilder()
+    announcer = Announcer(service, service.bot)
+    app = build_app(service.bot, service)
+    control.register_control_routes(
+        app, bot=service.bot, service=service, token_store=None,
+        limiter=SlidingWindow(limit=1000, window_s=60), transcriber=transcriber,
+        voice_dispatcher=VoiceIntentDispatcher(service, service.repo, announcer, builder),
+        interpreter=interpreter, announcer=announcer,
+        web_origins=(ORIGIN,), web_voice_daily_limit=300,
+    )
+    tc = TestClient(TestServer(app))
+    await tc.start_server()
+    try:
+        resp = await post(tc, query=query)
+        assert resp.status == 200
+        [action] = builder.started
+        assert action.effort == expected
+        assert action.prompt == "create a new kpop playlist of 30 songs"
+    finally:
+        await tc.close()
+
+
 async def test_preflight_is_answered_only_for_the_dashboard(web):
     ok = await web.options("/control/web-voice", headers={
         "Origin": ORIGIN, "Access-Control-Request-Method": "POST",

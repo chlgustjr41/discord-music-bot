@@ -105,7 +105,7 @@ describe("VoiceListen", () => {
     expect(t.recorder.events.at(-1)).toBe("finish");
     expect(t.status()).toBe("Working on it…");
     expect(t.button()).toBeDisabled();
-    expect(t.send).toHaveBeenCalledWith(URL_, "ABC123", t.recorder.wav, "en");
+    expect(t.send).toHaveBeenCalledWith(URL_, "ABC123", t.recorder.wav, "en", "balanced");
 
     await act(async () => t.sent.resolve(t.outcome));
     expect(t.status()).toBe("Skipped");
@@ -121,7 +121,37 @@ describe("VoiceListen", () => {
     await t.listen();
     fireEvent.click(t.button());
     await flush();
-    expect(t.send).toHaveBeenCalledWith(URL_, "ABC123", t.recorder.wav, "ko");
+    expect(t.send).toHaveBeenCalledWith(URL_, "ABC123", t.recorder.wav, "ko", "balanced");
+  });
+
+  it("sends and remembers the chosen search effort, and explains it", async () => {
+    const t = setup();
+    const effort = screen.getByLabelText("Search effort");
+    expect(effort).toHaveValue("balanced");
+    expect(effort).toHaveAccessibleDescription(/up to 2 searches, each song checked/);
+
+    fireEvent.change(effort, { target: { value: "thorough" } });
+    expect(localStorage.getItem("jacky:voiceEffort")).toBe("thorough");
+    expect(effort).toHaveAccessibleDescription(
+      /up to 4 searches, every song verified against your request/,
+    );
+
+    await t.listen();
+    // Fixed for the length of a press, like the language.
+    expect(effort).toBeDisabled();
+    fireEvent.click(t.button());
+    await flush();
+    expect(t.send).toHaveBeenCalledWith(URL_, "ABC123", t.recorder.wav, "en", "thorough");
+  });
+
+  it("restores the saved effort and ignores a value it does not know", () => {
+    localStorage.setItem("jacky:voiceEffort", "quick");
+    const first = render(<VoiceListen url={URL_} sessionCode="ABC123" send={vi.fn()} />);
+    expect(screen.getByLabelText("Search effort")).toHaveValue("quick");
+    first.unmount();
+    localStorage.setItem("jacky:voiceEffort", "ludicrous");
+    render(<VoiceListen url={URL_} sessionCode="ABC123" send={vi.fn()} />);
+    expect(screen.getByLabelText("Search effort")).toHaveValue("balanced");
   });
 
   it("stops by itself at the length limit", async () => {
@@ -245,10 +275,10 @@ describe("sendVoice", () => {
 
   it("posts the clip with the session code and reads the result", async () => {
     const fetchFn = answer(200, { ok: true, detail: "Creating kpop playlist…", transcript: "create a kpop playlist" });
-    const out = await sendVoice(URL_, "ABC123", wav, "ko", fetchFn);
+    const out = await sendVoice(URL_, "ABC123", wav, "ko", "thorough", fetchFn);
     expect(out).toEqual({ ok: true, message: "Creating kpop playlist…", transcript: "create a kpop playlist" });
     const [url, init] = (fetchFn as unknown as ReturnType<typeof vi.fn>).mock.calls[0];
-    expect(url).toBe(`${URL_}?language=ko`);
+    expect(url).toBe(`${URL_}?language=ko&effort=thorough`);
     expect(init.method).toBe("POST");
     expect(init.headers).toEqual({ "Content-Type": "audio/wav", "X-Session-Code": "ABC123" });
   });
@@ -261,7 +291,7 @@ describe("sendVoice", () => {
     [503, "voice-disabled", /switched off/],
     [500, "who-knows", /refused \(500\)/],
   ])("turns %i %s into a sentence", async (status, error, expected) => {
-    const out = await sendVoice(URL_, "ABC123", wav, "en", answer(status, { error }));
+    const out = await sendVoice(URL_, "ABC123", wav, "en", "balanced", answer(status, { error }));
     expect(out.ok).toBe(false);
     expect(out.message).toMatch(expected);
   });
@@ -270,7 +300,7 @@ describe("sendVoice", () => {
     const fetchFn = vi.fn(async () => {
       throw new TypeError("Failed to fetch");
     }) as unknown as typeof fetch;
-    const out = await sendVoice(URL_, "ABC123", wav, "en", fetchFn);
+    const out = await sendVoice(URL_, "ABC123", wav, "en", "balanced", fetchFn);
     expect(out).toEqual({ ok: false, message: "Couldn’t reach the bot. Check your connection." });
   });
 });

@@ -54,7 +54,7 @@ from jacky.api.playlist_curator import (
     CuratorSpentError,
     looks_like_link,
 )
-from jacky.api.voice_actions import Action
+from jacky.api.voice_actions import DEFAULT_EFFORT, EFFORTS, Action
 from jacky.api.voice_grammar import normalize_playlist_name
 
 log = logging.getLogger("jacky.ai_playlist")
@@ -257,10 +257,21 @@ def _pool_entries(pool: object) -> list[dict]:
             "title": title,
             "artist": artist,
             "track": track,
+            "reason": entry.get("reason") if isinstance(entry.get("reason"), str) else "",
             "dead": bool(entry.get("dead")) and track is None,
             "served": served if isinstance(served, int) and served >= 0 else 0,
         })
     return out
+
+
+def _effort_name(value: object) -> str:
+    return value if value in EFFORTS else DEFAULT_EFFORT
+
+
+def _effort_rank(value: object) -> int:
+    """quick < balanced < thorough. A pool saved before effort levels existed
+    was searched the way "balanced" searches now."""
+    return EFFORTS.index(_effort_name(value))
 
 
 def _brief(title: object, artist: object) -> dict:
@@ -303,7 +314,11 @@ class BuildProgress:
             "topic": action.query,
             "source": action.source,
             "requestedCount": action.count,
+            "effort": action.effort,
             "searched": False,
+            # The model's own summary of how it chose, once known. The
+            # dashboard shows it as the bubble's last word.
+            "note": "",
             "basis": [],
             "found": 0,
             "candidates": [],
@@ -486,6 +501,9 @@ class AiPlaylistBuilder:
             "source": action.source,
             "language": action.language,
             "requestedCount": count,
+            # What the user was heard to say — the record's first line.
+            "prompt": action.prompt,
+            "effort": action.effort,
             # How it was made: every step, and the totals.
             "log": progress.log,
             "basis": list(progress.data["basis"]),
@@ -573,9 +591,16 @@ class AiPlaylistBuilder:
         now = self.clock()
 
         alive = sum(1 for e in entries if not e["dead"])
+        # Asking for MORE effort than the pool's songs were found with is a
+        # reason to search again: "thorough" must not be quietly served the
+        # results of an earlier "quick" look. Once upgraded, the pool is at
+        # that level and later requests reuse it like any other.
+        pool_effort = last_search.get("effort")
+        upgrade = bool(entries) and _effort_rank(action.effort) > _effort_rank(pool_effort)
         wants_refresh = (
             not entries
             or now - refreshed_at > POOL_TTL_S
+            or upgrade
             or (not saturated and (
                 uses >= POOL_USES_PER_REFRESH or alive < 2 * count
             ))
@@ -594,11 +619,20 @@ class AiPlaylistBuilder:
                     "queries": list(result.queries),
                     "sources": list(result.sources),
                     "note": result.note,
+                    "reasoning": list(result.reasoning),
+                    "criteria": list(result.criteria),
+                    # The highest level this pool has been searched at.
+                    "effort": max(
+                        (action.effort, pool_effort), key=_effort_rank
+                    ),
                 }
                 progress.record(
                     self.clock(), "search",
                     queries=list(result.queries), sources=list(result.sources),
-                    note=result.note, found=len(result.candidates),
+                    note=result.note, reasoning=list(result.reasoning),
+                    criteria=list(result.criteria), effort=action.effort,
+                    searches=max(1, result.searches),
+                    found=len(result.candidates),
                     added=len(merged) - before, taste=bool(taste),
                 )
                 entries, refreshed_at, uses = merged, now, 0
@@ -614,7 +648,15 @@ class AiPlaylistBuilder:
                 queries=list(last_search.get("queries") or []),
                 sources=list(last_search.get("sources") or []),
                 note=str(last_search.get("note") or ""),
+                reasoning=[
+                    r for r in last_search.get("reasoning") or [] if isinstance(r, str)
+                ],
+                criteria=[
+                    c for c in last_search.get("criteria") or [] if isinstance(c, str)
+                ],
+                effort=_effort_name(last_search.get("effort")),
             )
+        progress.data["note"] = str(last_search.get("note") or "")
 
         tracks = await self._draw(entries, count, progress)
         if key:
@@ -658,6 +700,10 @@ class AiPlaylistBuilder:
             result = await self.curator.curate(
                 action.query, want=want, language=action.language,
                 taste=taste, avoid=avoid,
+                effort=action.effort, prompt=action.prompt,
+                # A thorough search may run several; never more than today
+                # has left.
+                max_searches=self.daily_search_cap - spent,
             )
         except CuratorSpentError as exc:
             # Billed, though nothing usable came back.
@@ -688,6 +734,7 @@ class AiPlaylistBuilder:
             known.add(ckey)
             merged.append({
                 "title": cand.title, "artist": cand.artist,
+                "reason": cand.reason,
                 "track": None, "dead": False, "served": 0,
             })
         return merged, result
@@ -717,15 +764,19 @@ class AiPlaylistBuilder:
             if not track or len(chosen) >= count:
                 return
             candidate = _brief(entry["title"], entry["artist"])
+            reason = entry.get("reason") or ""
             if track["url"] in seen_urls:
                 # Two candidates that turned out to be the same video.
-                progress.record(self.clock(), "skip", candidate=candidate, why="duplicate")
+                progress.record(
+                    self.clock(), "skip", candidate=candidate, reason=reason,
+                    why="duplicate",
+                )
                 return
             seen_urls.add(track["url"])
             chosen.append({k: track.get(k, "") for k in _TRACK_KEYS})
             entry["served"] += 1
             progress.record(
-                self.clock(), "pick", candidate=candidate,
+                self.clock(), "pick", candidate=candidate, reason=reason,
                 track=_brief(track["title"], track["artist"]), how=how,
             )
 
@@ -776,11 +827,13 @@ class AiPlaylistBuilder:
             )
             for entry, result in zip(batch, results, strict=True):
                 candidate = _brief(entry["title"], entry["artist"])
+                reason = entry.get("reason") or ""
                 if isinstance(result, BaseException):
                     errors_in_a_row += 1
                     # Not a verdict on the song: the lookup itself failed.
                     progress.record(
-                        self.clock(), "skip", candidate=candidate, why="lookup-failed"
+                        self.clock(), "skip", candidate=candidate, reason=reason,
+                        why="lookup-failed",
                     )
                     continue
                 errors_in_a_row = 0
@@ -788,7 +841,8 @@ class AiPlaylistBuilder:
                     entry["dead"] = True
                     skipped += 1
                     progress.record(
-                        self.clock(), "skip", candidate=candidate, why="no-match"
+                        self.clock(), "skip", candidate=candidate, reason=reason,
+                        why="no-match",
                     )
                 else:
                     entry["track"], how = result

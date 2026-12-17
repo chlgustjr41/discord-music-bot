@@ -26,6 +26,22 @@ MAX_PLAYLIST_COUNT = 50
 # A topic is a few spoken words. The cap bounds what one utterance can put
 # into a prompt and into a Firestore document id derived from it.
 MAX_TOPIC_CHARS = 80
+# The recognized speech kept with a created playlist, as its record's first
+# line. A voice clip is at most 15 seconds; this is far more than it can say.
+MAX_PROMPT_CHARS = 300
+# How hard a web search for a created playlist should work — chosen on the
+# dashboard's Listen button. It sets how many searches the model may run and
+# how strictly it must check each song against what was asked for (see
+# EFFORT in api/playlist_curator.py). Nothing else reads it.
+EFFORTS = ("quick", "balanced", "thorough")
+DEFAULT_EFFORT = "balanced"
+
+
+def normalize_effort(value: object) -> str:
+    """Any unknown or missing value becomes the default — a stale or mistyped
+    setting must leave a working button, exactly as with the language."""
+    text = value.strip().lower() if isinstance(value, str) else ""
+    return text if text in EFFORTS else DEFAULT_EFFORT
 
 _VERBS = (
     "play", "playlist", "skip", "pause", "resume",
@@ -61,6 +77,13 @@ class Action:
     # searches in the language the user spoke.
     source: str = "web"
     language: str = "en"
+    # What the user was heard to say, stamped by enforce_intent alongside the
+    # language. Kept ONLY on create_playlist, and only so the playlist's
+    # record can show it — the same transcript the command history stores.
+    prompt: str = ""
+    # create_playlist only: one of EFFORTS, stamped by the route from the
+    # request (never model output).
+    effort: str = DEFAULT_EFFORT
 
 
 ACTION_SCHEMA = {
@@ -347,7 +370,10 @@ def enforce_intent(
     for action in actions:
         if action.action == "create_playlist":
             if may_create:
-                out.append(replace(action, language=language))
+                out.append(replace(
+                    action, language=language,
+                    prompt=" ".join(transcript.split())[:MAX_PROMPT_CHARS],
+                ))
             continue
         if creating and action.action in _INTERRUPTING:
             continue

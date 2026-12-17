@@ -8,8 +8,11 @@ import {
   type VoiceRecorder,
 } from "../lib/voiceRecorder";
 import {
+  VOICE_EFFORTS,
   VOICE_LANGUAGES,
+  initialVoiceEffort,
   initialVoiceLanguage,
+  rememberVoiceEffort,
   rememberVoiceLanguage,
   sendVoice,
   type VoiceOutcome,
@@ -66,9 +69,12 @@ export function VoiceListen({
   const [phase, setPhase] = useState<Phase>("idle");
   const [outcome, setOutcome] = useState<VoiceOutcome | null>(null);
   const [language, setLanguage] = useState(initialVoiceLanguage);
+  const [effort, setEffort] = useState(initialVoiceEffort);
   const [level, setLevel] = useState(0);
   const [secondsLeft, setSecondsLeft] = useState(MAX_RECORD_MS / 1000);
   const languageId = useId();
+  const effortId = useId();
+  const effortHintId = useId();
 
   const recorder = useRef<VoiceRecorder | null>(null);
   // Bumped by every start and every cancel: an awaited step that wakes up to
@@ -79,6 +85,7 @@ export function VoiceListen({
   const ticker = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastLevelAt = useRef(0);
   const languageRef = useRef(language);
+  const effortRef = useRef(effort);
 
   const enter = useCallback((next: Phase) => {
     phaseRef.current = next;
@@ -122,7 +129,7 @@ export function VoiceListen({
       return;
     }
     enter("sending");
-    const result = await send(url, sessionCode, wav, languageRef.current);
+    const result = await send(url, sessionCode, wav, languageRef.current, effortRef.current);
     if (mine === run.current) finishWith(result);
   }, [clearTimers, enter, finishWith, send, sessionCode, url]);
 
@@ -262,6 +269,33 @@ export function VoiceListen({
           )}
         </div>
 
+        {/* How hard the AI works when the request creates a playlist. Right
+            beside the button because it is chosen per request, like the
+            words themselves. */}
+        <div className="flex items-center gap-2">
+          <label htmlFor={effortId} className="text-xs text-muted-foreground">
+            Search effort
+          </label>
+          <select
+            id={effortId}
+            value={effort}
+            disabled={phase !== "idle"}
+            aria-describedby={effortHintId}
+            onChange={(event) => {
+              setEffort(event.target.value);
+              effortRef.current = event.target.value;
+              rememberVoiceEffort(event.target.value);
+            }}
+            className="min-h-11 rounded-md border border-[#767676] bg-card px-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-60"
+          >
+            {VOICE_EFFORTS.map((e) => (
+              <option key={e.code} value={e.code}>
+                {e.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
         <div className="flex items-center gap-2">
           <label htmlFor={languageId} className="text-xs text-muted-foreground">
             Language
@@ -284,6 +318,10 @@ export function VoiceListen({
             ))}
           </select>
         </div>
+        <p id={effortHintId} className="basis-full text-xs text-muted-foreground">
+          Search effort applies when you ask for a new playlist:{" "}
+          {VOICE_EFFORTS.find((e) => e.code === effort)?.hint}.
+        </p>
       </CardContent>
     </Card>
   );

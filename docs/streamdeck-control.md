@@ -157,10 +157,13 @@ Once signed in, their authentication persists across restarts and key changes.
     up on YouTube at that moment, and each track as it is picked. It can be
     hidden; hiding it does not stop the build.
   - Each AI playlist keeps a record of **how it was made**, opened from its
-    row in the AI Playlists section: what the AI searched for, which sites it
-    read, its own note on how it chose, and every candidate in the order it
-    was considered — the YouTube result it was matched to and on what
-    grounds, or why it was skipped.
+    row in the AI Playlists section: what you were heard to say, where the
+    songs came from (web search, earlier web search or play history — shown
+    here rather than on the row), what the AI searched for and which sites it
+    read, its step-by-step reasoning and its summary note, and every
+    candidate in the order it was considered — why the AI suggested it, the
+    YouTube result it was matched to and on what grounds, or why it was
+    skipped. The bubble ends on the AI's note.
   - Works in every Voice-key language. Set the key's language to Korean and
     the request is transcribed in Korean, searched in Korean sources, and the
     playlist is named in Korean.
@@ -282,6 +285,17 @@ Once signed in, their authentication persists across restarts and key changes.
   authorised by the session code rather than a Discord sign-in, so it is
   rationed: a few requests a minute per session and `WEB_VOICE_DAILY_LIMIT`
   per day (default 300; 0 removes the button).
+
+  Beside the button is a **Search effort** setting, used only when a request
+  creates a playlist: **Quick** (one web search, light checks), **Balanced**
+  (up to two, each song checked — the default, and what the Stream Deck key
+  uses) and **Thorough** (up to four searches from more than one angle, with
+  every song verified against what you asked for — year, kind of artist,
+  mood). The AI is given your exact words to work the requirements out
+  from, and the playlist's record shows the effort used, the requirements
+  it checked against, and its reasoning. Each search is about a cent and
+  counts toward `AI_PLAYLIST_DAILY_SEARCHES`. A topic already searched at a
+  lower effort is searched again the first time a higher one is asked for.
 - Voice needs `OPENAI_API_KEY` on the bot. Without it the key reports
   "Voice off" (the route answers 503) — everything else keeps working. The
   same key covers both transcription and interpretation; no second credential.

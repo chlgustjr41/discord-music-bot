@@ -7,7 +7,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AiPlaylistDream, DreamCloud } from "./AiPlaylistDream";
-import { REVEAL_STEP_MS } from "../lib/aiBuild";
+import { NOTE_LINGER_MS, REVEAL_STEP_MS, visibleUntil } from "../lib/aiBuild";
 import type { AiBuild } from "../types";
 
 const live = vi.hoisted(() => ({ build: null as AiBuild | null }));
@@ -161,6 +161,32 @@ describe("DreamCloud", () => {
     expect(screen.getByRole("status")).toHaveTextContent(
       "Playlist kpop is ready: 2 songs, added to the queue.",
     );
+  });
+
+  it("ends with the AI's note, and stays up long enough to read it", () => {
+    const done = build({
+      status: "done",
+      name: "kpop",
+      queued: true,
+      picked: [pick(1)],
+      note: "Chosen from the Melon and Billboard K-pop charts.",
+    });
+    render(<DreamCloud build={done} onHide={() => {}} />);
+    // Not before the last pick has landed.
+    expect(screen.queryByText(/Chosen from the Melon/)).not.toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(REVEAL_STEP_MS));
+    expect(
+      screen.getByText("“Chosen from the Melon and Billboard K-pop charts.”"),
+    ).toBeInTheDocument();
+    expect(visibleUntil(done, 0) - visibleUntil({ ...done, note: "" }, 0)).toBe(NOTE_LINGER_MS);
+  });
+
+  it("shows no note for a failed build or while still working", () => {
+    const note = "Chosen from charts.";
+    const { rerender } = render(<DreamCloud build={build({ note })} onHide={() => {}} />);
+    expect(screen.queryByText(/Chosen from charts/)).not.toBeInTheDocument();
+    rerender(<DreamCloud build={build({ status: "failed", note, error: "x" })} onHide={() => {}} />);
+    expect(screen.queryByText(/Chosen from charts/)).not.toBeInTheDocument();
   });
 
   it("reports a failure with the bot's own phrase", () => {
