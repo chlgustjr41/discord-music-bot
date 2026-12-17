@@ -2,6 +2,7 @@ import { useState } from "react";
 import { doc, getDoc, setDoc, serverTimestamp } from "firebase/firestore";
 import { db } from "../firebase";
 import { useAuth } from "../hooks/useAuth";
+import { RememberLoginCheckbox } from "./RememberLoginCheckbox";
 import { isSnowflake } from "../lib/limits";
 import { useNavigate } from "react-router-dom";
 import {
@@ -127,6 +128,7 @@ export function ActivateServer() {
                 <LogIn className="mr-2 h-4 w-4" />
                 Sign in with Google
               </Button>
+              <RememberLoginCheckbox />
               {authError && (
                 <p className="text-sm text-destructive text-center">
                   {authError}

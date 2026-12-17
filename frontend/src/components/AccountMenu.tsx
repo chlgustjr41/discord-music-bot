@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { LogIn, LogOut, UserRound } from "lucide-react";
 import { useAuth } from "../hooks/useAuth";
-import { IDLE_LIMIT_MS } from "../lib/idleSignOut";
+import {
+  REMEMBERED_LIMIT_MS,
+  describeIdleLimit,
+  idleLimitMs,
+  useRememberLogin,
+} from "../lib/rememberLogin";
 
 /**
  * Signed-in indicator for the public nav.
@@ -13,11 +18,12 @@ import { IDLE_LIMIT_MS } from "../lib/idleSignOut";
  * avatar that opens a small menu with the account and a sign-out action.
  */
 
-const IDLE_MINUTES = Math.round(IDLE_LIMIT_MS / 60_000);
+const REMEMBERED_FOR = describeIdleLimit(REMEMBERED_LIMIT_MS);
 
 export function AccountMenu() {
   const { user, loading, signInWithGoogle, logout } = useAuth();
   const [open, setOpen] = useState(false);
+  const [remembered, setRemembered] = useRememberLogin();
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -163,15 +169,38 @@ export function AccountMenu() {
             </div>
           </div>
 
+          <label
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              margin: "6px 0 0",
+              padding: "8px",
+              fontSize: 13,
+              color: "rgba(255,255,255,0.85)",
+              cursor: "pointer",
+              userSelect: "none",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={remembered}
+              onChange={(e) => setRemembered(e.target.checked)}
+              style={{ width: 14, height: 14, margin: 0, accentColor: "#7c3aed", cursor: "pointer" }}
+            />
+            Keep me signed in for {REMEMBERED_FOR}
+          </label>
+
           <p
             style={{
-              margin: "8px 8px 6px",
+              margin: "0 8px 6px",
               fontSize: 10.5,
               lineHeight: 1.4,
               color: "rgba(255,255,255,0.4)",
             }}
           >
-            Signed out automatically after {IDLE_MINUTES} minutes of inactivity.
+            Signed out automatically after {describeIdleLimit(idleLimitMs(remembered))} of
+            inactivity on this device.
           </p>
 
           <button

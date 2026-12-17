@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { useAuth } from "../hooks/useAuth";
+import { RememberLoginCheckbox } from "./RememberLoginCheckbox";
 import { setNickname, useIdentity } from "../lib/identity";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -105,6 +106,7 @@ export function NicknameDialog({ onClose }: { onClose: () => void }) {
               <LogIn className="mr-1 h-3 w-3" />
               Sign in with Google
             </Button>
+            <RememberLoginCheckbox />
           </>
         )}
       </div>
