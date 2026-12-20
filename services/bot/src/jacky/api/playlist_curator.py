@@ -18,7 +18,8 @@ network.
 
 import json
 import re
-from collections.abc import Sequence
+import time
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -86,6 +87,16 @@ _MAX_OUTPUT_TOKENS = 8000
 # the same limit — so they get more room. This is also the ceiling on what
 # one call's output can cost on the most expensive tier.
 _MAX_OUTPUT_TOKENS_REASONING = 12000
+
+# ── the live view of a call in progress ──────────────────────────────────
+# A search-and-answer call takes from ten seconds to over a minute. Streamed,
+# the model's words are shown on the dashboard as it writes them, instead of
+# a blank wait. How much of them is kept (the newest end), how often the
+# view is handed on, and how large one streamed line may grow before the
+# stream is treated as broken.
+MAX_LIVE_CHARS = 1500
+LIVE_INTERVAL_S = 1.0
+_MAX_STREAM_LINE_BYTES = 8 * 1024 * 1024
 
 # ── model tiers ──────────────────────────────────────────────────────────
 # The model each tier means: the LATEST version of that family. OpenAI
@@ -235,6 +246,21 @@ class CuratorResult:
     model: str = ""
 
 
+@dataclass(frozen=True)
+class CuratorLive:
+    """What a call in progress has said so far, for the dashboard.
+
+    `text` is the newest end of the model's own words: its reasoning summary
+    when the model gives one, then the note, criteria and working it writes
+    at the head of its answer, then a count of the songs listed so far.
+    `queries` are the web searches it has finished. Both are model output
+    written after reading web pages: plain text for display, nothing else.
+    """
+
+    text: str = ""
+    queries: tuple[str, ...] = ()
+
+
 def looks_like_link(text: str) -> bool:
     lowered = text.lower()
     return "://" in lowered or lowered.startswith("www.")
@@ -364,6 +390,95 @@ def reasoning_from_text(text: str) -> tuple[str, ...]:
 def criteria_from_text(text: str) -> tuple[str, ...]:
     """The requirements the model checked each song against."""
     return _string_list_from_text(text, "criteria", MAX_CRITERIA, _MAX_CRITERION_CHARS)
+
+
+# A JSON string that may not have been finished yet: group 2 is its closing
+# quote, empty while the model is still writing it.
+_PARTIAL_STRING = re.compile(r'"((?:[^"\\]|\\.)*)("?)')
+_LINK = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
+# The model cites its sources inline as markdown links — "([site](address))".
+# On the dashboard they are noise (the sites are listed in the playlist's
+# record), so they go: whole ones anywhere, and one still being written at
+# the end of the text.
+_CITATION = re.compile(r"\s*\(?\[[^\]]*\]\([^)]*\)\)?")
+_CITATION_BEING_WRITTEN = re.compile(r"\s*\(?\[[^\]]*(\]\([^)]*)?$")
+
+
+def _decode_partial(raw: str) -> str:
+    """The text of a JSON string body that may stop mid-escape."""
+    for cut in range(0, 7):
+        body = raw[:len(raw) - cut] if cut else raw
+        try:
+            value = json.loads(f'"{body}"', strict=False)
+        except ValueError:
+            continue
+        return value if isinstance(value, str) else ""
+    return ""
+
+
+def _partial_strings(text: str, field: str) -> list[str]:
+    """The strings of a top-level `"field": [ ... ]` as far as it is written,
+    the last of them possibly unfinished. Also reads a plain string field."""
+    match = re.search(r'"' + field + r'"\s*:\s*', text)
+    if not match:
+        return []
+    pos, items = match.end(), []
+    if text[pos:pos + 1] == '"':
+        found = _PARTIAL_STRING.match(text, pos)
+        return [_decode_partial(found.group(1))] if found else []
+    while pos < len(text):
+        char = text[pos]
+        if char == "]":
+            break
+        if char != '"':
+            pos += 1
+            continue
+        found = _PARTIAL_STRING.match(text, pos)
+        if not found:
+            break
+        items.append(_decode_partial(found.group(1)))
+        if not found.group(2):
+            break  # still being written: nothing can follow it yet
+        pos = found.end()
+    return items
+
+
+def _display(text: str) -> str:
+    """One line of model output made fit to show: links reduced to the name
+    of their site, whitespace collapsed."""
+    def host(match: re.Match) -> str:
+        try:
+            return (urlsplit(match.group(0)).hostname or "").removeprefix("www.")
+        except ValueError:
+            return ""
+    text = _CITATION_BEING_WRITTEN.sub("", _CITATION.sub("", text))
+    return " ".join(_LINK.sub(host, text).split())
+
+
+def live_text(summary: str, answer: str) -> str:
+    """The dashboard's view of a call in progress: the newest
+    MAX_LIVE_CHARS of what the model has said. `summary` is its reasoning
+    summary so far (may be empty), `answer` the JSON answer as far as it has
+    been written — never valid JSON until the call is over. Never raises."""
+    lines: list[str] = []
+    for paragraph in summary.replace("**", "").splitlines():
+        shown = _display(paragraph)
+        if shown:
+            lines.append(shown)
+    lines += [shown for shown in map(_display, _partial_strings(answer, "note")) if shown]
+    lines += [f"• {shown}" for shown in map(_display, _partial_strings(answer, "criteria")) if shown]
+    steps = [shown for shown in map(_display, _partial_strings(answer, "reasoning")) if shown]
+    lines += [f"{number}. {step}" for number, step in enumerate(steps, 1)]
+    if re.search(r'"songs"\s*:', answer):
+        listed = sum(1 for _ in _SONG_OBJECT.finditer(answer))
+        lines.append(f"Listing songs… {listed} so far" if listed else "Listing songs…")
+    text = "\n".join(lines)
+    if len(text) <= MAX_LIVE_CHARS:
+        return text
+    tail = text[-MAX_LIVE_CHARS:]
+    # Start at a word, not in the middle of one.
+    space = tail.find(" ")
+    return "…" + (tail[space:] if 0 <= space < 40 else tail)
 
 
 _HOST = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")
@@ -506,9 +621,11 @@ class OpenAIPlaylistCurator:
         taste: Sequence[str], avoid: Sequence[str],
         *, effort: str = DEFAULT_EFFORT, prompt: str = "",
         max_searches: int | None = None, model: str | None = None,
+        stream: bool = False,
     ) -> dict:
         """The request for one curation call. `model` is a tier model chosen
-        for THIS call; None means the curator's own default model."""
+        for THIS call; None means the curator's own default model. `stream`
+        asks for the answer as it is written (see `curate`)."""
         level = EFFORT.get(effort, EFFORT[DEFAULT_EFFORT])
         # Never more than the level allows, the curator was built to allow,
         # or the caller has budget left for.
@@ -526,8 +643,13 @@ class OpenAIPlaylistCurator:
             # in which case the API would reject the field.
             chosen = {"reasoning": {
                 "effort": _REASONING_EFFORT.get(effort, _REASONING_EFFORT[DEFAULT_EFFORT]),
+                # Streamed, a reasoning model is silent while it thinks —
+                # which is most of the call. Its summary of that thinking is
+                # the only thing there is to show for it.
+                **({"summary": "auto"} if stream else {}),
             }}
         return {
+            **({"stream": True} if stream else {}),
             "model": model or self.model,
             **chosen,
             "instructions": INSTRUCTIONS,
@@ -561,19 +683,36 @@ class OpenAIPlaylistCurator:
         taste: Sequence[str] = (), avoid: Sequence[str] = (),
         effort: str = DEFAULT_EFFORT, prompt: str = "",
         max_searches: int | None = None, model: str | None = None,
+        on_progress: Callable[[CuratorLive], Awaitable[None]] | None = None,
     ) -> CuratorResult:
         """`model` asks for this call to be run on a tier model instead of
         the default. If the API refuses that model's request, the default
-        model answers instead and `CuratorResult.model` says so."""
+        model answers instead and `CuratorResult.model` says so.
+
+        With `on_progress` the call is streamed, and the callback is handed
+        the model's words so far about once a second (CuratorLive). The
+        result is the same either way; a callback that fails is ignored."""
+        streamed = on_progress is not None
+
         def body_for(model_id: str | None) -> dict:
             return self.request_body(
                 topic, want, language, taste, avoid, effort=effort,
                 prompt=prompt, max_searches=max_searches, model=model_id,
+                stream=streamed,
             )
+
+        def without_summary(body: dict) -> dict | None:
+            reasoning = body.get("reasoning")
+            if not isinstance(reasoning, dict) or "summary" not in reasoning:
+                return None
+            rest = {k: v for k, v in reasoning.items() if k != "summary"}
+            return {**body, "reasoning": rest}
 
         # A request the API rejects outright (400, or 404 for a model id it
         # does not know) is not billed, so it is safe to try again in a
         # plainer form. Two things are optional and are dropped in turn:
+        #   - the reasoning summary (streamed calls on a tier model only),
+        #     which some accounts are not allowed to ask for;
         #   - `include`, which only decorates the record with the sites a
         #     search read;
         #   - the chosen tier model, in favour of the default one — a tier
@@ -582,7 +721,10 @@ class OpenAIPlaylistCurator:
         attempts: list[dict] = []
         for model_id in ([model, None] if model and model != self.model else [None]):
             body = body_for(model_id)
-            attempts += [body, {k: v for k, v in body.items() if k != "include"}]
+            plain = without_summary(body)
+            attempts += [body] if plain is None else [body, plain]
+            body = plain or body
+            attempts.append({k: v for k, v in body.items() if k != "include"})
         payload = None
         answered_by = ""
         try:
@@ -597,7 +739,13 @@ class OpenAIPlaylistCurator:
                     if resp.status != 200:
                         # Status only — never the topic.
                         raise CuratorError(f"curation failed: {resp.status}")
-                    payload = await resp.json()
+                    kind = getattr(resp, "headers", None) or {}
+                    if streamed and str(kind.get("Content-Type", "")).startswith(
+                        "text/event-stream"
+                    ):
+                        payload = await _read_stream(resp, on_progress)
+                    else:
+                        payload = await resp.json()
                     answered_by = attempt["model"]
                     break
         except CuratorError:
@@ -628,3 +776,115 @@ class OpenAIPlaylistCurator:
             model=answered_by,
         )
 
+
+async def _read_stream(
+    resp: Any,
+    on_progress: Callable[[CuratorLive], Awaitable[None]],
+    *, clock: Callable[[], float] = time.monotonic,
+) -> dict:
+    """Read a streamed Responses call to its end and return the response
+    object — the same thing the unstreamed call answers with — handing
+    `on_progress` the model's words about once every LIVE_INTERVAL_S.
+
+    The stream is server-sent events, one JSON document per `data:` line.
+    Lines are split here rather than by the HTTP client: the closing events
+    repeat the whole answer on a single line, which is longer than the
+    client's own line reader accepts.
+
+    A stream that stops without its closing event has still been billed for
+    the searches it ran, and may hold a usable answer: whatever finished
+    items and answer text arrived are returned as the response, exactly as
+    an answer cut off by the token limit is salvaged. With nothing to
+    salvage it is a CuratorSpentError when a search was seen, else a
+    CuratorError.
+    """
+    answer: list[str] = []
+    summary: list[str] = []
+    queries: list[str] = []
+    items: list[dict] = []
+    final: dict | None = None
+    # Back-dated, so the first thing there is to show is shown at once.
+    last_sent = clock() - LIVE_INTERVAL_S
+    sent = CuratorLive()
+
+    async def publish() -> None:
+        nonlocal sent
+        live = CuratorLive(live_text("".join(summary), "".join(answer)), tuple(queries))
+        if live == sent:
+            return
+        sent = live
+        try:
+            await on_progress(live)
+        except Exception:  # noqa: BLE001 — the view must not be able to fail the call
+            pass
+
+    def searches_seen() -> int:
+        return count_searches({"output": items})
+
+    def handle(event: dict) -> bool:
+        """Take one event in. True when it is the closing one."""
+        nonlocal final
+        kind = event.get("type")
+        delta = event.get("delta")
+        if kind == "response.output_text.delta" and isinstance(delta, str):
+            answer.append(delta)
+        elif kind == "response.reasoning_summary_text.delta" and isinstance(delta, str):
+            summary.append(delta)
+        elif kind == "response.reasoning_summary_part.added" and summary:
+            summary.append("\n")
+        elif kind == "response.output_item.done" and isinstance(event.get("item"), dict):
+            items.append(event["item"])
+            for query in search_trail({"output": [event["item"]]})[0]:
+                if query not in queries and len(queries) < MAX_QUERIES:
+                    queries.append(query)
+        elif kind in ("response.completed", "response.incomplete"):
+            final = event["response"] if isinstance(event.get("response"), dict) else None
+            return True
+        elif kind in ("response.failed", "error"):
+            # Status only — never anything the model or a page said.
+            if searches_seen():
+                raise CuratorSpentError("curation failed: stream", searches_seen())
+            raise CuratorError("curation failed: stream")
+        return False
+
+    buffer = b""
+    closed = False
+    try:
+        async for chunk in resp.content.iter_any():
+            buffer += chunk
+            while not closed:
+                line, newline, rest = buffer.partition(b"\n")
+                if not newline:
+                    break
+                buffer = rest
+                if not line.startswith(b"data:"):
+                    continue
+                try:
+                    event = json.loads(line[5:].decode("utf-8", "replace"))
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and handle(event):
+                    closed = True
+            if closed:
+                break
+            if len(buffer) > _MAX_STREAM_LINE_BYTES:
+                raise CuratorError("curation failed: stream line too long")
+            if clock() - last_sent >= LIVE_INTERVAL_S:
+                last_sent = clock()
+                await publish()
+    except CuratorError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — a dropped connection, a timeout
+        if not (answer or searches_seen()):
+            raise CuratorError(f"curation stream failed: {type(exc).__name__}") from exc
+        # Fall through: salvage what arrived.
+    await publish()
+
+    if final is not None:
+        return final
+    text = "".join(answer)
+    if text and not any(item.get("type") == "message" for item in items):
+        items.append({"type": "message", "content": [{"type": "output_text", "text": text}]})
+    if not items:
+        raise CuratorError("curation stream ended early")
+    return {"output": items}

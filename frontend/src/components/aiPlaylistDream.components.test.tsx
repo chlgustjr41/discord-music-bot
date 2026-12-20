@@ -7,7 +7,13 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AiPlaylistDream, DreamCloud } from "./AiPlaylistDream";
-import { NOTE_LINGER_MS, REVEAL_STEP_MS, visibleUntil } from "../lib/aiBuild";
+import {
+  NOTE_LINGER_MS,
+  REVEAL_STEP_MS,
+  TYPE_TICK_MS,
+  TYPE_TICKS,
+  visibleUntil,
+} from "../lib/aiBuild";
 import type { AiBuild } from "../types";
 
 const live = vi.hoisted(() => ({ build: null as AiBuild | null }));
@@ -42,6 +48,12 @@ function build(over: Partial<AiBuild> = {}): AiBuild {
   };
 }
 
+/** Let the typing take `steps` steps. One at a time: each step is scheduled
+ *  by the render the one before it caused. */
+function type(steps: number) {
+  for (let i = 0; i < steps; i++) act(() => void vi.advanceTimersByTime(TYPE_TICK_MS));
+}
+
 const bubbleStates = (container: HTMLElement) =>
   Array.from(container.querySelectorAll("[data-state]")).map(
     (el) => `${el.querySelector("p")?.textContent}:${el.getAttribute("data-state")}`,
@@ -54,6 +66,69 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("DreamCloud", () => {
+  it("shows what the model is writing while it searches, instead of a blank wait", () => {
+    const searching = build({ status: "searching", candidates: [] });
+    const { container, rerender } = render(<DreamCloud build={searching} onHide={() => {}} />);
+    // Nothing from the model yet: the plain waiting state.
+    expect(screen.queryByText(/What the AI is writing/)).not.toBeInTheDocument();
+    expect(container.querySelector(".dream-caret")).toBeNull();
+
+    const words = "Looking for this year’s charts\n• K-pop";
+    rerender(<DreamCloud build={{ ...searching, thinking: words }} onHide={() => {}} />);
+    const stream = screen.getByText(/What the AI is writing/).parentElement!;
+    // Typed out, not dropped in: only part of it is there after a moment…
+    type(3);
+    expect(stream.textContent).not.toContain("K-pop");
+    expect(stream.textContent).toContain("Loo");
+    // …and all of it within the time one batch is given.
+    type(TYPE_TICKS + 5);
+    expect(stream.textContent).toContain(words);
+    // Real text that can be read, but not announced as it changes.
+    expect(stream.closest("[aria-hidden='true']")).toBeNull();
+    expect(stream.closest("[aria-live], [role='status']")).toBeNull();
+  });
+
+  it("goes on typing when more of the model's words arrive", () => {
+    const searching = build({ status: "searching", candidates: [], thinking: "First line" });
+    const { rerender } = render(<DreamCloud build={searching} onHide={() => {}} />);
+    type(TYPE_TICKS + 5);
+    rerender(
+      <DreamCloud build={{ ...searching, thinking: "First line\n1. Searched Melon" }} onHide={() => {}} />,
+    );
+    const stream = screen.getByText(/What the AI is writing/).parentElement!;
+    expect(stream.textContent).toContain("First line");
+    type(TYPE_TICKS + 5);
+    expect(stream.textContent).toContain("1. Searched Melon");
+  });
+
+  it("puts the candidates back in place of the model's words once there are some", () => {
+    const { container } = render(
+      <DreamCloud build={build({ thinking: "Looking for charts" })} onHide={() => {}} />,
+    );
+    expect(screen.queryByText(/What the AI is writing/)).not.toBeInTheDocument();
+    expect(bubbleStates(container).length).toBe(6);
+  });
+
+  it("shows the model's words at once when motion is reduced", () => {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("reduce"),
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+    })) as unknown as typeof window.matchMedia;
+    try {
+      const searching = build({ status: "searching", candidates: [], thinking: "All of it" });
+      render(<DreamCloud build={searching} onHide={() => {}} />);
+      act(() => void vi.advanceTimersByTime(1));
+      expect(screen.getByText(/What the AI is writing/).parentElement!.textContent).toContain(
+        "All of it",
+      );
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
   it("names the build and floats the candidates being weighed", () => {
     const { container } = render(<DreamCloud build={build()} onHide={() => {}} />);
     expect(screen.getByText("Dreaming up kpop playlist")).toBeInTheDocument();

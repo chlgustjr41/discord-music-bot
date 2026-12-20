@@ -169,6 +169,10 @@ export interface AiBuild {
   requestedCount: number;
   searched: boolean; // a web search ran for this build
   note?: string; // the model's own summary of how it chose, once known
+  // While a web search runs: the model's own words as it writes them (the
+  // newest end of them), and the searches it has finished so far.
+  thinking?: string;
+  queries?: string[];
   effort?: AiEffort;
   basis: AiOrigin[]; // where the songs come from, as it becomes known
   found: number; // candidates available to choose from

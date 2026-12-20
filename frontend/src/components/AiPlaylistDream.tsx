@@ -4,11 +4,15 @@ import { useAiBuild } from "../hooks/useAiBuild";
 import { safeArtworkUrl } from "../lib/artwork";
 import {
   REVEAL_STEP_MS,
+  TYPE_TICK_MS,
+  TYPE_TICKS,
   fieldBubbles,
   isFinished,
   origins,
   phaseSentence,
   statusLine,
+  thoughtText,
+  typedSoFar,
 } from "../lib/aiBuild";
 import { OriginBadges } from "./AiOrigin";
 import type { AiBuild } from "../types";
@@ -56,6 +60,62 @@ function useRevealed(total: number): number {
   return Math.min(count, total);
 }
 
+/**
+ * `target`, revealed a few characters at a time. The bot hands the model's
+ * words on about once a second; typing each batch out is what makes it read
+ * as writing rather than as a block that jumps. However much arrives, it is
+ * on screen within TYPE_TICKS steps. With reduced motion it appears at once.
+ */
+function useTyped(target: string): string {
+  const [typed, setTyped] = useState("");
+  useEffect(() => {
+    if (typed === target) return;
+    const shown = typedSoFar(typed, target);
+    const instant = prefersReducedMotion();
+    const step = Math.max(1, Math.ceil((target.length - shown) / TYPE_TICKS));
+    const timer = setTimeout(
+      () => setTyped(instant ? target : target.slice(0, shown + step)),
+      instant ? 0 : TYPE_TICK_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [typed, target]);
+  return typed;
+}
+
+/**
+ * What the model is writing while it searches: its own words, newest at the
+ * bottom, older lines sliding up and out. Real text — it can be read with a
+ * screen reader — but deliberately NOT a live region: it changes every
+ * moment, and the build's phases are already announced once each.
+ */
+function ThoughtStream({ topic, text }: { topic: string; text: string }) {
+  const typed = useTyped(text);
+  return (
+    <div className="absolute inset-0 flex flex-col gap-2">
+      {topic && (
+        <p
+          aria-hidden="true"
+          className="max-w-[80%] shrink-0 self-center truncate rounded-full border border-primary/40 bg-primary/20 px-3 py-1 font-heading text-xs"
+        >
+          {topic}
+        </p>
+      )}
+      <div className="relative min-h-0 flex-1 overflow-hidden rounded-2xl border border-primary/30 bg-primary/10">
+        <p className="absolute inset-x-3 bottom-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground">
+          <span className="sr-only">What the AI is writing: </span>
+          {typed}
+          <span aria-hidden="true" className="dream-caret" />
+        </p>
+        {/* Older lines fade as they leave the top. Decoration only. */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-7 rounded-t-2xl bg-gradient-to-b from-card to-transparent"
+        />
+      </div>
+    </div>
+  );
+}
+
 interface CloudProps {
   build: AiBuild;
   onHide: () => void;
@@ -79,6 +139,9 @@ export function DreamCloud({ build, onHide }: CloudProps) {
   const latest = shown[shown.length - 1];
   const target = Math.max(build.requestedCount || 0, picked.length, 1);
   const waiting = bubbles.length === 0 && !settled;
+  // Before there are candidates to float there is only the model at work:
+  // show what it is writing, when the bot has passed any of it on.
+  const thought = waiting ? thoughtText(build) : "";
 
   return (
     <section
@@ -133,7 +196,7 @@ export function DreamCloud({ build, onHide }: CloudProps) {
         {/* The thought field. Pure illustration of the list the status line
             and the counter already describe, so it is hidden from assistive
             technology rather than read out bubble by bubble. */}
-        <div aria-hidden={settled ? undefined : true} className="relative mt-3 h-44">
+        <div aria-hidden={settled || thought ? undefined : true} className="relative mt-3 h-44">
           {bubbles.map((b) => {
             const slot = SLOTS[b.slot];
             return (
@@ -172,7 +235,9 @@ export function DreamCloud({ build, onHide }: CloudProps) {
             );
           })}
 
-          {waiting && (
+          {thought && <ThoughtStream topic={build.topic} text={thought} />}
+
+          {waiting && !thought && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3">
               {build.topic && (
                 <div className="dream-bob max-w-[80%] truncate rounded-full border border-primary/40 bg-primary/20 px-4 py-2 font-heading text-sm">
