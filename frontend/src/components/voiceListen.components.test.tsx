@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VoiceListen } from "./VoiceListen";
 import { MAX_RECORD_MS, MicError, type VoiceRecorder } from "../lib/voiceRecorder";
 import { safeVoiceUrl, sendVoice, type VoiceOutcome } from "../lib/webVoice";
+import type { MicAccess, MicDevice, MicSource } from "../lib/micDevices";
+import type { MicFailure } from "../lib/voiceRecorder";
 
 const URL_ = "https://control.test/control/web-voice";
 
@@ -178,7 +180,7 @@ describe("VoiceListen", () => {
 
   // ── the settings popover ───────────────────────────────────────────────
 
-  it("keeps every setting behind one button that says what is chosen", () => {
+  it("keeps every setting behind one button that says what is chosen", async () => {
     setup();
     const trigger = settingsButton();
     // Closed: the three dropdowns are not on show, but the choices are named.
@@ -347,6 +349,151 @@ describe("VoiceListen", () => {
   it("is disabled while the bot is away", () => {
     render(<VoiceListen url={URL_} sessionCode="ABC123" disabled send={vi.fn()} />);
     expect(listenButton()).toBeDisabled();
+  });
+});
+
+/** A browser's microphones, as the settings panel sees them. */
+class FakeMics implements MicSource {
+  devices: MicDevice[] = [
+    { id: "built-in", label: "Built-in Microphone" },
+    { id: "usb-1", label: "USB Headset" },
+  ];
+  state: MicAccess = "granted";
+  /** What asking for access comes to; null is "granted". */
+  answer: MicFailure | null = null;
+  asked = 0;
+  changed: () => void = () => {};
+  list = async () => this.devices;
+  access = async () => this.state;
+  request = async () => {
+    this.asked += 1;
+    if (this.answer === null) this.state = "granted";
+    return this.answer;
+  };
+  watch = (onChange: () => void) => {
+    this.changed = onChange;
+    return () => {
+      this.changed = () => {};
+    };
+  };
+}
+
+function setupMics(mics = new FakeMics()) {
+  const made: string[] = [];
+  const recorder = new FakeRecorder();
+  render(
+    <VoiceListen
+      url={URL_}
+      sessionCode="ABC123"
+      mics={mics}
+      createRecorder={(deviceId) => {
+        made.push(deviceId);
+        return recorder;
+      }}
+      send={vi.fn() as unknown as typeof sendVoice}
+    />,
+  );
+  const micSelect = () => screen.getByLabelText("Microphone") as HTMLSelectElement;
+  const askButton = () => screen.getByRole("button", { name: /Ask for microphone access|Asking…/ });
+  const status = () => screen.getByRole("status").textContent;
+  return { mics, made, recorder, micSelect, askButton, status };
+}
+
+describe("VoiceListen microphone settings", () => {
+  it("lists the browser's microphones beside the system default", async () => {
+    const t = setupMics();
+    openSettings();
+    await flush();
+    expect([...t.micSelect().options].map((o) => o.textContent)).toEqual([
+      "System default",
+      "Built-in Microphone",
+      "USB Headset",
+    ]);
+    expect(t.micSelect().value).toBe("");
+  });
+
+  it("records from the chosen microphone and remembers it", async () => {
+    const t = setupMics();
+    openSettings();
+    await flush();
+    fireEvent.change(t.micSelect(), { target: { value: "usb-1" } });
+    expect(localStorage.getItem("jacky:voiceDevice")).toBe("usb-1");
+
+    fireEvent.click(listenButton());
+    expect(t.made).toEqual(["usb-1"]);
+  });
+
+  it("goes back to the system default when that is chosen again", async () => {
+    localStorage.setItem("jacky:voiceDevice", "usb-1");
+    const t = setupMics();
+    openSettings();
+    await flush();
+    expect(t.micSelect().value).toBe("usb-1");
+    fireEvent.change(t.micSelect(), { target: { value: "" } });
+    expect(localStorage.getItem("jacky:voiceDevice")).toBeNull();
+
+    fireEvent.click(listenButton());
+    expect(t.made).toEqual([""]);
+  });
+
+  it("keeps a saved microphone that is unplugged, and says the default is used", async () => {
+    localStorage.setItem("jacky:voiceDevice", "gone");
+    const t = setupMics();
+    openSettings();
+    await flush();
+    expect(t.micSelect().value).toBe("gone");
+    expect(screen.getByText("Saved microphone (not connected)")).toBeTruthy();
+    expect(screen.getByText(/not connected, so the system default is used/)).toBeTruthy();
+  });
+
+  it("asks the browser for access again and reports that it was allowed", async () => {
+    const mics = new FakeMics();
+    mics.state = "prompt";
+    mics.devices = [];
+    const t = setupMics(mics);
+    openSettings();
+    await flush();
+    expect(screen.getByText(/Access has not been given yet/)).toBeTruthy();
+
+    // Granting access is also what makes the browser name its microphones.
+    mics.devices = [{ id: "built-in", label: "Built-in Microphone" }];
+    fireEvent.click(t.askButton());
+    await flush();
+    expect(mics.asked).toBe(1);
+    expect(t.status()).toBe("Microphone access is allowed.");
+    expect([...t.micSelect().options].map((o) => o.textContent)).toContain("Built-in Microphone");
+    expect(screen.queryByText(/Access has not been given yet/)).toBeNull();
+  });
+
+  it("says where to unblock a microphone the browser will not ask about again", async () => {
+    const mics = new FakeMics();
+    mics.state = "denied";
+    mics.answer = "denied";
+    const t = setupMics(mics);
+    openSettings();
+    await flush();
+    fireEvent.click(t.askButton());
+    await flush();
+    expect(t.status()).toMatch(/blocking the microphone for this site and will not ask again/);
+    // The way out stays on screen after the status line has cleared.
+    act(() => void vi.advanceTimersByTime(8000));
+    expect(screen.getByText(/set Microphone to Allow, then press the button below/)).toBeTruthy();
+  });
+
+  it("notices a microphone being plugged in while the panel is open", async () => {
+    const t = setupMics();
+    openSettings();
+    await flush();
+    t.mics.devices = [...t.mics.devices, { id: "new", label: "Desk Mic" }];
+    await act(async () => t.mics.changed());
+    expect([...t.micSelect().options].map((o) => o.textContent)).toContain("Desk Mic");
+  });
+
+  it("points at the settings when the microphone cannot be started", async () => {
+    const t = setupMics();
+    fireEvent.click(listenButton());
+    await act(async () => t.recorder.opened.reject(new MicError("busy")));
+    expect(t.status()).toMatch(/Another app may be using it/);
   });
 });
 

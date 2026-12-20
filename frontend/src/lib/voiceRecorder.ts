@@ -3,7 +3,7 @@ import { encodeWav } from "./wav";
 /** Same cap as the Stream Deck key: a command, not a monologue. */
 export const MAX_RECORD_MS = 15_000;
 
-export type MicFailure = "unsupported" | "denied" | "no-device" | "failed";
+export type MicFailure = "unsupported" | "denied" | "no-device" | "busy" | "failed";
 
 export class MicError extends Error {
   readonly reason: MicFailure;
@@ -11,6 +11,17 @@ export class MicError extends Error {
     super(reason);
     this.reason = reason;
   }
+}
+
+/** Why the browser would not hand over a microphone, from what it threw. */
+export function micFailure(err: unknown): MicFailure {
+  const name = err instanceof DOMException ? err.name : "";
+  if (name === "NotAllowedError" || name === "SecurityError") return "denied";
+  if (name === "NotFoundError" || name === "OverconstrainedError") return "no-device";
+  // The device exists and is allowed, but could not be started: another
+  // program holds it, or the operating system is refusing this browser.
+  if (name === "NotReadableError" || name === "AbortError") return "busy";
+  return "failed";
 }
 
 /**
@@ -74,6 +85,25 @@ export class BrowserVoiceRecorder implements VoiceRecorder {
   private kept = 0;
   private recording = false;
   private onLevel: (level: number) => void = () => {};
+  private readonly deviceId: string;
+
+  /** `deviceId` is the microphone chosen in the settings; "" means whatever
+   *  the system treats as its default. */
+  constructor(deviceId = "") {
+    this.deviceId = deviceId;
+  }
+
+  private capture(deviceId: string): Promise<MediaStream> {
+    return navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+      },
+    });
+  }
 
   async open(): Promise<void> {
     const Ctor: typeof AudioContext | undefined =
@@ -84,22 +114,17 @@ export class BrowserVoiceRecorder implements VoiceRecorder {
     // browser play the cue at all.
     this.ctx = new Ctor();
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
+      try {
+        this.stream = await this.capture(this.deviceId);
+      } catch (err) {
+        // A chosen microphone that has since been unplugged must not leave
+        // the button dead: fall back to the system's default one.
+        if (!this.deviceId || micFailure(err) !== "no-device") throw err;
+        this.stream = await this.capture("");
+      }
     } catch (err) {
       this.release();
-      const name = err instanceof DOMException ? err.name : "";
-      if (name === "NotAllowedError" || name === "SecurityError") throw new MicError("denied");
-      if (name === "NotFoundError" || name === "OverconstrainedError") {
-        throw new MicError("no-device");
-      }
-      throw new MicError("failed");
+      throw new MicError(micFailure(err));
     }
     if (this.ctx.state === "suspended") await this.ctx.resume();
     this.source = this.ctx.createMediaStreamSource(this.stream);
