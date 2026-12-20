@@ -31,6 +31,9 @@ lint: ## Ruff over all services
 build: ## Build all images without starting
 	$(COMPOSE) build
 
+lock: ## Re-resolve the pinned Python packages (changes files only; review, test, then deploy)
+	./scripts/lock-deps.sh
+
 deploy: ## Production deploy (run on the host)
 	git pull origin master && $(COMPOSE) up -d --build
 
