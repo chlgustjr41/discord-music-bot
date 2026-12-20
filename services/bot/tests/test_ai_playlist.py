@@ -21,6 +21,9 @@ from jacky.ai_playlist import (
     unique_name,
 )
 from jacky.api.playlist_curator import (
+    MAX_LIVE_CHARS,
+    CuratorLive,
+    live_text,
     Candidate,
     CuratorError,
     CuratorResult,
@@ -519,6 +522,232 @@ def test_keys_and_names():
     assert unique_name("kpop", ["K-Pop", "kpop 2"]) == "kpop 3"
 
 
+# ── the curator, streamed: the model's words as it writes them ──────────
+
+ANSWER = json.dumps({
+    "note": "Searched Melon and Billboard for this year's girl-group hits.",
+    "criteria": ["K-pop", "released in 2026"],
+    "reasoning": ["Read the request.", "Searched the Melon chart.", "Dropped two older songs."],
+    "songs": [{**song, "reason": "charted"} for song in SONGS],
+}, ensure_ascii=False)
+
+SEARCH_ITEM = {"type": "web_search_call", "status": "completed",
+               "action": {"type": "search", "queries": ["melon chart 2026"]}}
+
+
+def _sse(*events):
+    """Events as the API streams them: one JSON document per `data:` line."""
+    return "".join(
+        f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events
+    ).encode()
+
+
+def _stream_events(answer=ANSWER, *, pieces=40, summary="", closing="response.completed"):
+    step = max(1, len(answer) // pieces)
+    events = [{"type": "response.created", "response": {}}]
+    if summary:
+        events += [
+            {"type": "response.reasoning_summary_part.added"},
+            {"type": "response.reasoning_summary_text.delta", "delta": summary},
+        ]
+    events.append({"type": "response.output_item.done", "item": SEARCH_ITEM})
+    events += [
+        {"type": "response.output_text.delta", "delta": answer[i:i + step]}
+        for i in range(0, len(answer), step)
+    ]
+    message = {"type": "message", "role": "assistant",
+               "content": [{"type": "output_text", "text": answer}]}
+    events.append({"type": "response.output_item.done", "item": message})
+    if closing:
+        events.append({"type": closing, "response": {
+            "status": "completed", "output": [SEARCH_ITEM, message],
+            "tool_usage": {"web_search": {"num_requests": 1}},
+        }})
+    return events
+
+
+class _Content:
+    def __init__(self, data, chunk, fail_after=None):
+        self._data, self._chunk, self._fail_after = data, chunk, fail_after
+
+    async def iter_any(self):
+        for sent, i in enumerate(range(0, len(self._data), self._chunk)):
+            if self._fail_after is not None and sent >= self._fail_after:
+                raise ConnectionResetError("dropped (fake)")
+            yield self._data[i:i + self._chunk]
+
+
+class _StreamResp(_Resp):
+    """A 200 that answers as server-sent events, in chunks that fall
+    anywhere — mid-line, mid-character."""
+
+    def __init__(self, events, *, chunk=97, fail_after=None):
+        super().__init__(200, None)
+        self.headers = {"Content-Type": "text/event-stream; charset=utf-8"}
+        self.content = _Content(_sse(*events), chunk, fail_after)
+
+
+@pytest.fixture
+def every_tick(monkeypatch):
+    """Hand on the live view at every chunk instead of once a second."""
+    monkeypatch.setattr("jacky.api.playlist_curator.LIVE_INTERVAL_S", 0.0)
+
+
+async def _curate_streamed(http, *, model=None, seen=None):
+    seen = [] if seen is None else seen
+
+    async def show(live):
+        seen.append(live)
+
+    got = await OpenAIPlaylistCurator(http, "sk", "m").curate(
+        "kpop", want=60, model=model, on_progress=show,
+    )
+    return got, seen
+
+
+async def test_a_streamed_call_gives_the_same_result_and_shows_the_words_on_the_way(
+    every_tick,
+):
+    http = _Http(_StreamResp(_stream_events()))
+    got, seen = await _curate_streamed(http)
+
+    assert [c.title for c in got.candidates] == ["Ditto", "좋은 날"]
+    assert got.searches == 1 and got.queries == ("melon chart 2026",)
+    assert got.note.startswith("Searched Melon")
+    assert http.calls[0][1]["json"]["stream"] is True
+
+    texts = [live.text for live in seen]
+    # It grew: an early view holds part of the note, the last one all of it.
+    assert any(t and "Searched Melon and Billboard".startswith(t[:10]) for t in texts[:8])
+    assert texts[-1].splitlines() == [
+        "Searched Melon and Billboard for this year's girl-group hits.",
+        "• K-pop", "• released in 2026",
+        "1. Read the request.", "2. Searched the Melon chart.", "3. Dropped two older songs.",
+        "Listing songs… 2 so far",
+    ]
+    assert seen[-1].queries == ("melon chart 2026",)
+    # Never the same view twice in a row.
+    assert all(a != b for a, b in zip(seen, seen[1:]))
+
+
+async def test_an_unstreamed_call_asks_for_no_stream():
+    http = _Http(_Resp(200, _response(SONGS)))
+    await OpenAIPlaylistCurator(http, "sk", "m").curate("kpop", want=60)
+    assert "stream" not in http.calls[0][1]["json"]
+
+
+async def test_a_plain_answer_to_a_streamed_request_is_still_read():
+    http = _Http(_Resp(200, _response(SONGS)))
+    got, seen = await _curate_streamed(http)
+    assert [c.title for c in got.candidates] == ["Ditto", "좋은 날"]
+    assert seen == []
+
+
+async def test_a_reasoning_models_summary_is_shown_before_its_answer(every_tick):
+    events = _stream_events(summary="**Planning**\n\nLooking for 2026 charts.")
+    got, seen = await _curate_streamed(_Http(_StreamResp(events)), model="gpt-tier")
+    first = next(live.text for live in seen if live.text)
+    assert first == "Planning\nLooking for 2026 charts."
+    assert seen[-1].text.startswith("Planning\nLooking for 2026 charts.\nSearched Melon")
+    assert got.model == "gpt-tier"
+
+
+async def test_the_summary_is_asked_of_tier_models_only_and_dropped_first_when_refused():
+    http = _HttpSeq(_Resp(400, {}), _StreamResp(_stream_events()))
+    got, _ = await _curate_streamed(http, model="gpt-tier")
+    first, second = (call[1]["json"] for call in http.calls)
+    assert first["reasoning"]["summary"] == "auto"
+    # Same model, same search record — only the summary was given up.
+    assert "summary" not in second["reasoning"] and second["reasoning"]["effort"]
+    assert second["model"] == "gpt-tier" and "include" in second
+    assert got.model == "gpt-tier"
+
+    plain = _Http(_StreamResp(_stream_events()))
+    await _curate_streamed(plain)
+    assert "reasoning" not in plain.calls[0][1]["json"]
+
+
+async def test_one_line_longer_than_the_http_clients_limit_is_read(every_tick):
+    # The closing event repeats the whole answer on a single line.
+    songs = [{"title": f"노래 {i}", "artist": f"가수 {i}", "reason": "차트"} for i in range(120)]
+    answer = json.dumps({"note": "n", "criteria": [], "reasoning": ["x" * 300_000], "songs": songs})
+    got, _ = await _curate_streamed(_Http(_StreamResp(_stream_events(answer), chunk=65_536)))
+    assert len(got.candidates) == 120
+
+
+async def test_a_stream_that_stops_without_its_closing_event_is_salvaged():
+    # Billed, and the songs are sitting there: keep them.
+    http = _Http(_StreamResp(_stream_events(closing=None)))
+    got, _ = await _curate_streamed(http)
+    assert [c.title for c in got.candidates] == ["Ditto", "좋은 날"]
+    assert got.searches == 1
+
+
+async def test_a_connection_dropped_mid_answer_keeps_the_complete_songs_and_the_bill():
+    data = _sse(*_stream_events())
+    cut = data.index(b'response.output_item.done", "item": {"type": "message"')
+    resp = _StreamResp(_stream_events(), chunk=cut // 2, fail_after=2)
+    got, _ = await _curate_streamed(_Http(resp))
+    assert got.searches == 1 and got.candidates
+
+
+async def test_a_stream_dropped_before_anything_arrived_is_a_plain_failure():
+    resp = _StreamResp(_stream_events(), fail_after=0)
+    with pytest.raises(CuratorError) as info:
+        await _curate_streamed(_Http(resp))
+    assert not isinstance(info.value, CuratorSpentError)
+    assert "ConnectionResetError" in str(info.value)
+
+
+async def test_a_stream_that_fails_after_searching_is_charged_for():
+    events = _stream_events()[:2] + [{"type": "response.failed", "response": {}}]
+    with pytest.raises(CuratorSpentError) as info:
+        await _curate_streamed(_Http(_StreamResp(events)))
+    assert info.value.searches == 1
+
+
+async def test_a_view_that_cannot_be_shown_does_not_fail_the_search(every_tick):
+    async def broken(live):
+        raise RuntimeError("dashboard is down")
+
+    got = await OpenAIPlaylistCurator(
+        _Http(_StreamResp(_stream_events())), "sk", "m"
+    ).curate("kpop", want=60, on_progress=broken)
+    assert len(got.candidates) == 2
+
+
+def test_live_text_reads_an_answer_that_is_not_finished():
+    assert live_text("", "") == ""
+    assert live_text("", '{"no') == ""
+    assert live_text("", '{"note":"Searched Mel') == "Searched Mel"
+    # Stopped in the middle of an escape, and of a \u escape.
+    assert live_text("", '{"note":"a\\') == "a"
+    assert live_text("", '{"note":"좋\\uc74') == "좋"
+    half = '{"note":"n","criteria":["one","tw'
+    assert live_text("", half) == "n\n• one\n• tw"
+
+
+def test_live_text_shows_a_site_name_instead_of_a_link():
+    text = live_text("", '{"note":"From https://www.melon.com/chart/index.htm?x=1 today"}')
+    assert text == "From melon.com today"
+    assert "://" not in live_text("see http://evil.test/a?b=c", "")
+
+
+def test_live_text_leaves_out_inline_citations():
+    cited = '{"note":"Chosen from two lists. ([a.com](https://a.com/x?y=1)) Kept the upbeat ones ([b.org](https://b.org))."}'
+    assert live_text("", cited) == "Chosen from two lists. Kept the upbeat ones."
+    # ...including one the model has not finished writing.
+    assert live_text("", '{"note":"Chosen from two lists. ([a.com](https://a.c') == "Chosen from two lists."
+    assert live_text("", '{"note":"Chosen from two lists. ([a.c') == "Chosen from two lists."
+
+
+def test_live_text_keeps_only_the_newest_end():
+    answer = json.dumps({"note": "start", "criteria": [], "reasoning": ["word " * 800]})
+    text = live_text("", answer)
+    assert len(text) <= MAX_LIVE_CHARS + 1 and text.startswith("…")
+    assert "start" not in text and text.rstrip().endswith("word")
+
+
 # ── the builder ──────────────────────────────────────────────────────────
 
 
@@ -533,11 +762,15 @@ class FakeCurator:
         self._next = 0
 
     async def curate(self, topic, *, want, language="en", taste=(), avoid=(),
-                     effort="balanced", prompt="", max_searches=None, model=None):
+                     effort="balanced", prompt="", max_searches=None, model=None,
+                     on_progress=None):
         self.calls.append({"topic": topic, "want": want, "language": language,
                            "taste": list(taste), "avoid": list(avoid),
                            "effort": effort, "prompt": prompt,
                            "max_searches": max_searches, "model": model})
+        # What a streamed call says on its way to the answer.
+        for live in getattr(self, "says", ()):
+            await on_progress(live)
         if self.error:
             raise self.error
         out = []
@@ -914,6 +1147,25 @@ async def test_a_build_served_from_the_pool_never_claims_to_search(
     writes = _builds(service.repo, sid)
     assert "searching" not in {w["status"] for w in writes}
     assert writes[-1]["status"] == "done" and writes[-1]["searched"] is False
+
+
+async def test_progress_shows_the_models_words_while_it_searches(
+    builder, curator, service, sid, guild_id
+):
+    curator.says = [
+        CuratorLive("Looking for this year's charts", ()),
+        CuratorLive("Looking for this year's charts\n• K-pop", ("melon chart 2026",)),
+    ]
+    await builder.build(guild_id, _web(10))
+    writes = _builds(service.repo, sid)
+
+    shown = [(w["status"], w["thinking"], w["queries"]) for w in writes if w["thinking"]]
+    assert shown[:2] == [
+        ("searching", "Looking for this year's charts", []),
+        ("searching", "Looking for this year's charts\n• K-pop", ["melon chart 2026"]),
+    ]
+    # Nothing is claimed before the search starts.
+    assert writes[0]["thinking"] == "" and writes[0]["queries"] == []
 
 
 async def test_progress_counts_candidates_that_matched_nothing(

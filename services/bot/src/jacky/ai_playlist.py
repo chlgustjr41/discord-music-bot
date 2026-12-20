@@ -88,6 +88,10 @@ _DIGEST_LINE_CHARS = 90
 # ── live progress (dashboard) ────────────────────────────────────────────
 PROGRESS_CANDIDATES_MAX = 24    # candidates shown floating; the rest are implied
 _PROGRESS_TEXT_CHARS = 120
+# The live "what the model is writing" text and its finished searches. The
+# curator already bounds both; these are the document's own limits.
+THINKING_MAX_CHARS = 2000
+QUERIES_MAX = 6
 # The saved record: one entry per decision, so bounded by the lookups a build
 # may make plus a handful of step entries.
 LOG_MAX_ENTRIES = 250
@@ -301,6 +305,10 @@ class BuildProgress:
                    search ran for this build), "pool" (songs remembered from
                    an earlier web search). Shown as labels, live and after.
       candidates   the first songs in the order they will be considered
+      thinking     the model's own words while a web search is running, as
+                   it writes them (the newest end of them); `queries` are
+                   the searches it has finished. Both stay as they were when
+                   the search ended.
       considering  the songs being looked up on YouTube right now
       picked       tracks accepted so far, in playlist order
       skipped      candidates that had no acceptable match
@@ -327,6 +335,8 @@ class BuildProgress:
             # The model's own summary of how it chose, once known. The
             # dashboard shows it as the bubble's last word.
             "note": "",
+            "thinking": "",
+            "queries": [],
             "basis": [],
             "found": 0,
             "candidates": [],
@@ -725,6 +735,15 @@ class AiPlaylistBuilder:
             f"{e['artist']} - {e['title']}".strip(" -")
             for e in entries[-AVOID_LIST_MAX:]
         ]
+        async def show(live: Any) -> None:
+            # The model's words as it writes them, so the dashboard has
+            # something truer to show than a spinner. At most one write a
+            # second (the curator paces it); `update` never raises.
+            await progress.update(
+                thinking=str(live.text)[:THINKING_MAX_CHARS],
+                queries=[str(q)[:_PROGRESS_TEXT_CHARS] for q in live.queries][:QUERIES_MAX],
+            )
+
         try:
             result = await self.curator.curate(
                 action.query, want=want, language=action.language,
@@ -734,6 +753,7 @@ class AiPlaylistBuilder:
                 # has left.
                 max_searches=self.daily_search_cap - spent,
                 model=self.models.get(action.model),
+                on_progress=show,
             )
         except CuratorSpentError as exc:
             # Billed, though nothing usable came back.

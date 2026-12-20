@@ -48,6 +48,37 @@ function originPhrase(basis: AiOrigin[]): string {
 
 export const isFinished = (b: AiBuild) => b.status === "done" || b.status === "failed";
 
+// One step of the "typing" that reveals the model's words, and how many
+// steps a newly arrived piece of text is spread over.
+export const TYPE_TICK_MS = 30;
+export const TYPE_TICKS = 30;
+
+/** The model's words so far, or "" — nothing else is ever shown as them. */
+export function thoughtText(build: AiBuild): string {
+  return typeof build.thinking === "string" ? build.thinking.trim() : "";
+}
+
+/** The newest web search the model has finished, or "". */
+export function latestQuery(build: AiBuild): string {
+  const queries = Array.isArray(build.queries) ? build.queries : [];
+  const last = queries[queries.length - 1];
+  return typeof last === "string" ? last : "";
+}
+
+/**
+ * How many characters of `target` are already on screen, given the text
+ * `typed` so far. Usually `typed` is simply the start of `target`. But the
+ * bot sends only the newest end of a long text, so the start falls away:
+ * then the end of what was typed is found again further up `target`. When
+ * it cannot be found the text was rewritten, and all of it counts as shown.
+ */
+export function typedSoFar(typed: string, target: string): number {
+  if (target.startsWith(typed)) return typed.length;
+  const tail = typed.slice(-24);
+  const at = tail ? target.lastIndexOf(tail) : -1;
+  return at >= 0 ? at + tail.length : target.length;
+}
+
 export function updatedAtMs(build: AiBuild): number | null {
   const ts = build.updatedAt;
   if (ts && typeof ts === "object" && "toMillis" in ts) {
@@ -102,8 +133,12 @@ export function phaseSentence(build: AiBuild): string {
 /** The visible status line: the phase, plus what is being looked up now. */
 export function statusLine(build: AiBuild, revealed: number): string {
   switch (build.status) {
-    case "searching":
+    case "searching": {
+      // Once the model has run a search, say which — it is the truer line.
+      const query = latestQuery(build);
+      if (query) return `Reading results for “${query}”…`;
       return build.topic ? `Searching the web for “${build.topic}”…` : "Searching the web…";
+    }
     case "picking": {
       const now = build.considering?.[0];
       if (now?.title) return `Checking “${now.title}” on YouTube…`;

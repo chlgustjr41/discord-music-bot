@@ -7,7 +7,10 @@ import {
   ORIGIN_LABEL,
   REVEAL_STEP_MS,
   fieldBubbles,
+  latestQuery,
   origins,
+  thoughtText,
+  typedSoFar,
   phaseSentence,
   statusLine,
   updatedAtMs,
@@ -157,5 +160,37 @@ describe("text", () => {
     });
     expect(statusLine(done, 1)).toBe("Adding songs…");
     expect(statusLine(done, 2)).toBe("Saved as “kpop” — added to the queue");
+  });
+});
+
+describe("the model's words while it searches", () => {
+  it("names the newest finished search in the status line", () => {
+    const searching = build({ status: "searching", candidates: [] });
+    expect(statusLine(searching, 0)).toBe("Searching the web for “kpop”…");
+    expect(
+      statusLine({ ...searching, queries: ["kpop 2026", "melon chart 2026"] }, 0),
+    ).toBe("Reading results for “melon chart 2026”…");
+    expect(latestQuery({ ...searching, queries: "x" as unknown as string[] })).toBe("");
+  });
+
+  it("is only ever a string the bot wrote", () => {
+    expect(thoughtText(build())).toBe("");
+    expect(thoughtText(build({ thinking: "  Looking at charts\n" }))).toBe("Looking at charts");
+    expect(thoughtText(build({ thinking: 5 as unknown as string }))).toBe("");
+  });
+
+  it("carries on typing where it was when more text arrives", () => {
+    expect(typedSoFar("", "Looking")).toBe(0);
+    expect(typedSoFar("Look", "Looking at charts")).toBe(4);
+  });
+
+  it("finds its place again when the start of a long text has fallen away", () => {
+    const typed = "one two three four five six seven eight";
+    const target = "…four five six seven eight nine ten";
+    expect(target.slice(0, typedSoFar(typed, target))).toBe("…four five six seven eight");
+  });
+
+  it("counts a rewritten text as shown rather than typing it out again", () => {
+    expect(typedSoFar("something else entirely, long enough", "Fresh text")).toBe(10);
   });
 });
