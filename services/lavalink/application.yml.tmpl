@@ -64,10 +64,21 @@ plugins:
     # (compose service `cipher`), which runs the real player JS — survives
     # YouTube player rollouts that break LocalSignatureCipherManager
     # ("Must find n function", 2026-07-10 outage).
+    # The refresh token is declared in BOTH shapes on purpose. youtube-source
+    # main (#258, 2026-12-05) moved it under `tv:` when it gave ANDROID_VR its
+    # own login; releases up to 1.18.2 read it from the top level. Each
+    # version ignores the key it does not know, so YOUTUBE_PLUGIN_VERSION can
+    # move forward or be rolled back without touching this file. With only
+    # the old shape, a newer plugin sees no token and starts a device flow at
+    # every boot. There is deliberately no `vr:` block: ANDROID_VR runs
+    # signed-out, which is what the client-order comment above assumes.
     remoteCipher:
       url: "${YOUTUBE_REMOTE_CIPHER_URL:}"
       password: "${YOUTUBE_REMOTE_CIPHER_PASSWORD:}"
       userAgent: "jacky-music"
+      tv:
+        refreshToken: "${YOUTUBE_OAUTH_REFRESH_TOKEN:}"
+        skipInitialization: false
     # POT_BLOCK_START (rendered from /data/tokens/tokens.env at container start)
     pot:
       token: "__POT_TOKEN__"
