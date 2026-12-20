@@ -289,3 +289,131 @@ async def test_playlist_expansion_from_load_result():
                  "tracks": [make_track(title=f"S{i}") for i in range(3)]},
     })
     assert [t["info"]["title"] for t in result.tracks] == ["S0", "S1", "S2"]
+
+
+# ── a failed track gets one more try before the queue moves on ───────────
+
+FAILED = {"title": "Song", "artist": "Artist", "url": "https://youtu.be/abc123",
+          "thumbnail": "", "duration": 180, "requestedBy": "Jacob"}
+NEXT = {"title": "Next", "artist": "Other", "url": "https://youtu.be/next456",
+        "thumbnail": "", "duration": 200, "requestedBy": "Jacob"}
+
+
+async def _playing(service, guild_id, sid, *, queue=()):
+    """FAILED is playing, started the ordinary way, with `queue` behind it."""
+    # The fake node answers every lookup with "Song" unless told otherwise.
+    service.node.load_results[NEXT["url"]] = LoadResult(kind="track", tracks=[make_track(
+        title="Next", url=NEXT["url"], encoded="ENC2", identifier="next456", author="Other",
+    )])
+    await service.repo.update_state(sid, {"queue": [dict(FAILED), *map(dict, queue)]})
+    await service.play_next(guild_id)
+    await service.on_track_start(guild_id, {"info": {"identifier": "abc123"}})
+
+
+async def test_failed_track_is_retried_where_it_stopped(service, guild_id, sid):
+    await _playing(service, guild_id, sid, queue=[NEXT])
+    await service.on_player_update(guild_id, {"position": 140000, "connected": True})
+    sent = len(service.node.updates)
+
+    await service.on_track_exception(guild_id, {
+        "type": "TrackExceptionEvent",
+        "exception": {"message": "All clients failed", "severity": "suspicious"},
+    })
+    await service.on_track_end(guild_id, "loadFailed")
+
+    assert len(service.node.updates) == sent + 1
+    _, payload = service.node.updates[-1]
+    assert payload["track"]["encoded"] == "ENC1"
+    assert payload["position"] == 140000
+    state = await service.repo.get_state(sid)
+    # Same track, same play, and the queue has not moved.
+    assert state["currentTrack"]["title"] == "Song"
+    assert [t["title"] for t in state["queue"]] == ["Next"]
+    assert state["isPlaying"] is True
+    assert service.playing[guild_id] is True
+
+
+async def test_second_failure_of_the_same_play_moves_on(service, guild_id, sid):
+    await _playing(service, guild_id, sid, queue=[NEXT])
+    await service.on_track_end(guild_id, "loadFailed")           # retried
+    await service.on_track_start(guild_id, {"info": {"identifier": "abc123"}})
+    await service.on_track_end(guild_id, "loadFailed")           # gives up
+
+    state = await service.repo.get_state(sid)
+    assert state["currentTrack"]["title"] == "Next"
+    assert state["queue"] == []
+
+
+async def test_permanent_failure_is_not_retried(service, guild_id, sid):
+    await _playing(service, guild_id, sid, queue=[NEXT])
+    sent = len(service.node.updates)
+
+    await service.on_track_exception(guild_id, {
+        "type": "TrackExceptionEvent",
+        "exception": {"message": "This video is unavailable", "severity": "common"},
+    })
+    await service.on_track_end(guild_id, "loadFailed")
+
+    # One play was sent, and it is the next track — not the dead one again.
+    assert len(service.node.updates) == sent + 1
+    assert service.node.updates[-1][1]["track"]["encoded"] == "ENC2"
+    assert (await service.repo.get_state(sid))["currentTrack"]["title"] == "Next"
+
+
+async def test_retry_never_uses_the_previous_tracks_position(service, guild_id, sid):
+    # The previous track reported 200 s; the new one fails before it reports
+    # anything, so it must be retried from where it was started: zero.
+    await service.on_player_update(guild_id, {"position": 200000, "connected": True})
+    await _playing(service, guild_id, sid)
+
+    await service.on_track_end(guild_id, "loadFailed")
+
+    assert service.node.updates[-1][1]["position"] == 0
+
+
+async def test_failed_resume_is_retried_at_the_resume_position(service, guild_id, sid):
+    # Restart or voice reconnect: the track is re-sent mid-song and fails at
+    # once. The retry goes back to that position, not to the beginning.
+    await service.repo.set_current_track(sid, {**FAILED, "startedAt": "2026-12-20T06:08:02+00:00"})
+    await service.resume_track(guild_id, dict(FAILED), position_ms=122408)
+    await service.on_track_start(guild_id, {"info": {"identifier": "abc123"}})
+
+    await service.on_track_end(guild_id, "loadFailed")
+
+    assert service.node.updates[-1][1]["position"] == 122408
+
+
+async def test_each_play_gets_its_own_retry(service, guild_id, sid):
+    await _playing(service, guild_id, sid, queue=[NEXT])
+    await service.on_track_end(guild_id, "loadFailed")           # Song retried
+    await service.on_track_start(guild_id, {"info": {"identifier": "abc123"}})
+    await service.on_track_end(guild_id, "finished")             # Next starts
+    await service.on_track_start(guild_id, {"info": {"identifier": "next456"}})
+    sent = len(service.node.updates)
+
+    await service.on_track_end(guild_id, "loadFailed")
+
+    # Next is sent again, at its own position — Song's retry did not use it up.
+    assert len(service.node.updates) == sent + 1
+    assert service.node.updates[-1][1]["track"]["encoded"] == "ENC2"
+    assert (await service.repo.get_state(sid))["currentTrack"]["title"] == "Next"
+
+
+async def test_failed_track_that_cannot_be_found_again_moves_on(service, guild_id, sid):
+    await _playing(service, guild_id, sid, queue=[NEXT])
+    service.search_retry_delay = 0
+    service.node.default_result = LoadResult(kind="empty")      # Song is gone
+
+    await service.on_track_end(guild_id, "loadFailed")
+
+    assert (await service.repo.get_state(sid))["currentTrack"]["title"] == "Next"
+
+
+async def test_failure_after_stop_is_not_retried(service, guild_id, sid):
+    await _playing(service, guild_id, sid)
+    await service.repo.set_current_track(sid, None)             # stopped meanwhile
+    sent = len(service.node.updates)
+
+    await service.on_track_end(guild_id, "loadFailed")
+
+    assert len(service.node.updates) == sent

@@ -43,27 +43,27 @@ plugins:
     allowDirectPlaylistIds: true
     # Client order matters: Lavalink tries top-to-bottom until one resolves.
     # MUSIC: search-only. TVHTML5_SIMPLY first for playback: TV-class IP
-    # reputation survives datacenter IPs. TV last: carries OAuth for
+    # reputation survives datacenter IPs. TV: carries OAuth for
     # sign-in-gated streams (metadata support: none, useless alone).
+    # TV must stay AHEAD of ANDROID_VR. The plugin stops at the first client
+    # whose stream answers 403 once a track is more than 3 s in
+    # (YoutubeAudioTrack, BAD_STREAM_POSITION_THRESHOLD_MS) and tries nothing
+    # after it. ANDROID_VR's streams were answering 403 throughout
+    # 2026-12-14..20, so with it ahead of TV every play that starts
+    # mid-track — the resume after a restart or a voice reconnect, the retry
+    # of a failed track — died there, and the track was skipped while TV,
+    # the one client that was working, was never asked.
     clients:
       - MUSIC
       - TVHTML5_SIMPLY
       - WEB
       - WEBEMBEDDED
-      - ANDROID_VR
       - TV
+      - ANDROID_VR
     clientOptions:
       MUSIC:
         playback: false
         videoLoading: false
-    oauth:
-      enabled: true
-      refreshToken: "${YOUTUBE_OAUTH_REFRESH_TOKEN:}"
-      skipInitialization: false
-    # Offloads signature/n-function extraction to the yt-cipher sidecar
-    # (compose service `cipher`), which runs the real player JS — survives
-    # YouTube player rollouts that break LocalSignatureCipherManager
-    # ("Must find n function", 2026-07-10 outage).
     # The refresh token is declared in BOTH shapes on purpose. youtube-source
     # main (#258, 2026-12-05) moved it under `tv:` when it gave ANDROID_VR its
     # own login; releases up to 1.18.2 read it from the top level. Each
@@ -72,13 +72,21 @@ plugins:
     # the old shape, a newer plugin sees no token and starts a device flow at
     # every boot. There is deliberately no `vr:` block: ANDROID_VR runs
     # signed-out, which is what the client-order comment above assumes.
+    oauth:
+      enabled: true
+      refreshToken: "${YOUTUBE_OAUTH_REFRESH_TOKEN:}"
+      skipInitialization: false
+      tv:
+        refreshToken: "${YOUTUBE_OAUTH_REFRESH_TOKEN:}"
+        skipInitialization: false
+    # Offloads signature/n-function extraction to the yt-cipher sidecar
+    # (compose service `cipher`), which runs the real player JS — survives
+    # YouTube player rollouts that break LocalSignatureCipherManager
+    # ("Must find n function", 2026-07-10 outage).
     remoteCipher:
       url: "${YOUTUBE_REMOTE_CIPHER_URL:}"
       password: "${YOUTUBE_REMOTE_CIPHER_PASSWORD:}"
       userAgent: "jacky-music"
-      tv:
-        refreshToken: "${YOUTUBE_OAUTH_REFRESH_TOKEN:}"
-        skipInitialization: false
     # POT_BLOCK_START (rendered from /data/tokens/tokens.env at container start)
     pot:
       token: "__POT_TOKEN__"
