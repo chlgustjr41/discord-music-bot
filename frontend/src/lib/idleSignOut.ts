@@ -6,7 +6,11 @@
  * past the machine. After IDLE_LIMIT_MS with no interaction we sign out, with
  * a warning toast shortly before so active-but-still users can stay.
  *
- * Two deliberate design choices:
+ * A browser its owner trusts can opt out of that short leash: "Keep me signed
+ * in" stretches the limit to 30 days. That choice, and both limits, live in
+ * rememberLogin.ts; this module only enforces whichever limit applies.
+ *
+ * Three deliberate design choices:
  *
  * - **Timestamps, not timers.** We compare "when did activity last happen" to
  *   the clock on a slow interval instead of arming a long setTimeout. A laptop
@@ -15,15 +19,19 @@
  * - **Cross-tab via localStorage.** Activity in any tab keeps every tab alive,
  *   and the countdown survives a reload. Firebase already propagates the
  *   resulting sign-out to other tabs through its own persistence layer.
+ * - **Closing the tab does not stop the clock.** A session Firebase restores
+ *   on page load is checked against the stamp it left behind before it is
+ *   given a fresh window, so "30 days" means 30 days whether or not a tab
+ *   happened to be open. The stamp is dropped on sign-out, which is how a
+ *   restored session is told apart from a fresh sign-in.
  */
 
 import { useEffect, useRef } from "react";
 import { onAuthStateChanged, signOut } from "firebase/auth";
 import { toast } from "sonner";
 import { auth } from "../firebase";
+import { IDLE_LIMIT_MS, describeIdleLimit, idleLimitMs } from "./rememberLogin";
 
-/** Idle time before sign-out. The one knob worth tuning. */
-export const IDLE_LIMIT_MS = 30 * 60_000;
 /** How long before the deadline the warning toast appears. */
 export const WARN_BEFORE_MS = 60_000;
 
@@ -58,11 +66,20 @@ export function idleVerdict(
   return "active";
 }
 
+/** The stored stamp, or null when there is none (or it is unreadable). */
+function readStoredActivity(): number | null {
+  try {
+    const raw = Number(localStorage.getItem(STORAGE_KEY));
+    return Number.isFinite(raw) && raw > 0 ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
 function readLastActivity(): number {
-  const raw = Number(localStorage.getItem(STORAGE_KEY));
   // A missing/corrupt stamp means "we don't know" — treat it as activity now
   // so a storage hiccup can never sign someone out instantly.
-  return Number.isFinite(raw) && raw > 0 ? raw : Date.now();
+  return readStoredActivity() ?? Date.now();
 }
 
 function stampActivity(now: number = Date.now()): void {
@@ -70,6 +87,14 @@ function stampActivity(now: number = Date.now()): void {
     localStorage.setItem(STORAGE_KEY, String(now));
   } catch {
     // Private-mode / quota failures degrade to per-tab in-memory tracking.
+  }
+}
+
+function clearActivity(): void {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // Nothing stored, nothing to clear.
   }
 }
 
@@ -103,20 +128,24 @@ export function useIdleSignOut(): void {
 
     const expire = async () => {
       clearWarning();
+      // Read before signing out: the limit that was exceeded is the one to name.
+      const limit = describeIdleLimit();
       try {
         await signOut(auth);
-        toast.info("Signed out after 30 minutes of inactivity.");
+        toast.info(`Signed out after ${limit} of inactivity.`);
       } catch {
         // Network failure mid-sign-out: try again on the next tick rather
         // than leaving a session that believes it is expired but isn't.
         return;
       }
-      localStorage.removeItem(STORAGE_KEY);
+      clearActivity();
     };
 
     const tick = () => {
       if (!signedIn) return;
-      const verdict = idleVerdict(readLastActivity(), Date.now());
+      // Read the limit every tick so toggling "Keep me signed in" — here or in
+      // another tab — takes effect without a reload.
+      const verdict = idleVerdict(readLastActivity(), Date.now(), idleLimitMs());
       if (verdict === "expired") {
         void expire();
         return;
@@ -152,20 +181,40 @@ export function useIdleSignOut(): void {
 
     const startWatching = () => {
       if (interval !== undefined) return;
-      // Fresh sign-in starts its own window; a stale stamp from a previous
-      // session must not sign the new one out immediately.
-      stampActivity();
-      lastStamp = Date.now();
+      const now = Date.now();
+      const previous = readStoredActivity();
+      interval = setInterval(tick, CHECK_INTERVAL_MS);
+      // A stamp is only ever present while signed in (it is dropped on
+      // sign-out), so finding one means Firebase restored an existing session.
+      // If that session sat unused past its limit, end it now instead of
+      // handing it a fresh window. The interval above retries a failed
+      // sign-out; listeners stay off so a stray pointer move cannot revive it.
+      if (
+        previous !== null &&
+        idleVerdict(previous, now, idleLimitMs()) === "expired"
+      ) {
+        void expire();
+        return;
+      }
+      // A fresh sign-in, or a restored session still inside its window:
+      // arriving counts as activity.
+      stampActivity(now);
+      lastStamp = now;
       for (const evt of ACTIVITY_EVENTS) {
         window.addEventListener(evt, onActivity, { passive: true });
       }
-      interval = setInterval(tick, CHECK_INTERVAL_MS);
     };
 
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       signedIn = !!user;
-      if (signedIn) startWatching();
-      else stopWatching();
+      if (signedIn) {
+        startWatching();
+      } else {
+        stopWatching();
+        // Signed out, by any route: the stamp belongs to no session now, and
+        // leaving it would sign the next sign-in out on arrival.
+        clearActivity();
+      }
     });
 
     return () => {
