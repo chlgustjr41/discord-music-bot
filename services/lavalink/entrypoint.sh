@@ -117,6 +117,62 @@ else
   # than injecting garbage or crash-looping the audio core.
   sed -i '/# POT_BLOCK_START/,/# POT_BLOCK_END/d' /tmp/application.yml
 fi
+# Real-time priority for the packet sender threads.
+#
+# Discord expects one voice packet every 20 ms. Lavalink sends them from
+# native threads (udpqueue, named "QueueManagerPool…") that sleep between
+# packets. As ordinary threads they wait their turn whenever the host is busy
+# reclaiming memory: measured on the NAS 2026-12-17, wakeups arrived up to
+# 20 ms late, the packet left late and the next one straight after it. A
+# listener's Discord client covers such a hole by stretching the audio and
+# then rushing to catch up — heard as the track slowing down and speeding up.
+# Lavalink's own frame statistics do not show it: they count packets per
+# minute, not when each one left, and every packet does leave.
+#
+# SCHED_RR puts those threads ahead of every ordinary thread on the host. In
+# the same measurement that took the worst wakeup delay from 13.5 ms to under
+# 3 ms and left no packet more than 5 ms off its slot. Only the sender threads
+# are raised, never the JVM as a whole: they do a few sends every 20 ms (under
+# 1% of a core), so they cannot starve the host, whereas GC or JIT threads at
+# real-time priority could.
+#
+# Needs `ulimits: rtprio` on the container (deploy/docker-compose.yml) and no
+# capability. Without the ulimit the attempt is refused, a line is logged and
+# audio runs at normal priority as before — this must never stop Lavalink.
+# The loop below is started before `exec`, so it lives on as a child of the
+# JVM (PID 1). It keeps looking, because the threads appear a few seconds
+# into startup and nothing promises they are never replaced.
+SENDER_RT_PRIORITY="${LAVALINK_SENDER_RT_PRIORITY:-5}"
+case "$SENDER_RT_PRIORITY" in
+  ''|*[!0-9]*) echo "LAVALINK_SENDER_RT_PRIORITY must be a whole number (0 turns it off)" >&2; exit 1 ;;
+esac
+if [ "$SENDER_RT_PRIORITY" -gt 0 ]; then
+  (
+    set +e
+    raised=" "
+    scans=0
+    while :; do
+      for comm in /proc/1/task/*/comm; do
+        name=""
+        read -r name 2>/dev/null < "$comm" || continue
+        # The kernel keeps 15 characters of a thread name.
+        case "$name" in QueueManagerPoo*) ;; *) continue ;; esac
+        tid="${comm%/comm}"
+        tid="${tid##*/}"
+        case "$raised" in *" $tid "*) continue ;; esac
+        if chrt -r -p "$SENDER_RT_PRIORITY" "$tid" 2>/dev/null; then
+          raised="${raised}${tid} "
+          echo "audio sender thread $tid: real-time priority $SENDER_RT_PRIORITY"
+        else
+          echo "audio sender threads stay at normal priority: real-time priority $SENDER_RT_PRIORITY was refused (is ulimits.rtprio set on the container?)" >&2
+          exit 0
+        fi
+      done
+      scans=$((scans + 1))
+      if [ "$scans" -lt 30 ]; then sleep 2; else sleep 60; fi
+    done
+  ) &
+fi
 # classpath:/ keeps the jar's built-in defaults (incl. the spring.config.import
 # property Spring Cloud requires); our rendered file, listed last, overrides them.
 export SPRING_CONFIG_LOCATION="classpath:/,file:/tmp/application.yml"

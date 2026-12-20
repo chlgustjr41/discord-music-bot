@@ -99,6 +99,11 @@ to Firestore and the bot reacts.
 - The garbage collector is pinned and the send queue and frame buffer are
   configurable (`LAVALINK_BUFFER_MS`, `LAVALINK_FRAME_BUFFER_MS`), because
   audio pacing is what listeners hear as speeding up and slowing down.
+- The threads that send the voice packets run at real-time priority
+  (`LAVALINK_SENDER_RT_PRIORITY`), and the container's memory is kept out of
+  swap. Lavalink's frame statistics count packets per minute, so they stay
+  clean when a busy host makes packets leave late; only the timing of the
+  packets on the wire shows it.
 
 ### `guardian`
 

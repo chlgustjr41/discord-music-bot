@@ -64,8 +64,28 @@ services:
     restart: unless-stopped
     logging: *logging
     mem_limit: 1g
+    # Equal to mem_limit, which means "no swap for this container". The host
+    # swaps readily (the NAS proactively pages out idle memory, and once its
+    # compressed swap is full the rest lands on eMMC): on 2026-12-17 117 MB
+    # of this JVM was swapped out and it had taken 467,000 major page faults
+    # in under four days. A collector or decoder thread that touches a
+    # swapped page waits for the disk, and a wait longer than the send queue
+    # (LAVALINK_BUFFER_MS) is a hole in the audio.
+    memswap_limit: 1g
+    # Ask the kernel to reclaim from everything else first (cgroup
+    # memory.low). Covers the heap plus the JVM's own memory, and unlike the
+    # swap rule above also its code pages, which are read back from disk
+    # when evicted.
+    mem_reservation: 768m
     # Favour audio when the host is busy (default weight is 1024).
     cpu_shares: 2048
+    # Lets the entrypoint give the packet sender threads real-time priority
+    # (SCHED_RR) without any capability — see services/lavalink/entrypoint.sh.
+    # This is a ceiling, not a setting: nothing runs real-time unless the
+    # entrypoint asks, and it asks only for those threads. Must be at least
+    # LAVALINK_SENDER_RT_PRIORITY.
+    ulimits:
+      rtprio: 5
     # A JVM is all threads, and each one counts against this limit; running
     # out surfaces as "unable to create native thread", i.e. an audio outage.
     pids_limit: 1024
@@ -87,6 +107,9 @@ services:
       # placeholders in services/lavalink/application.yml.tmpl.
       LAVALINK_BUFFER_MS: ${LAVALINK_BUFFER_MS:-400}
       LAVALINK_FRAME_BUFFER_MS: ${LAVALINK_FRAME_BUFFER_MS:-5000}
+      # Real-time priority of the packet sender threads; 0 turns it off.
+      # Capped by `ulimits.rtprio` above.
+      LAVALINK_SENDER_RT_PRIORITY: ${LAVALINK_SENDER_RT_PRIORITY:-5}
     expose:
       - "2333"
     volumes:
