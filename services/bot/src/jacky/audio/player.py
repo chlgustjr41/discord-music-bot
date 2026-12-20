@@ -31,6 +31,10 @@ FAIL_WINDOW_SECONDS = 60.0     # rolling window for the failure breaker
 FAIL_THRESHOLD = 3             # failures in window -> stop auto-advance
 SEARCH_ATTEMPTS = 3
 SEARCH_RETRY_DELAY = 2.0
+# Lavalink's label for a failure that is expected and final for the track
+# itself (removed, private, blocked in this country). Asking again cannot
+# change the answer, so these are never retried.
+PERMANENT_SEVERITY = "common"
 
 
 class PlayerService:
@@ -65,6 +69,13 @@ class PlayerService:
         self._failures: dict[int, list[float]] = {}
         self._last_recovery: dict[int, float] = {}
         self._last_reconcile: dict[int, float] = {}
+        # Retry-once bookkeeping for a track whose playback failed
+        # (_retry_failed_track). All of it is a cache: losing it on a restart
+        # costs at most one extra retry.
+        self._retried: dict[int, tuple] = {}         # guild -> the play already retried
+        self._last_exception: dict[int, str] = {}    # guild -> severity of its last failure
+        self._issued_position: dict[int, int] = {}   # guild -> position of the last play sent
+        self._position_fresh: dict[int, bool] = {}   # guild -> positions[] is this track's
         self.search_retry_delay = SEARCH_RETRY_DELAY  # tests dial this to 0
         self.recovery_settle_delay = 2.0              # tests dial this to 0
         self.reconcile_interval = 30.0                # tests dial this to 0
@@ -169,10 +180,11 @@ class PlayerService:
         }
         try:
             await node.update_player(guild_id, payload)
-            return True
         except NodeError as exc:
             log.error("play rejected for guild %s: %s", guild_id, exc)
             return False
+        self._issued_position[guild_id] = position_ms
+        return True
 
     def web_voice_url(self) -> str | None:
         """Where the dashboard's Listen button sends its clips, or None when
@@ -443,6 +455,8 @@ class PlayerService:
             self.playing[guild_id] = True
             self.cancel_idle_timer(guild_id)
             self._clear_failures(guild_id)
+            # A new play gets its own retry.
+            self._retried.pop(guild_id, None)
         else:
             await self.repo.set_current_track(sid, None)
         return ok
@@ -568,6 +582,10 @@ class PlayerService:
 
     async def on_track_start(self, guild_id: int, track: dict) -> None:
         self.cancel_idle_timer(guild_id)
+        # What positions[] holds now was reported for the previous track, and
+        # any failure on record belongs to it too.
+        self._position_fresh[guild_id] = False
+        self._last_exception.pop(guild_id, None)
         identifier = (track.get("info") or {}).get("identifier")
         if identifier:
             self.track_ids[guild_id] = identifier
@@ -582,6 +600,9 @@ class PlayerService:
         sid = str(guild_id)
         state = await self.repo.get_state(sid)
         if not state:
+            return
+
+        if reason == "loadfailed" and await self._retry_failed_track(guild_id, state):
             return
 
         loop_mode = state.get("loopMode", "off")
@@ -601,6 +622,9 @@ class PlayerService:
         message = ((payload.get("exception") or {}).get("message")
                    or payload.get("type", "unknown"))
         log.warning("track exception in guild %s: %s", guild_id, message)
+        severity = (payload.get("exception") or {}).get("severity")
+        if isinstance(severity, str):
+            self._last_exception[guild_id] = severity.lower()
         if payload.get("type") == "TrackStuckEvent":
             # Stuck tracks emit no TrackEndEvent on their own — force one.
             try:
@@ -608,8 +632,66 @@ class PlayerService:
             except NodeError as exc:
                 log.error("stuck-track skip failed for guild %s: %s", guild_id, exc)
 
+    async def _retry_failed_track(self, guild_id: int, state: dict) -> bool:
+        """Give a track whose playback failed one more try, from where it
+        stopped, before the queue moves on. True when the retry was sent.
+
+        Lavalink ends a track with `loadFailed` for a removed video and for a
+        stream that merely stalled, and the listener hears both as a skip. A
+        stalled or refused stream usually plays when asked for again — the
+        retry gets a fresh stream address — so only a failure that is still
+        there the second time moves the queue on (2026-12-14..20: ten tracks
+        were skipped this way, none of them unplayable).
+
+        Once per play, never for a failure Lavalink marks as permanent, and
+        only while the track is still the one the server document says is
+        playing. Everything else falls through to the ordinary advance.
+        """
+        severity = self._last_exception.pop(guild_id, None)
+        current = state.get("currentTrack")
+        if not isinstance(current, dict) or not current or not state.get("isPlaying"):
+            return False
+        if severity == PERMANENT_SEVERITY:
+            return False
+        # `startedAt` is written once per play (start_current_track), and a
+        # retry does not rewrite it — so it tells a second failure of this
+        # play from the first failure of a later play of the same track.
+        play = (current.get("url"), current.get("startedAt"))
+        if guild_id in self._retried and self._retried[guild_id] == play:
+            return False
+        self._retried[guild_id] = play
+
+        position_ms = self._retry_position(guild_id)
+        track = await self._resolve_track_data(guild_id, current)
+        if track is None:
+            return False
+        log.warning(
+            "playback of '%s' failed in guild %s; retrying once at %dms",
+            current.get("title"), guild_id, position_ms,
+        )
+        if not await self._issue_play(guild_id, track["encoded"], position_ms=position_ms):
+            return False
+        self.playing[guild_id] = True
+        if state.get("isPaused", False):
+            try:
+                await self.pause(guild_id, True)
+            except NodeError:
+                pass
+        return True
+
+    def _retry_position(self, guild_id: int) -> int:
+        """Where the failed track had got to: the last position Lavalink
+        reported for THIS track, or — when it failed before reporting one —
+        the position it was started at. Never the previous track's."""
+        if self._position_fresh.get(guild_id):
+            position = (self.positions.get(guild_id) or {}).get("position")
+            if isinstance(position, int) and not isinstance(position, bool) and position >= 0:
+                return position
+        return self._issued_position.get(guild_id, 0)
+
     async def on_player_update(self, guild_id: int, state: dict) -> None:
         self.positions[guild_id] = state
+        self._position_fresh[guild_id] = True
         await self._reconcile_if_wedged(guild_id, state)
 
     async def on_stats(self, stats: AudioStats) -> None:
