@@ -151,6 +151,11 @@ services:
       OPENAI_PLAYLIST_MODEL: ${OPENAI_PLAYLIST_MODEL:-}
       AI_PLAYLIST_DAILY_SEARCHES: ${AI_PLAYLIST_DAILY_SEARCHES:-}
       WEB_VOICE_DAILY_LIMIT: ${WEB_VOICE_DAILY_LIMIT:-}
+      AI_PLAYLIST_MODEL_TIERS: ${AI_PLAYLIST_MODEL_TIERS:-}
+      OPENAI_MODEL_LUNA: ${OPENAI_MODEL_LUNA:-}
+      OPENAI_MODEL_TERRA: ${OPENAI_MODEL_TERRA:-}
+      OPENAI_MODEL_SOL: ${OPENAI_MODEL_SOL:-}
+      OPENAI_MODEL_ASTRA: ${OPENAI_MODEL_ASTRA:-}
     volumes:
       # Bind-mounted read-only, and the process runs as uid 10001 (see
       # services/bot/Dockerfile) — so the HOST file must be readable by that

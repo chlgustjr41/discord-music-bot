@@ -48,6 +48,9 @@ export interface ServerState {
   // Where the Listen button sends its clips. Bot-owned: absent or null when
   // voice is off, and not a field clients can write (firestore.rules).
   webVoiceUrl?: string | null;
+  // Model tiers the Listen button may offer ("luna" … "astra"), cheapest
+  // first. Bot-owned, like the address.
+  webVoiceModels?: string[];
   serverName?: string;
   serverIcon?: string;
 }
@@ -75,6 +78,8 @@ export interface AiPlaylist {
   prompt?: string;
   // The search effort chosen on the Listen button for this request.
   effort?: AiEffort;
+  // The model tier chosen for it ("" = the bot's default model).
+  model?: string;
   // How it was made. Absent on playlists built before the record existed.
   basis?: AiOrigin[];
   log?: AiLogEntry[];
@@ -107,6 +112,9 @@ export type AiLogEntry =
       reasoning?: string[]; // its working, one step per entry, as written
       criteria?: string[]; // what it checked every song against
       effort?: AiEffort;
+      tier?: string; // the model tier asked for ("" = the bot's default)
+      model?: string; // the model id that actually answered
+      fellBack?: boolean; // the tier's model was refused; the default answered
       searches?: number; // billable web searches this step made
       found: number;
       added: number;
@@ -123,6 +131,8 @@ export type AiLogEntry =
       reasoning?: string[];
       criteria?: string[];
       effort?: AiEffort; // the effort the earlier search was run at
+      tier?: string;
+      model?: string;
     }
   | { t: number; kind: "no_search"; why: "daily-limit" | "search-failed" }
   | {

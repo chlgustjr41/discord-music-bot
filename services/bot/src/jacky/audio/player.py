@@ -204,6 +204,15 @@ class PlayerService:
         base = getattr(settings, "public_control_url", "")
         return f"{base}/control/web-voice" if base else None
 
+    def web_voice_models(self) -> list[str]:
+        """The model tiers the Listen button may offer, cheapest first.
+        Published beside the address for the same reason: the dashboard
+        shows what THIS bot will honour, and clients cannot edit it."""
+        if self.web_voice_url() is None:
+            return []
+        models = getattr(self.settings, "ai_playlist_models", None)
+        return list(models) if isinstance(models, dict) else []
+
     # ── session lifecycle ────────────────────────────────────────────────
 
     async def begin_session(
@@ -232,6 +241,7 @@ class PlayerService:
             "serverName": guild.name,
             "serverIcon": str(guild.icon.url) if guild.icon else "",
             "webVoiceUrl": self.web_voice_url(),
+            "webVoiceModels": self.web_voice_models(),
         })
         self.history_buffer[guild.id] = []
         self.session_start[guild.id] = datetime.datetime.now(timezone.utc)
@@ -872,7 +882,10 @@ class PlayerService:
         log.info("convergence: re-joining %s in guild %s", channel.name, sid)
         # A session that outlived a restart keeps its document; refresh the
         # one field whose right value depends on THIS process's settings.
-        await self.repo.update_state(sid, {"webVoiceUrl": self.web_voice_url()})
+        await self.repo.update_state(sid, {
+            "webVoiceUrl": self.web_voice_url(),
+            "webVoiceModels": self.web_voice_models(),
+        })
         await channel.connect(cls=LavalinkVoiceClient)
         self.start_listener(guild_id)
         await self._set_nickname(guild_id, state.get("sessionCode"))

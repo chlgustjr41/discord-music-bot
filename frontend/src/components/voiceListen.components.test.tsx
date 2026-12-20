@@ -51,14 +51,29 @@ class FakeRecorder implements VoiceRecorder {
 
 const flush = () => act(async () => {});
 
-function setup(outcome: VoiceOutcome = { ok: true, message: "Skipped", transcript: "skip" }) {
+const ALL_MODELS = ["luna", "terra", "sol", "astra"];
+const listenButton = () =>
+  screen.getByRole("button", { name: /^(AI Listen|Stop and send|Working…|Cancel)$/ });
+const settingsButton = () => screen.getByRole("button", { name: /^Settings/ });
+const openSettings = () => fireEvent.click(settingsButton());
+
+function setup(
+  outcome: VoiceOutcome = { ok: true, message: "Skipped", transcript: "skip" },
+  offered: string[] | undefined = ALL_MODELS,
+) {
   const recorder = new FakeRecorder();
   const sent = deferred<VoiceOutcome>();
   const send = vi.fn(() => sent.promise) as unknown as typeof sendVoice;
   render(
-    <VoiceListen url={URL_} sessionCode="ABC123" createRecorder={() => recorder} send={send} />,
+    <VoiceListen
+      url={URL_}
+      sessionCode="ABC123"
+      offered={offered}
+      createRecorder={() => recorder}
+      send={send}
+    />,
   );
-  const button = () => screen.getByRole("button");
+  const button = listenButton;
   const status = () => screen.getByRole("status").textContent;
   /** Press, grant the microphone, let the tone finish: now recording. */
   async function listen() {
@@ -105,7 +120,11 @@ describe("VoiceListen", () => {
     expect(t.recorder.events.at(-1)).toBe("finish");
     expect(t.status()).toBe("Working on it…");
     expect(t.button()).toBeDisabled();
-    expect(t.send).toHaveBeenCalledWith(URL_, "ABC123", t.recorder.wav, "en", "balanced");
+    expect(t.send).toHaveBeenCalledWith(URL_, "ABC123", t.recorder.wav, {
+      language: "en",
+      effort: "balanced",
+      model: "luna",
+    });
 
     await act(async () => t.sent.resolve(t.outcome));
     expect(t.status()).toBe("Skipped");
@@ -116,32 +135,35 @@ describe("VoiceListen", () => {
 
   it("uses and remembers the chosen language", async () => {
     const t = setup();
+    openSettings();
     fireEvent.change(screen.getByLabelText("Language"), { target: { value: "ko" } });
     expect(localStorage.getItem("jacky:voiceLanguage")).toBe("ko");
     await t.listen();
     fireEvent.click(t.button());
     await flush();
-    expect(t.send).toHaveBeenCalledWith(URL_, "ABC123", t.recorder.wav, "ko", "balanced");
+    expect(t.send.mock.calls[0][3]).toMatchObject({ language: "ko" });
   });
 
   it("sends and remembers the chosen search effort, and explains it", async () => {
     const t = setup();
+    openSettings();
     const effort = screen.getByLabelText("Search effort");
     expect(effort).toHaveValue("balanced");
-    expect(effort).toHaveAccessibleDescription(/up to 2 searches, each song checked/);
+    expect(effort).toHaveAccessibleDescription(/up to 2 searches, each song checked/i);
 
     fireEvent.change(effort, { target: { value: "thorough" } });
     expect(localStorage.getItem("jacky:voiceEffort")).toBe("thorough");
     expect(effort).toHaveAccessibleDescription(
-      /up to 4 searches, every song verified against your request/,
+      /up to 4 searches, every song verified against your request/i,
     );
 
     await t.listen();
-    // Fixed for the length of a press, like the language.
-    expect(effort).toBeDisabled();
+    // Fixed for the length of a press: the panel closes and cannot be reopened.
+    expect(settingsButton()).toBeDisabled();
+    expect(effort).not.toBeVisible();
     fireEvent.click(t.button());
     await flush();
-    expect(t.send).toHaveBeenCalledWith(URL_, "ABC123", t.recorder.wav, "en", "thorough");
+    expect(t.send.mock.calls[0][3]).toMatchObject({ effort: "thorough" });
   });
 
   it("restores the saved effort and ignores a value it does not know", () => {
@@ -152,6 +174,91 @@ describe("VoiceListen", () => {
     localStorage.setItem("jacky:voiceEffort", "ludicrous");
     render(<VoiceListen url={URL_} sessionCode="ABC123" send={vi.fn()} />);
     expect(screen.getByLabelText("Search effort")).toHaveValue("balanced");
+  });
+
+  // ── the settings popover ───────────────────────────────────────────────
+
+  it("keeps every setting behind one button that says what is chosen", () => {
+    setup();
+    const trigger = settingsButton();
+    // Closed: the three dropdowns are not on show, but the choices are named.
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(trigger).toHaveTextContent("Luna · Balanced · English");
+    const panel = document.getElementById(trigger.getAttribute("aria-controls")!)!;
+    expect(panel).not.toBeNull();
+    expect(panel).not.toBeVisible();
+
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(panel).toBeVisible();
+    expect(screen.getByRole("group", { name: "AI Listen settings" })).toBe(panel);
+    for (const label of ["Model", "Search effort", "Language"]) {
+      expect(screen.getByLabelText(label)).toBeVisible();
+    }
+
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "astra" } });
+    fireEvent.change(screen.getByLabelText("Search effort"), { target: { value: "thorough" } });
+    expect(trigger).toHaveTextContent("Astra · Thorough · English");
+  });
+
+  it("closes on Escape and hands focus back, and closes on a click elsewhere", () => {
+    setup();
+    const trigger = settingsButton();
+    const panel = document.getElementById(trigger.getAttribute("aria-controls")!)!;
+
+    fireEvent.click(trigger);
+    screen.getByLabelText("Model").focus();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(panel).not.toBeVisible();
+    expect(trigger).toHaveFocus();
+
+    fireEvent.click(trigger);
+    fireEvent.mouseDown(screen.getByLabelText("Language")); // inside: stays open
+    expect(panel).toBeVisible();
+    fireEvent.mouseDown(document.body);
+    expect(panel).not.toBeVisible();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+
+  // ── the model tier ─────────────────────────────────────────────────────
+
+  it("offers the tiers the bot publishes, cheapest first, and sends the choice", async () => {
+    const t = setup(undefined, ["astra", "luna", "nonsense"]);
+    openSettings();
+    const model = screen.getByLabelText("Model") as HTMLSelectElement;
+    expect(Array.from(model.options).map((o) => o.textContent)).toEqual(["Luna", "Astra"]);
+    expect(model).toHaveValue("luna");
+    expect(model).toHaveAccessibleDescription(/^Most efficient.*always the latest version/);
+
+    fireEvent.change(model, { target: { value: "astra" } });
+    expect(localStorage.getItem("jacky:voiceModel")).toBe("astra");
+    expect(model).toHaveAccessibleDescription(/^Most capable — about 80× Luna’s price per token/);
+
+    await t.listen();
+    fireEvent.click(t.button());
+    await flush();
+    expect(t.send.mock.calls[0][3]).toEqual({ language: "en", effort: "balanced", model: "astra" });
+  });
+
+  it("falls back to the cheapest tier when the saved one is no longer offered", async () => {
+    localStorage.setItem("jacky:voiceModel", "astra");
+    const t = setup(undefined, ["luna", "terra"]);
+    expect(settingsButton()).toHaveTextContent("Luna · Balanced · English");
+    await t.listen();
+    fireEvent.click(t.button());
+    await flush();
+    expect(t.send.mock.calls[0][3]).toMatchObject({ model: "luna" });
+  });
+
+  it("shows no model choice, and sends none, when the bot offers no tiers", async () => {
+    const t = setup(undefined, []);
+    openSettings();
+    expect(screen.queryByLabelText("Model")).not.toBeInTheDocument();
+    expect(settingsButton()).toHaveTextContent("Balanced · English");
+    await t.listen();
+    fireEvent.click(t.button());
+    await flush();
+    expect(t.send.mock.calls[0][3]).toEqual({ language: "en", effort: "balanced", model: "" });
   });
 
   it("stops by itself at the length limit", async () => {
@@ -230,7 +337,7 @@ describe("VoiceListen", () => {
     const { unmount } = render(
       <VoiceListen url={URL_} sessionCode="ABC123" createRecorder={() => recorder} send={vi.fn()} />,
     );
-    fireEvent.click(screen.getByRole("button"));
+    fireEvent.click(listenButton());
     await act(async () => recorder.opened.resolve());
     await act(async () => recorder.cued.resolve());
     unmount();
@@ -239,7 +346,7 @@ describe("VoiceListen", () => {
 
   it("is disabled while the bot is away", () => {
     render(<VoiceListen url={URL_} sessionCode="ABC123" disabled send={vi.fn()} />);
-    expect(screen.getByRole("button")).toBeDisabled();
+    expect(listenButton()).toBeDisabled();
   });
 });
 
@@ -275,10 +382,12 @@ describe("sendVoice", () => {
 
   it("posts the clip with the session code and reads the result", async () => {
     const fetchFn = answer(200, { ok: true, detail: "Creating kpop playlist…", transcript: "create a kpop playlist" });
-    const out = await sendVoice(URL_, "ABC123", wav, "ko", "thorough", fetchFn);
+    const out = await sendVoice(
+      URL_, "ABC123", wav, { language: "ko", effort: "thorough", model: "astra" }, fetchFn,
+    );
     expect(out).toEqual({ ok: true, message: "Creating kpop playlist…", transcript: "create a kpop playlist" });
     const [url, init] = (fetchFn as unknown as ReturnType<typeof vi.fn>).mock.calls[0];
-    expect(url).toBe(`${URL_}?language=ko&effort=thorough`);
+    expect(url).toBe(`${URL_}?language=ko&effort=thorough&model=astra`);
     expect(init.method).toBe("POST");
     expect(init.headers).toEqual({ "Content-Type": "audio/wav", "X-Session-Code": "ABC123" });
   });
@@ -291,7 +400,7 @@ describe("sendVoice", () => {
     [503, "voice-disabled", /switched off/],
     [500, "who-knows", /refused \(500\)/],
   ])("turns %i %s into a sentence", async (status, error, expected) => {
-    const out = await sendVoice(URL_, "ABC123", wav, "en", "balanced", answer(status, { error }));
+    const out = await sendVoice(URL_, "ABC123", wav, { language: "en" }, answer(status, { error }));
     expect(out.ok).toBe(false);
     expect(out.message).toMatch(expected);
   });
@@ -300,7 +409,11 @@ describe("sendVoice", () => {
     const fetchFn = vi.fn(async () => {
       throw new TypeError("Failed to fetch");
     }) as unknown as typeof fetch;
-    const out = await sendVoice(URL_, "ABC123", wav, "en", "balanced", fetchFn);
+    const out = await sendVoice(URL_, "ABC123", wav, { language: "en" }, fetchFn);
     expect(out).toEqual({ ok: false, message: "Couldn’t reach the bot. Check your connection." });
+    // No tier chosen: the parameter is left off and the bot uses its default.
+    expect((fetchFn as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0]).toBe(
+      `${URL_}?language=en&effort=balanced`,
+    );
   });
 });

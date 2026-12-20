@@ -29,7 +29,12 @@ from jacky.api.ratelimit import SlidingWindow
 from jacky.api.transcribe import normalize_language
 from dataclasses import replace
 
-from jacky.api.voice_actions import MAX_ACTIONS, enforce_intent, normalize_effort
+from jacky.api.voice_actions import (
+    MAX_ACTIONS,
+    enforce_intent,
+    normalize_effort,
+    normalize_model,
+)
 from jacky.api.voice_grammar import parse_structured
 from jacky.state.untrusted import as_volume
 
@@ -629,8 +634,10 @@ def register_control_routes(
         # something said or inferred: it rides in on the request and is
         # stamped here, after every pass that handles untrusted output.
         effort = normalize_effort(request.query.get("effort"))
+        model = normalize_model(request.query.get("model"))
         actions = [
-            replace(a, effort=effort) if a.action == "create_playlist" else a
+            replace(a, effort=effort, model=model)
+            if a.action == "create_playlist" else a
             for a in actions
         ]
         # The same fact the INFO log above reports, as a VALUE the debug echo

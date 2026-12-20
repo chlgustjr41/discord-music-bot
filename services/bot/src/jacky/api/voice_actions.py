@@ -37,6 +37,19 @@ EFFORTS = ("quick", "balanced", "thorough")
 DEFAULT_EFFORT = "balanced"
 
 
+# Model tiers the dashboard's Listen button may ask a playlist search to be
+# run with, cheapest first. Which model each tier IS lives in one table
+# (LATEST_MODELS in api/playlist_curator.py); this is only the vocabulary.
+MODEL_TIERS = ("luna", "terra", "sol", "astra")
+
+
+def normalize_model(value: object) -> str:
+    """A tier name, or "" — which means "whatever the bot is configured to
+    use". Unknown values are "" rather than an error, like the language."""
+    text = value.strip().lower() if isinstance(value, str) else ""
+    return text if text in MODEL_TIERS else ""
+
+
 def normalize_effort(value: object) -> str:
     """Any unknown or missing value becomes the default — a stale or mistyped
     setting must leave a working button, exactly as with the language."""
@@ -84,6 +97,9 @@ class Action:
     # create_playlist only: one of EFFORTS, stamped by the route from the
     # request (never model output).
     effort: str = DEFAULT_EFFORT
+    # create_playlist only: one of MODEL_TIERS or "" (the bot's default),
+    # stamped by the route from the request (never model output).
+    model: str = ""
 
 
 ACTION_SCHEMA = {

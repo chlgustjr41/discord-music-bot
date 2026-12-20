@@ -88,14 +88,14 @@ class _RecordingBuilder:
         return True, "Creating kpop playlist…"
 
 
-@pytest.mark.parametrize("query, expected", [
-    ("?effort=thorough", "thorough"),
-    ("?effort=quick&language=en", "quick"),
-    ("", "balanced"),
-    ("?effort=ludicrous", "balanced"),
+@pytest.mark.parametrize("query, expected, model", [
+    ("?effort=thorough&model=astra", "thorough", "astra"),
+    ("?effort=quick&language=en&model=LUNA", "quick", "luna"),
+    ("", "balanced", ""),
+    ("?effort=ludicrous&model=gpt-6.3-astra", "balanced", ""),
 ])
-async def test_the_chosen_effort_reaches_the_playlist_build(
-    service, sid, transcriber, query, expected
+async def test_the_chosen_effort_and_model_reach_the_playlist_build(
+    service, sid, transcriber, query, expected, model
 ):
     """The dropdown's value rides in on the request and is stamped onto the
     create_playlist action — never taken from what the model said."""
@@ -109,7 +109,7 @@ async def test_the_chosen_effort_reaches_the_playlist_build(
     transcriber.text = "create a new kpop playlist of 30 songs"
     interpreter = FakeInterpreter()
     interpreter.actions = [
-        Action("create_playlist", query="kpop", count=30, effort="thorough"),
+        Action("create_playlist", query="kpop", count=30, effort="thorough", model="astra"),
         Action("volume", delta=10),
     ]
     builder = _RecordingBuilder()
@@ -129,6 +129,7 @@ async def test_the_chosen_effort_reaches_the_playlist_build(
         assert resp.status == 200
         [action] = builder.started
         assert action.effort == expected
+        assert action.model == model
         assert action.prompt == "create a new kpop playlist of 30 songs"
     finally:
         await tc.close()
@@ -299,6 +300,16 @@ def test_the_address_is_published_only_when_the_button_can_work(service):
     assert service.web_voice_url() is None
     service.settings = FakeSettings()           # settings that predate the feature
     assert service.web_voice_url() is None
+
+
+def test_the_offered_model_tiers_are_published_with_the_address(service):
+    service.settings = _Settings()
+    service.settings.ai_playlist_models = {"luna": "gpt-6-luna", "astra": "gpt-6.3-astra"}
+    assert service.web_voice_models() == ["luna", "astra"]
+    service.settings.openai_api_key = ""          # no button, so nothing to offer
+    assert service.web_voice_models() == []
+    service.settings = _Settings()                # settings that predate the option
+    assert service.web_voice_models() == []
 
 
 async def test_a_new_session_publishes_the_address(service, sid, guild_id):

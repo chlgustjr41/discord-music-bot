@@ -286,7 +286,20 @@ Once signed in, their authentication persists across restarts and key changes.
   rationed: a few requests a minute per session and `WEB_VOICE_DAILY_LIMIT`
   per day (default 300; 0 removes the button).
 
-  Beside the button is a **Search effort** setting, used only when a request
+  A **Settings** button beside it opens the button's options in one panel —
+  model, search effort and language — and shows the current choices on its
+  face (for example "Luna · Balanced · English").
+
+  **Model** picks the tier a playlist search runs on, from Luna (most
+  efficient) through Terra and Sol to Astra (most capable). Each tier is
+  always the latest model of its family. The stronger tiers reason more and
+  cost more: a search's result pages are billed at the model's token price,
+  which for Astra is about 80× Luna's. The bot decides which tiers are
+  offered (`AI_PLAYLIST_MODEL_TIERS`), and the playlist's record names the
+  tier and the exact model that answered. A topic already searched by a
+  weaker tier is searched again the first time a stronger one is asked for.
+
+  **Search effort** is used only when a request
   creates a playlist: **Quick** (one web search, light checks), **Balanced**
   (up to two, each song checked — the default, and what the Stream Deck key
   uses) and **Thorough** (up to four searches from more than one angle, with

@@ -4,6 +4,29 @@ import os
 from dataclasses import dataclass
 
 
+def _tier_models(env) -> dict:
+    """tier -> model id for the tiers on offer, cheapest first.
+
+    AI_PLAYLIST_MODEL_TIERS picks which tiers the dashboard may choose
+    (default: all four; an empty-looking value such as "none" offers none).
+    OPENAI_MODEL_<TIER> overrides the model a tier stands for; otherwise it
+    is the latest version of that family (LATEST_MODELS).
+    """
+    from jacky.api.playlist_curator import LATEST_MODELS
+    from jacky.api.voice_actions import MODEL_TIERS
+
+    raw = env.get("AI_PLAYLIST_MODEL_TIERS")
+    wanted = (
+        {t.strip().lower() for t in raw.split(",")} if raw and raw.strip()
+        else set(MODEL_TIERS)
+    )
+    return {
+        tier: (env.get(f"OPENAI_MODEL_{tier.upper()}") or LATEST_MODELS[tier]).strip()
+        for tier in MODEL_TIERS
+        if tier in wanted
+    }
+
+
 @dataclass(frozen=True)
 class Settings:
     discord_token: str
@@ -26,6 +49,8 @@ class Settings:
     openai_playlist_model: str
     ai_playlist_daily_searches: int
     web_voice_daily_limit: int
+    # tier name -> model id, for the tiers the dashboard may choose from.
+    ai_playlist_models: dict
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -79,6 +104,7 @@ class Settings:
             web_voice_daily_limit=max(
                 0, int(os.environ.get("WEB_VOICE_DAILY_LIMIT") or "300")
             ),
+            ai_playlist_models=_tier_models(os.environ),
         )
 
     @property

@@ -39,6 +39,7 @@ SETTINGS_BASE = dict(
     openai_playlist_model="gpt-4o-mini",
     ai_playlist_daily_searches=20,
     web_voice_daily_limit=300,
+    ai_playlist_models={"luna": "gpt-6-luna", "astra": "gpt-6.3-astra"},
 )
 
 

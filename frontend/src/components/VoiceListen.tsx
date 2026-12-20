@@ -1,5 +1,13 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { Loader2, Mic, Square } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { Loader2, Mic, SlidersHorizontal, Square } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import {
   BrowserVoiceRecorder,
@@ -12,8 +20,11 @@ import {
   VOICE_LANGUAGES,
   initialVoiceEffort,
   initialVoiceLanguage,
+  initialVoiceModel,
+  offeredModels,
   rememberVoiceEffort,
   rememberVoiceLanguage,
+  rememberVoiceModel,
   sendVoice,
   type VoiceOutcome,
 } from "../lib/webVoice";
@@ -36,10 +47,131 @@ const MIC_MESSAGES: Record<string, string> = {
   failed: "The microphone could not be opened.",
 };
 
+const sentence = (text = "") => text.charAt(0).toUpperCase() + text.slice(1);
+
+const FIELD =
+  "min-h-11 w-full rounded-md border border-[#767676] bg-card px-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+
+/** One labelled dropdown with a line under it saying what the choice means. */
+function Setting({
+  label,
+  value,
+  options,
+  hint,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  options: { code: string; label: string }[];
+  hint: string;
+  onChange: (value: string) => void;
+}) {
+  const id = useId();
+  const hintId = useId();
+  return (
+    <div className="space-y-1">
+      <label htmlFor={id} className="block text-xs font-medium text-foreground">
+        {label}
+      </label>
+      <select
+        id={id}
+        value={value}
+        aria-describedby={hintId}
+        onChange={(event) => onChange(event.target.value)}
+        className={FIELD}
+      >
+        {options.map((o) => (
+          <option key={o.code} value={o.code}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+      <p id={hintId} className="text-xs text-muted-foreground">
+        {hint}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * The settings button and the panel it opens. A plain disclosure — a button
+ * that says whether its panel is open, and a panel that follows it in the
+ * tab order — rather than a modal: nothing here needs to hold focus, and the
+ * page stays usable behind it. Escape or a click anywhere else closes it;
+ * Escape hands focus back to the button.
+ */
+function SettingsPopover({
+  summary,
+  disabled,
+  children,
+}: {
+  summary: string;
+  disabled: boolean;
+  children: ReactNode;
+}) {
+  const [wantOpen, setOpen] = useState(false);
+  // Closed for the length of a press: the settings are fixed while recording.
+  const open = wantOpen && !disabled;
+  const panelId = useId();
+  const titleId = useId();
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (event: MouseEvent) => {
+      if (root.current && !root.current.contains(event.target as Node)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setOpen(false);
+      trigger.current?.focus();
+    };
+    document.addEventListener("mousedown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div ref={root} className="relative">
+      <button
+        ref={trigger}
+        type="button"
+        aria-expanded={open}
+        aria-controls={panelId}
+        disabled={disabled}
+        onClick={() => setOpen((was) => !was)}
+        className="inline-flex min-h-11 max-w-full items-center gap-2 rounded-md border border-[#767676] bg-card px-3 text-sm text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-60"
+      >
+        <SlidersHorizontal aria-hidden="true" className="h-4 w-4 shrink-0" />
+        <span>Settings</span>
+        {summary && <span className="truncate text-xs text-muted-foreground">{summary}</span>}
+      </button>
+      <div
+        id={panelId}
+        hidden={!open}
+        role="group"
+        aria-labelledby={titleId}
+        className="absolute right-0 top-full z-30 mt-2 w-[min(20rem,calc(100vw-3rem))] space-y-3 rounded-xl border border-border bg-popover p-4 shadow-[0_12px_40px_rgba(0,0,0,0.55)]"
+      >
+        <p id={titleId} className="font-heading text-sm font-semibold">
+          AI Listen settings
+        </p>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 interface Props {
   url: string;
   sessionCode: string;
   disabled?: boolean;
+  /** Model tiers this bot offers ("luna" … "astra"); none hides the choice. */
+  offered?: string[];
   /** Test seams: a fake microphone and a fake bot. */
   createRecorder?: () => VoiceRecorder;
   send?: typeof sendVoice;
@@ -63,6 +195,7 @@ export function VoiceListen({
   url,
   sessionCode,
   disabled = false,
+  offered,
   createRecorder = () => new BrowserVoiceRecorder(),
   send = sendVoice,
 }: Props) {
@@ -70,11 +203,15 @@ export function VoiceListen({
   const [outcome, setOutcome] = useState<VoiceOutcome | null>(null);
   const [language, setLanguage] = useState(initialVoiceLanguage);
   const [effort, setEffort] = useState(initialVoiceEffort);
+  const models = useMemo(() => offeredModels(offered), [offered]);
+  const [chosenModel, setModel] = useState(() => initialVoiceModel(offeredModels(offered)));
+  // A saved choice the bot has since stopped offering falls back to its
+  // cheapest tier rather than being sent anyway.
+  const model = models.some((m) => m.code === chosenModel)
+    ? chosenModel
+    : (models[0]?.code ?? "");
   const [level, setLevel] = useState(0);
   const [secondsLeft, setSecondsLeft] = useState(MAX_RECORD_MS / 1000);
-  const languageId = useId();
-  const effortId = useId();
-  const effortHintId = useId();
 
   const recorder = useRef<VoiceRecorder | null>(null);
   // Bumped by every start and every cancel: an awaited step that wakes up to
@@ -86,6 +223,10 @@ export function VoiceListen({
   const lastLevelAt = useRef(0);
   const languageRef = useRef(language);
   const effortRef = useRef(effort);
+  const modelRef = useRef(model);
+  useEffect(() => {
+    modelRef.current = model;
+  }, [model]);
 
   const enter = useCallback((next: Phase) => {
     phaseRef.current = next;
@@ -129,7 +270,11 @@ export function VoiceListen({
       return;
     }
     enter("sending");
-    const result = await send(url, sessionCode, wav, languageRef.current, effortRef.current);
+    const result = await send(url, sessionCode, wav, {
+      language: languageRef.current,
+      effort: effortRef.current,
+      model: modelRef.current,
+    });
     if (mine === run.current) finishWith(result);
   }, [clearTimers, enter, finishWith, send, sessionCode, url]);
 
@@ -219,7 +364,9 @@ export function VoiceListen({
             : (outcome?.message ?? "Press, wait for the tone, then say a command.");
 
   return (
-    <Card>
+    // overflow-visible + its own layer: the settings panel hangs below the
+    // card, and must neither be clipped by it nor slide under the next one.
+    <Card className="relative z-10 overflow-visible">
       <CardContent className="flex flex-wrap items-center gap-4 p-4">
         <button
           type="button"
@@ -269,59 +416,54 @@ export function VoiceListen({
           )}
         </div>
 
-        {/* How hard the AI works when the request creates a playlist. Right
-            beside the button because it is chosen per request, like the
-            words themselves. */}
-        <div className="flex items-center gap-2">
-          <label htmlFor={effortId} className="text-xs text-muted-foreground">
-            Search effort
-          </label>
-          <select
-            id={effortId}
+        {/* Everything that tunes a request lives behind one button: which
+            model, how hard to search, which language. The button itself says
+            what is currently chosen, so nothing has to be opened to check. */}
+        <SettingsPopover
+          summary={[
+            models.find((m) => m.code === model)?.label,
+            VOICE_EFFORTS.find((e) => e.code === effort)?.label,
+            VOICE_LANGUAGES.find((l) => l.code === language)?.label,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+          disabled={phase !== "idle"}
+        >
+          {models.length > 0 && (
+            <Setting
+              label="Model"
+              value={model}
+              options={models}
+              hint={`${sentence(models.find((m) => m.code === model)?.hint)}. Used when you ask for a new playlist; always the latest version of that model.`}
+              onChange={(value) => {
+                setModel(value);
+                rememberVoiceModel(value);
+              }}
+            />
+          )}
+          <Setting
+            label="Search effort"
             value={effort}
-            disabled={phase !== "idle"}
-            aria-describedby={effortHintId}
-            onChange={(event) => {
-              setEffort(event.target.value);
-              effortRef.current = event.target.value;
-              rememberVoiceEffort(event.target.value);
+            options={VOICE_EFFORTS}
+            hint={`${sentence(VOICE_EFFORTS.find((e) => e.code === effort)?.hint)}. Used when you ask for a new playlist.`}
+            onChange={(value) => {
+              setEffort(value);
+              effortRef.current = value;
+              rememberVoiceEffort(value);
             }}
-            className="min-h-11 rounded-md border border-[#767676] bg-card px-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-60"
-          >
-            {VOICE_EFFORTS.map((e) => (
-              <option key={e.code} value={e.code}>
-                {e.label}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <label htmlFor={languageId} className="text-xs text-muted-foreground">
-            Language
-          </label>
-          <select
-            id={languageId}
+          />
+          <Setting
+            label="Language"
             value={language}
-            disabled={phase !== "idle"}
-            onChange={(event) => {
-              setLanguage(event.target.value);
-              languageRef.current = event.target.value;
-              rememberVoiceLanguage(event.target.value);
+            options={VOICE_LANGUAGES}
+            hint="The language you will speak in."
+            onChange={(value) => {
+              setLanguage(value);
+              languageRef.current = value;
+              rememberVoiceLanguage(value);
             }}
-            className="min-h-11 rounded-md border border-[#767676] bg-card px-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-60"
-          >
-            {VOICE_LANGUAGES.map((l) => (
-              <option key={l.code} value={l.code}>
-                {l.label}
-              </option>
-            ))}
-          </select>
-        </div>
-        <p id={effortHintId} className="basis-full text-xs text-muted-foreground">
-          Search effort applies when you ask for a new playlist:{" "}
-          {VOICE_EFFORTS.find((e) => e.code === effort)?.hint}.
-        </p>
+          />
+        </SettingsPopover>
       </CardContent>
     </Card>
   );

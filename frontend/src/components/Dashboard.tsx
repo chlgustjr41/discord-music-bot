@@ -260,7 +260,12 @@ function DashboardView({ sessionCode }: { sessionCode: string | undefined }) {
       <NowPlaying track={state.currentTrack} isPaused={state.isPaused || !botConnected} serverId={serverId} />
       <PlaybackControls state={state} serverId={serverId} disabled={!botConnected} />
       {voiceUrl && sessionCode && (
-        <VoiceListen url={voiceUrl} sessionCode={sessionCode} disabled={!botConnected} />
+        <VoiceListen
+          url={voiceUrl}
+          sessionCode={sessionCode}
+          disabled={!botConnected}
+          offered={state.webVoiceModels}
+        />
       )}
       <Queue queue={state.queue} serverId={serverId} />
       <SearchPanel serverId={serverId} searchResults={state.searchResults} searchQuery={state.searchQuery} searchPlaylistName={state.searchPlaylistName} />

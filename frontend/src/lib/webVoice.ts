@@ -30,6 +30,57 @@ export const VOICE_EFFORTS: { code: string; label: string; hint: string }[] = [
 ];
 export const DEFAULT_VOICE_EFFORT = "balanced";
 
+const MODEL_KEY = "jacky:voiceModel";
+
+/**
+ * The model tiers a playlist search can be run on, cheapest first. The bot
+ * decides which of these it offers and which exact model each one means
+ * (always the latest of its family — LATEST_MODELS in
+ * services/bot/src/jacky/api/playlist_curator.py); this is how they are
+ * described. Prices are relative token prices from the provider's list, so
+ * they stay true whichever version a tier points at... until they do not:
+ * revisit them when the table over there changes.
+ */
+export const VOICE_MODELS: { code: string; label: string; hint: string }[] = [
+  { code: "luna", label: "Luna", hint: "most efficient — the lowest cost" },
+  { code: "terra", label: "Terra", hint: "fast — about 10× Luna’s price per token" },
+  {
+    code: "sol",
+    label: "Sol",
+    hint: "balanced, stronger reasoning — about 20× Luna’s price per token",
+  },
+  {
+    code: "astra",
+    label: "Astra",
+    hint: "most capable — about 80× Luna’s price per token",
+  },
+];
+
+/** The tiers this bot offers, in display order, ignoring any it does not know. */
+export function offeredModels(offered: unknown): typeof VOICE_MODELS {
+  const allowed = new Set(Array.isArray(offered) ? offered : []);
+  return VOICE_MODELS.filter((m) => allowed.has(m.code));
+}
+
+/** The saved tier if it is still offered, else the cheapest one offered. */
+export function initialVoiceModel(offered: typeof VOICE_MODELS): string {
+  try {
+    const saved = localStorage.getItem(MODEL_KEY);
+    if (saved && offered.some((m) => m.code === saved)) return saved;
+  } catch {
+    // Storage blocked: use the cheapest.
+  }
+  return offered[0]?.code ?? "";
+}
+
+export function rememberVoiceModel(code: string): void {
+  try {
+    localStorage.setItem(MODEL_KEY, code);
+  } catch {
+    // Not worth interrupting anyone over.
+  }
+}
+
 export function initialVoiceEffort(): string {
   try {
     const saved = localStorage.getItem(EFFORT_KEY);
@@ -69,6 +120,14 @@ export function rememberVoiceLanguage(code: string): void {
   }
 }
 
+/** What rides along with a clip: how to hear it, and — when the request
+ *  creates a playlist — how hard to search and on which model tier. */
+export interface VoiceSettings {
+  language: string;
+  effort?: string;
+  model?: string;
+}
+
 export interface VoiceOutcome {
   ok: boolean;
   /** What to show: what the bot did, or why nothing happened. */
@@ -97,12 +156,17 @@ export async function sendVoice(
   url: string,
   sessionCode: string,
   wav: Uint8Array,
-  language: string,
-  effort: string = DEFAULT_VOICE_EFFORT,
+  settings: VoiceSettings,
   fetchFn: typeof fetch = fetch,
 ): Promise<VoiceOutcome> {
   let response: Response;
-  const query = `language=${encodeURIComponent(language)}&effort=${encodeURIComponent(effort)}`;
+  const params = new URLSearchParams({
+    language: settings.language,
+    effort: settings.effort ?? DEFAULT_VOICE_EFFORT,
+  });
+  // No tier chosen (or none offered): the bot uses its own default model.
+  if (settings.model) params.set("model", settings.model);
+  const query = params.toString();
   try {
     response = await fetchFn(`${url}?${query}`, {
       method: "POST",
