@@ -21,8 +21,10 @@ sed "s|__YOUTUBE_PLUGIN_VERSION__|${YOUTUBE_PLUGIN_VERSION}|g; \
      s|__YOUTUBE_PLUGIN_SNAPSHOT__|${PLUGIN_SNAPSHOT}|g" \
     /opt/Lavalink/application.yml.tmpl > /tmp/application.yml
 
-# Local-jar mode (YOUTUBE_PLUGIN_SHA256 set): fetch the plugin from GitHub
-# releases instead of letting Lavalink resolve it from maven.lavalink.dev.
+# Local-jar mode (YOUTUBE_PLUGIN_SHA256 set): fetch the plugin ourselves and
+# verify it, instead of letting Lavalink resolve it from maven.lavalink.dev.
+# Release tags come from GitHub releases; snapshot commits from the maven
+# snapshots repo (the only place upstream publishes them).
 #
 # Why this exists: the maven `dependency:` block downloads into
 # /opt/Lavalink/plugins at every boot. That directory used to be ephemeral, so
@@ -39,9 +41,21 @@ if [ -n "${YOUTUBE_PLUGIN_SHA256:-}" ]; then
   JAR="${PLUGIN_DIR}/youtube-plugin-${YOUTUBE_PLUGIN_VERSION}.jar"
   mkdir -p "$PLUGIN_DIR"
   if [ ! -f "$JAR" ]; then
-    echo "fetching youtube-plugin ${YOUTUBE_PLUGIN_VERSION} from GitHub releases"
-    curl -fsSL --retry 3 --retry-delay 5 -o "${JAR}.tmp" \
-      "https://github.com/lavalink-devs/youtube-source/releases/download/${YOUTUBE_PLUGIN_VERSION}/youtube-plugin-${YOUTUBE_PLUGIN_VERSION}.jar"
+    # A release tag is on GitHub. A snapshot commit (40-hex, playbook F3) is
+    # not — upstream publishes those only to its maven snapshots repo — so
+    # that is fetched from there. Either way the checksum below decides
+    # whether the bytes run, so the snapshot path is held to the same
+    # standard as a release (2026-12-14: 1.18.2 was the newest release and
+    # YouTube refused every one of its clients; the fix existed only on main).
+    if [ "$PLUGIN_SNAPSHOT" = true ]; then
+      JAR_SOURCE="maven snapshots"
+      JAR_URL="${PLUGIN_REPOSITORY}/dev/lavalink/youtube/youtube-plugin/${YOUTUBE_PLUGIN_VERSION}/youtube-plugin-${YOUTUBE_PLUGIN_VERSION}.jar"
+    else
+      JAR_SOURCE="GitHub releases"
+      JAR_URL="https://github.com/lavalink-devs/youtube-source/releases/download/${YOUTUBE_PLUGIN_VERSION}/youtube-plugin-${YOUTUBE_PLUGIN_VERSION}.jar"
+    fi
+    echo "fetching youtube-plugin ${YOUTUBE_PLUGIN_VERSION} from ${JAR_SOURCE}"
+    curl -fsSL --retry 3 --retry-delay 5 -o "${JAR}.tmp" "$JAR_URL"
     mv "${JAR}.tmp" "$JAR"
   fi
   # Verified on EVERY boot, not only right after a download. The jar lives on
