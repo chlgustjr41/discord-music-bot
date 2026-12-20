@@ -67,3 +67,25 @@ would write the same Firestore documents. A move is therefore: stop the old
 stack, reset the bot token (which also guarantees the old host cannot come
 back by accident), start the new stack. Session state is in Firestore, so
 queues survive. NAS-SETUP.md section 6 is the procedure.
+
+## Pinned versions
+
+A rebuild must not change what runs. Everything the stack is built from is
+therefore pinned, and moved only on purpose:
+
+| What | Where it is pinned | How to move it |
+|---|---|---|
+| Python packages of `bot`, `guardian`, `token-minter` (direct and indirect) | `services/<svc>/constraints.txt`, installed with `pip install -c` by the image and by CI | `make lock`, read the diff, `make test`, deploy |
+| Base images (Python, Lavalink) | the `FROM …:<version>@sha256:<digest>` line of each `services/*/Dockerfile` | edit both parts; `docker buildx imagetools inspect <image>:<version>` prints the digest |
+| YouTube plugin | `YOUTUBE_PLUGIN_VERSION` and `YOUTUBE_PLUGIN_SHA256` in `deploy/.env` | see `deploy/.env.example` |
+| `socket-proxy`, `pot-provider` | their `image:` lines in `deploy/docker-compose.yml` | edit the line |
+
+Two images are deliberately NOT pinned, for the reasons given beside them in
+`deploy/docker-compose.yml`: `cipher` (it only works while it tracks
+YouTube's player) and `cloudflared` (Cloudflare retires old connector
+builds). Compose does not pull a newer one by itself; refresh them with
+`docker compose pull <service>`.
+
+Why this exists: on 2026-12-20 a routine rebuild moved Lavalink from 4.2.2 to
+4.3.0 (the base image was the floating tag `:4`) and four Python packages to
+newer patch releases, none of it asked for.
