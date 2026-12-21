@@ -68,6 +68,22 @@ stack, reset the bot token (which also guarantees the old host cannot come
 back by accident), start the new stack. Session state is in Firestore, so
 queues survive. NAS-SETUP.md section 6 is the procedure.
 
+One thing is on the host and not in Firestore: the **track catalog**
+(`jacky-music_catalog` volume, mounted at `/data` in `bot`; see
+[TRACK-CATALOG.md](../architecture/TRACK-CATALOG.md)). Nothing breaks
+without it — the bot starts an empty one and searches again — but the
+links, descriptions and votes it has gathered are lost. To carry it over,
+or to back it up, copy the file out while the bot is stopped:
+
+```bash
+docker run --rm -v jacky-music_catalog:/data -v "$PWD":/out alpine \
+  cp /data/catalog.db /out/catalog.db
+```
+
+and copy it into the new host's volume the same way before the first start.
+The volume takes its ownership (uid 10001) from the bot image the first
+time it is created; a file copied in by hand must be owned by 10001 too.
+
 ## Pinned versions
 
 A rebuild must not change what runs. Everything the stack is built from is

@@ -83,6 +83,13 @@ to Firestore and the bot reacts.
   re-attaches to Lavalink's session (session resuming lets a restarted bot
   adopt still-playing players).
 - Contains **zero** watchdog/recovery code — that is the guardian's job.
+- Keeps a **track catalog** — which link is the right recording of which
+  song, what each song is like, and what people voted — in one SQLite file
+  on the `catalog` volume. It is knowledge, not state: without it the bot
+  behaves as it always did and searches again. How it finds the right
+  version, answers playlist requests from it and grows it is in
+  [TRACK-CATALOG.md](TRACK-CATALOG.md); why it is a file and not a RAG
+  stack or Firestore is [ADR-0005](decisions/0005-track-catalog.md).
 - Records the audio server's per-minute frame statistics (frames sent, frames
   with no audio ready, frames not sent on time) and reports them in `/health`
   and `j!status`, so audio-quality problems can be traced to the source or to
