@@ -53,6 +53,77 @@ export interface ServerState {
   webVoiceModels?: string[];
   serverName?: string;
   serverIcon?: string;
+  // 👍 / 👎 on the playing track. `trackFeedback` is the bot's: where the
+  // playing link stands and the answer to the last vote from a dashboard.
+  // `trackVote` is the command a dashboard writes; the bot clears it.
+  trackFeedback?: TrackFeedback | null;
+  trackVote?: TrackVote | null;
+}
+
+// "good": this video is the song. "wrong": it is a cover, a live clip, not
+// the song at all — never pick it again. "unfit": the right song, but it
+// does not belong in the playlist that was asked for.
+export type TrackVerdict = "good" | "wrong" | "unfit";
+
+export interface TrackVote {
+  url: string;
+  verdict: TrackVerdict;
+  voter: string;
+  at: string;
+}
+
+export interface TrackFeedback {
+  // The link these numbers are about. Shown only while it is the playing one.
+  url: string;
+  up: number;
+  down: number;
+  rejected: boolean;
+  // Was this track chosen for a playlist on this server — and for which one.
+  canUnfit: boolean;
+  label: string;
+  last?: { voter: string; verdict: TrackVerdict; text: string } | null;
+}
+
+// A keyword someone added for the song catalog to search the web for
+// (servers/{id}/growKeywords). Clients create and delete; the bot adds where
+// it stands. Times are epoch seconds; 0 means "never".
+export type GrowKeywordStatus =
+  | "queued"
+  | "scheduled"
+  | "failed"
+  | "over-limit"
+  | "invalid"
+  | "off";
+
+export interface GrowKeyword {
+  id: string;
+  keyword: string;
+  addedBy?: string;
+  status?: GrowKeywordStatus;
+  lastRunAt?: number;
+  lastAdded?: number;
+  nextRunAt?: number;
+}
+
+// catalogStatus/global — written by the bot, the same for every server.
+export interface CatalogStatus {
+  songs: number;
+  playable: number;
+  described: number;
+  grown: number;
+  confirmed: number;
+  rejected: number;
+  addedLately: number;
+  recent: { title: string; artist: string }[];
+  schedule: {
+    keywordsEnabled: boolean;
+    intervalHours: number;
+    dailySearches: number;
+    searchesToday: number;
+    perServerLimit: number;
+  };
+  builtinKeywords: Omit<GrowKeyword, "id" | "addedBy">[];
+  playlists: { name: string; lastReadAt: number; newEntries: number }[];
 }
 
 export interface Playlist {

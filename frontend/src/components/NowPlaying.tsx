@@ -2,7 +2,8 @@ import { useState, useEffect, useRef } from "react";
 import { doc, updateDoc } from "firebase/firestore";
 import { db } from "../firebase";
 import { safeArtworkUrl } from "../lib/artwork";
-import type { CurrentTrack } from "../types";
+import type { CurrentTrack, TrackFeedback as Feedback } from "../types";
+import { TrackFeedback } from "./TrackFeedback";
 import { Card, CardContent } from "@/components/ui/card";
 import { Slider } from "@/components/ui/slider";
 import { Music } from "lucide-react";
@@ -11,9 +12,12 @@ interface Props {
   track: CurrentTrack | null;
   isPaused: boolean;
   serverId: string;
+  // What the bot published about the playing link (👍 / 👎). Optional: a
+  // bot without a song catalog never writes it, and no buttons are shown.
+  feedback?: Feedback | null;
 }
 
-export function NowPlaying({ track, isPaused, serverId }: Props) {
+export function NowPlaying({ track, isPaused, serverId, feedback }: Props) {
   const [elapsed, setElapsed] = useState(0);
   const [seekValue, setSeekValue] = useState<number | null>(null);
   const lastTrackUrl = useRef<string | null>(null);
@@ -134,6 +138,12 @@ export function NowPlaying({ track, isPaused, serverId }: Props) {
             <span>{formatTime(Math.min(displayTime, track.duration))}</span>
             <span>{formatTime(track.duration)}</span>
           </div>
+          <TrackFeedback
+            key={track.url}
+            serverId={serverId}
+            trackUrl={track.url}
+            feedback={feedback}
+          />
         </div>
       </CardContent>
     </Card>
