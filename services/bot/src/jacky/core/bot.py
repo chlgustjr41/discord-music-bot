@@ -247,6 +247,7 @@ class JackyBot(commands.Bot):
                 # the builder is what rations them.
                 from jacky.ai_playlist import AiPlaylistBuilder
                 from jacky.api.playlist_curator import OpenAIPlaylistCurator
+                from jacky.api.request_reader import RequestReader
 
                 playlist_builder = AiPlaylistBuilder(
                     self.service, self.repo,
@@ -258,6 +259,13 @@ class JackyBot(commands.Bot):
                     daily_search_cap=self.settings.ai_playlist_daily_searches,
                     models=self.settings.ai_playlist_models,
                     librarian=self._librarian(),
+                    # One small call per request, on the model that already
+                    # classifies the voice commands.
+                    reader=RequestReader(
+                        self.http_session,
+                        self.settings.openai_api_key,
+                        self.settings.openai_intent_model,
+                    ),
                 )
                 voice_dispatcher = VoiceIntentDispatcher(
                     self.service, self.repo, announcer, playlist_builder

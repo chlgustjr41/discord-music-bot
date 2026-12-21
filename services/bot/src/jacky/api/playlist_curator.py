@@ -259,6 +259,11 @@ class CuratorLive:
 
     text: str = ""
     queries: tuple[str, ...] = ()
+    # The same call as a few readable POINTS, oldest first — (title, detail)
+    # — for a person to follow as they arrive: each section of the model's
+    # reasoning under its own heading, each web search it ran, then the
+    # list being written. `text` is the raw material; this is the outline.
+    points: tuple[tuple[str, str], ...] = ()
 
 
 def looks_like_link(text: str) -> bool:
@@ -479,6 +484,91 @@ def live_text(summary: str, answer: str) -> str:
     # Start at a word, not in the middle of one.
     space = tail.find(" ")
     return "…" + (tail[space:] if 0 <= space < 40 else tail)
+
+
+MAX_POINTS = 8
+MAX_POINT_TITLE_CHARS, MAX_POINT_DETAIL_CHARS = 90, 700
+# A reasoning summary's section opens with its heading in bold.
+_HEADING = re.compile(r"^\s*\*\*(.+?)\*\*\s*", re.DOTALL)
+_SENTENCE_END = re.compile(r"(?<=[.!?。!?])\s|\n")
+
+
+def _headline(text: str) -> str:
+    """A point's title when the model gave none: its first sentence."""
+    first = _SENTENCE_END.split(text.strip(), maxsplit=1)[0].strip()
+    if len(first) <= MAX_POINT_TITLE_CHARS:
+        return first.rstrip(".。")
+    cut = first[:MAX_POINT_TITLE_CHARS]
+    space = cut.rfind(" ")
+    return (cut[:space] if space > 40 else cut).rstrip(" ,;:") + "…"
+
+
+def _point(title: str, detail: str) -> tuple[str, str]:
+    return (
+        _display(title)[:MAX_POINT_TITLE_CHARS + 1],
+        detail.strip()[:MAX_POINT_DETAIL_CHARS],
+    )
+
+
+def live_points(trail: Sequence[tuple[str, str]], answer: str) -> tuple[tuple[str, str], ...]:
+    """A call in progress as a few points to read, oldest first.
+
+    `trail` is what happened in order: ("thought", one section of the
+    reasoning summary, as far as it is written) and ("search", a finished
+    web search's query). `answer` is the JSON answer so far. The last
+    MAX_POINTS are returned; never raises."""
+    points: list[tuple[str, str]] = []
+    searches: list[str] = []
+    thoughts = 0
+
+    def flush_searches() -> None:
+        if searches:
+            more = f" and {len(searches) - 1} more" if len(searches) > 1 else ""
+            points.append(_point(
+                f"Searched the web for “{searches[0][:50]}”{more}",
+                "\n".join(f"“{q}”" for q in searches),
+            ))
+            searches.clear()
+
+    for kind, text in trail:
+        if kind == "search":
+            if _display(text):
+                searches.append(_display(text))
+            continue
+        if kind != "thought":
+            continue
+        flush_searches()
+        heading = _HEADING.match(text)
+        body = "\n".join(
+            shown for shown in map(_display, text[heading.end() if heading else 0:]
+                                   .replace("**", "").splitlines()) if shown
+        )
+        title = _display(heading.group(1)) if heading else _headline(body)
+        if title:
+            thoughts += 1
+            # A thought of one short line is its own title: no detail.
+            points.append(_point(title, "" if body.rstrip(".。") == title else body))
+    flush_searches()
+
+    note = [shown for shown in map(_display, _partial_strings(answer, "note")) if shown]
+    criteria = [shown for shown in map(_display, _partial_strings(answer, "criteria")) if shown]
+    steps = [shown for shown in map(_display, _partial_strings(answer, "reasoning")) if shown]
+    if not thoughts:
+        # A model that gives no summary of its thinking still retells its
+        # working at the head of its answer: one point per step.
+        points += [_point(_headline(step), step) for step in steps]
+    if re.search(r'"songs"\s*:', answer):
+        listed = sum(1 for _ in _SONG_OBJECT.finditer(answer))
+        detail = [*note, *(f"• {c}" for c in criteria)]
+        points.append(_point(
+            f"Writing the list — {listed} songs so far" if listed else "Writing the list",
+            "\n".join(detail),
+        ))
+    elif note or criteria:
+        points.append(_point(
+            "Deciding what belongs", "\n".join([*note, *(f"• {c}" for c in criteria)]),
+        ))
+    return tuple(points[-MAX_POINTS:])
 
 
 _HOST = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")
@@ -801,6 +891,9 @@ async def _read_stream(
     answer: list[str] = []
     summary: list[str] = []
     queries: list[str] = []
+    # What happened, in order: ["thought", text so far] per section of the
+    # reasoning summary, ["search", query] per finished search.
+    trail: list[list[str]] = []
     items: list[dict] = []
     final: dict | None = None
     # Back-dated, so the first thing there is to show is shown at once.
@@ -809,7 +902,11 @@ async def _read_stream(
 
     async def publish() -> None:
         nonlocal sent
-        live = CuratorLive(live_text("".join(summary), "".join(answer)), tuple(queries))
+        said = "".join(answer)
+        live = CuratorLive(
+            live_text("".join(summary), said), tuple(queries),
+            live_points([(kind, text) for kind, text in trail], said),
+        )
         if live == sent:
             return
         sent = live
@@ -830,13 +927,19 @@ async def _read_stream(
             answer.append(delta)
         elif kind == "response.reasoning_summary_text.delta" and isinstance(delta, str):
             summary.append(delta)
-        elif kind == "response.reasoning_summary_part.added" and summary:
-            summary.append("\n")
+            if not trail or trail[-1][0] != "thought":
+                trail.append(["thought", ""])
+            trail[-1][1] += delta
+        elif kind == "response.reasoning_summary_part.added":
+            if summary:
+                summary.append("\n")
+            trail.append(["thought", ""])
         elif kind == "response.output_item.done" and isinstance(event.get("item"), dict):
             items.append(event["item"])
             for query in search_trail({"output": [event["item"]]})[0]:
                 if query not in queries and len(queries) < MAX_QUERIES:
                     queries.append(query)
+                    trail.append(["search", query])
         elif kind in ("response.completed", "response.incomplete"):
             final = event["response"] if isinstance(event.get("response"), dict) else None
             return True
