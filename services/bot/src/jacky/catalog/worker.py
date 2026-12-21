@@ -36,6 +36,7 @@ class CatalogWorker:
         self._task: asyncio.Task | None = None
         self._due: dict[str, float] = {}
         self._woken: asyncio.Event | None = None
+        self._woken_jobs: set[str] = set()
 
     def start(self) -> None:
         if self._task is None and self.jobs:
@@ -57,6 +58,7 @@ class CatalogWorker:
         for name, job in self.jobs.items():
             if due.get(name, 0.0) > now:
                 continue
+            self._woken_jobs.discard(name)
             try:
                 wait = float(await job())
             except asyncio.CancelledError:
@@ -64,6 +66,10 @@ class CatalogWorker:
             except Exception as exc:  # noqa: BLE001 — contained per job
                 log.warning("catalog job %s failed: %s", name, type(exc).__name__)
                 wait = RETRY_AFTER_ERROR_S
+            # Woken while it ran: what it worked from changed under it, so
+            # its own idea of when to come back is already out of date.
+            if name in self._woken_jobs:
+                wait = 1.0
             due[name] = self.clock() + max(1.0, wait)
         return max(1.0, min(due.values()) - self.clock())
 
@@ -73,12 +79,12 @@ class CatalogWorker:
         Call from the bot's event loop."""
         if name in self.jobs:
             self._due[name] = 0.0
+            self._woken_jobs.add(name)
             if self._woken is not None:
                 self._woken.set()
 
     async def _wait(self, seconds: float) -> None:
         """Sleep, or until woken — whichever comes first."""
-        self._woken.clear()
         try:
             await asyncio.wait_for(self._woken.wait(), timeout=seconds)
         except TimeoutError:
@@ -88,4 +94,7 @@ class CatalogWorker:
         self._woken = asyncio.Event()
         await self.sleep(self.start_delay)
         while True:
+            # Cleared BEFORE the jobs run, not before the wait: a wake that
+            # arrives while a job is running must still cut the wait short.
+            self._woken.clear()
             await self._wait(await self.run_due(self._due))

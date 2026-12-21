@@ -339,6 +339,48 @@ def test_keywords_added_on_a_dashboard_reach_the_grower_and_wake_it(catalog):
     assert list(grower.all_keywords().values()) == ["K-pop", "game soundtracks"]
 
 
+async def test_keywords_seen_before_discord_is_ready_are_picked_up_after(catalog):
+    # The first snapshot can beat the gateway: no guild is known yet.
+    grower, worker, bot = _grower(catalog), _Worker(), _Bot(guilds=())
+    watcher = GrowKeywordWatcher(bot, None, grower, worker)
+    watcher._on_snapshot([_Snap(*_doc(doc="a", keyword="IU"))], None, None)
+    assert grower.all_keywords() == {} and watcher.entries == []
+    assert worker.woken == ["publish-status"]
+    bot._guilds.add(111111111111111111)
+    repo = _Repo()
+    await GrowStatusPublisher(repo, catalog, grower, watcher).job()
+    assert list(grower.all_keywords().values()) == ["IU"]
+    assert worker.woken[-1] == "grow-keywords"
+    assert [doc for _, doc, _ in repo.keyword_updates] == ["a"]
+    # And a server the bot leaves stops being searched for.
+    bot._guilds.clear()
+    await GrowStatusPublisher(repo, catalog, grower, watcher).job()
+    assert grower.all_keywords() == {}
+
+
+async def test_a_status_with_fewer_fields_is_not_rewritten_forever(catalog):
+    grower = _grower(catalog, keyword_every_s=7 * 86400)
+    watcher = GrowKeywordWatcher(_Bot(), None, grower, _Worker())
+    # Searched once, and now pushed over the limit by older documents: the
+    # document still carries the numbers from when it was searched.
+    stale = read_entry(*_doc(doc="zz", keyword="late one", at=999, status="scheduled",
+                             lastRunAt=5.0, lastAdded=3, nextRunAt=9.0))
+    older = [read_entry(*_doc(doc=f"d{n:02d}", keyword=f"genre {n:02d}", at=n))
+             for n in range(PER_SERVER)]
+    watcher.apply([*older, stale])
+    repo = _Repo()
+    publisher = GrowStatusPublisher(repo, catalog, grower, watcher)
+    await publisher.job()
+    assert ("111111111111111111", "zz", {"status": "over-limit"}) in repo.keyword_updates
+    # The write echoes back as a snapshot with every old field still there.
+    repo.keyword_updates.clear()
+    echoed = read_entry(*_doc(doc="zz", keyword="late one", at=999, status="over-limit",
+                              lastRunAt=5.0, lastAdded=3, nextRunAt=9.0))
+    watcher.apply([*older, echoed])
+    await publisher.job()
+    assert [doc for _, doc, _ in repo.keyword_updates if doc == "zz"] == []
+
+
 # ── what the bot writes back ─────────────────────────────────────────────
 
 
@@ -444,6 +486,27 @@ async def test_a_woken_job_runs_now_instead_of_waiting_out_its_pause():
     await asyncio.wait_for(again.wait(), timeout=2)
     assert ran == ["slow", "slow"]
     await worker.stop()
+
+
+async def test_a_job_woken_while_it_runs_comes_straight_back():
+    # A keyword added while the keyword job is mid-search: the job could not
+    # have seen it, so its "come back in half an hour" must not stand.
+    worker = None
+    ran: list[int] = []
+
+    async def job():
+        ran.append(len(ran))
+        if len(ran) == 1:
+            worker.wake("job")
+        return 3600
+
+    now = [100.0]
+    worker = CatalogWorker({"job": job}, start_delay=0, clock=lambda: now[0])
+    due: dict[str, float] = {}
+    assert await worker.run_due(due) == 1.0
+    now[0] += 1.0
+    assert await worker.run_due(due) == 3600
+    assert ran == [0, 1]
 
 
 def test_dates_are_plain_numbers_the_dashboard_can_read(catalog):

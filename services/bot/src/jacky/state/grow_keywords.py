@@ -93,7 +93,8 @@ def accept(entries: list[Entry], per_server: int = PER_SERVER) -> list[Entry]:
 class GrowKeywordWatcher:
     def __init__(self, bot: Any, repo: Any, grower: Any, worker: Any = None) -> None:
         self.bot, self.repo, self.grower, self.worker = bot, repo, grower, worker
-        self.entries: list[Entry] = []
+        self.entries: list[Entry] = []          # the documents that are ours
+        self._documents: list[Entry] = []       # every document, as last seen
         self._unsubscribe = None
 
     def start(self) -> None:
@@ -125,19 +126,29 @@ class GrowKeywordWatcher:
 
     def apply(self, entries: list[Entry]) -> None:
         """On the bot loop: the full set of keyword documents, as of now."""
+        self._documents = entries
+        self.refresh()
+        if self.worker is not None:
+            self.worker.wake("publish-status")
+
+    def refresh(self) -> None:
+        """Work out which documents count, and tell the grower. Called for
+        every snapshot and again before each status pass: the first snapshot
+        can arrive before Discord has said which servers the bot is in, and
+        the bot can join or leave one without any document changing."""
         # Only for servers this bot is in. The rules already require the
         # server document to exist, which only the bot creates; this also
         # drops servers it has since left.
-        entries = [e for e in entries if self.bot.get_guild(int(e.server_id)) is not None]
+        entries = [
+            e for e in self._documents if self.bot.get_guild(int(e.server_id)) is not None
+        ]
         accepted = accept(entries)
         self.entries = entries
         changed = self.grower.set_custom_keywords([e.keyword for e in accepted])
-        if self.worker is not None:
-            if changed:
-                # A new keyword is due at once: do not make it wait out the
-                # job's idle pause.
-                self.worker.wake("grow-keywords")
-            self.worker.wake("publish-status")
+        # A new keyword is due at once: it must not wait out the job's
+        # idle pause.
+        if changed and self.worker is not None:
+            self.worker.wake("grow-keywords")
 
 
 class GrowStatusPublisher:
@@ -198,12 +209,17 @@ class GrowStatusPublisher:
             await self.repo.set_catalog_status(status)
             self._published = status
         if self.watcher is not None:
+            self.watcher.refresh()
             states = await self.grower.keyword_states()
             for entry in list(self.watcher.entries):
                 wanted = self._wanted(entry, states)
-                if wanted != entry.shown:
+                # Only the fields this status has: a document that was once
+                # searched keeps its old numbers when it becomes
+                # "over-limit", and they must not look like a difference
+                # forever — every write here comes back as a snapshot.
+                if any(entry.shown.get(k) != v for k, v in wanted.items()):
                     await self.repo.update_grow_keyword(
                         entry.server_id, entry.doc_id, wanted,
                     )
-                    entry.shown = wanted
+                    entry.shown = {**entry.shown, **wanted}
         return STATUS_EVERY_S
