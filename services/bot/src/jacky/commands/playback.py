@@ -114,7 +114,7 @@ class Playback(commands.Cog):
             ))
             return
         try:
-            result = await self.service.resolve(query)
+            result = await self.service.resolve_play(query)
         except Exception as exc:  # noqa: BLE001 — surfaced to the user
             log.error("search failed for '%s': %s", query, exc)
             await ctx.send(embed=error_embed(f"Search failed: {exc}"))

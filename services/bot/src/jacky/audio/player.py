@@ -17,6 +17,8 @@ import time
 from datetime import timezone
 from typing import Any
 
+from jacky.audio.finder import SongFinder
+from jacky.audio.match import Match
 from jacky.audio.models import LoadResult, is_url, to_identifier, to_track_data
 from jacky.audio.node import NodeError
 from jacky.audio.provider import NodeProvider
@@ -77,6 +79,7 @@ class PlayerService:
         self._issued_position: dict[int, int] = {}   # guild -> position of the last play sent
         self._position_fresh: dict[int, bool] = {}   # guild -> positions[] is this track's
         self.search_retry_delay = SEARCH_RETRY_DELAY  # tests dial this to 0
+        self.finder = SongFinder(self.search)
         self.recovery_settle_delay = 2.0              # tests dial this to 0
         self.reconcile_interval = 30.0                # tests dial this to 0
 
@@ -106,6 +109,34 @@ class PlayerService:
             return LoadResult(kind="unsupported")
         node = self.provider.node_for(0)
         return await node.load_tracks(identifier)
+
+    async def search(self, text: str, *, music: bool = False) -> LoadResult:
+        """One text search: YouTube Music (songs) when `music`, else YouTube
+        (videos). A link is never searched for — it comes back `unsupported`
+        with the node not asked, whatever it points at."""
+        if is_url(text):
+            return LoadResult(kind="unsupported")
+        identifier = to_identifier(text, search="ytmsearch" if music else "ytsearch")
+        if identifier is None:
+            return LoadResult(kind="unsupported")
+        node = self.provider.node_for(0)
+        return await node.load_tracks(identifier)
+
+    async def resolve_play(self, query: str) -> LoadResult:
+        """Like `resolve`, for a request to PLAY something rather than to
+        list results: for plain text, the track to play comes FIRST in the
+        result — the song's own recording where one can be told apart from
+        its covers, live clips and dance practices (audio/finder.py). Links
+        behave exactly as in `resolve`."""
+        if not isinstance(query, str) or is_url(query):
+            return await self.resolve(query)
+        return await self.finder.find_query(query)
+
+    async def find_song(self, title: str, artist: str) -> Match | None:
+        """The recording of `title` by `artist`, or None when no search
+        result can be trusted to be it. Raises on a transport fault, which
+        is not evidence about the song."""
+        return await self.finder.find_candidate(title, artist)
 
     @staticmethod
     def _identifiers_for(td: dict) -> list[str]:

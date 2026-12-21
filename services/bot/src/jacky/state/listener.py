@@ -206,7 +206,7 @@ class ServerDocListener:
 
         if command == "play" and args:
             try:
-                result = await self.service.resolve(args)
+                result = await self.service.resolve_play(args)
             except Exception as exc:  # noqa: BLE001
                 log.error("retrigger play resolve failed: %s", exc)
                 return

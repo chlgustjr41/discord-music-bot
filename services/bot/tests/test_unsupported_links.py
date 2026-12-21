@@ -332,7 +332,11 @@ async def test_j_play_still_plays_allowed_links_and_searches(cog_bot, service, s
     cog = Playback(cog_bot)
     await cog.play.callback(cog, ctx, query="https://youtu.be/abc123")
     await cog.play.callback(cog, ctx, query="some song")
-    assert service.node.loads == ["https://youtu.be/abc123", "ytsearch:some song"]
+    # Plain text is looked for as a song first (YouTube Music), then as a
+    # video; the fake's canned track is not "some song", so both are asked.
+    assert service.node.loads == [
+        "https://youtu.be/abc123", "ytmsearch:some song", "ytsearch:some song",
+    ]
     assert (await service.repo.get_state(sid))["currentTrack"]["title"] == "Song"
 
 

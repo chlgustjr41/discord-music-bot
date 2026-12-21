@@ -43,7 +43,6 @@ import asyncio
 import datetime
 import logging
 import random
-import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -56,6 +55,8 @@ from jacky.api.playlist_curator import (
 )
 from jacky.api.voice_actions import DEFAULT_EFFORT, EFFORTS, MODEL_TIERS, Action
 from jacky.api.voice_grammar import normalize_playlist_name
+from jacky.audio.match import match_candidate
+from jacky.audio.match import norm as _norm
 
 log = logging.getLogger("jacky.ai_playlist")
 
@@ -76,8 +77,6 @@ AVOID_LIST_MAX = 100            # known songs the model is told to skip
 # A burst of searches from one home IP is the operational risk here, so the
 # fan-out is small and the total per build is bounded.
 RESOLVE_CONCURRENCY = 3
-RESOLVE_CONSIDER = 5            # search results looked at per candidate
-MIN_TRACK_S, MAX_TRACK_S = 60, 12 * 60
 MAX_CONSECUTIVE_ERRORS = 4
 
 # ── taste digest ─────────────────────────────────────────────────────────
@@ -101,8 +100,6 @@ REQUESTED_BY = "AI playlist"
 CREATED_BY = "AI"
 _TRACK_KEYS = ("title", "artist", "url", "thumbnail", "duration")
 _NAME_MAX = 60
-_WORD = re.compile(r"\w+")
-_KEY_STRIP = re.compile(r"[\W_]+")
 
 
 class BuildError(Exception):
@@ -115,10 +112,6 @@ class BuildOutcome:
     name: str
     tracks: int
     queued: bool
-
-
-def _norm(text: str) -> str:
-    return _KEY_STRIP.sub("", text.lower())
 
 
 def topic_key(topic: str) -> str:
@@ -135,67 +128,22 @@ def candidate_key(title: str, artist: str) -> str:
     return f"{_norm(title)}|{_norm(artist)}"
 
 
-def _tokens(text: str) -> set[str]:
-    """Words worth matching on: two or more characters, or any single
-    non-ASCII character (one CJK character is a word; one Latin letter is
-    noise)."""
-    return {
-        w for w in _WORD.findall(text.lower())
-        if len(w) > 1 or not w.isascii()
-    }
-
-
 def pick_match(candidate: Candidate, tracks: list) -> dict | None:
-    """The search result that IS the candidate, or None. See
+    """The video-search result that IS the candidate, or None. See
     pick_match_explained, which also says on what grounds."""
     return pick_match_explained(candidate, tracks)[0]
 
 
 def pick_match_explained(candidate: Candidate, tracks: list) -> tuple[dict | None, str]:
-    """(the search result that IS the candidate, why) — or (None, "").
+    """(the video-search result that IS the candidate, why) — or (None, "").
 
     `why` is one of "title+artist", "title" or "artist", and is what the
-    playlist's build record shows next to the pick.
-
-    A YouTube search always returns something, so "the first result" would
-    turn an invented song into whatever video ranked first. A result is
-    accepted when it names the song and the artist; failing that, when the
-    title alone appears in it; failing that, the FIRST result if it at least
-    names the artist — which is what keeps a song listed under its Korean
-    title findable from its English one, at the cost that a made-up title by
-    a real artist becomes some other song by that artist.
-
-    Streams and anything outside MIN_TRACK_S..MAX_TRACK_S are never accepted:
-    an hour-long "best of" mix matches every title in it.
+    playlist's build record shows next to the pick. The rules — and why a
+    cover, a live clip or an hour-long mix is never the answer — are
+    match_candidate's (audio/match.py).
     """
-    title_norm = _norm(candidate.title)
-    title_tokens, artist_tokens = _tokens(candidate.title), _tokens(candidate.artist)
-    usable: list[tuple[dict, bool, bool]] = []
-    for track in tracks[:RESOLVE_CONSIDER]:
-        info = track.get("info") if isinstance(track, dict) else None
-        if not isinstance(info, dict) or info.get("isStream"):
-            continue
-        length_s = (info.get("length") or 0) // 1000
-        if not MIN_TRACK_S <= length_s <= MAX_TRACK_S:
-            continue
-        haystack = f"{info.get('title') or ''} {info.get('author') or ''}"
-        hay_tokens, hay_norm = _tokens(haystack), _norm(haystack)
-        title_ok = bool(title_norm) and (
-            title_norm in hay_norm
-            or (bool(title_tokens) and
-                len(title_tokens & hay_tokens) * 2 >= len(title_tokens))
-        )
-        artist_ok = bool(artist_tokens & hay_tokens)
-        usable.append((track, title_ok, artist_ok))
-    for track, title_ok, artist_ok in usable:
-        if title_ok and artist_ok:
-            return track, "title+artist"
-    for track, title_ok, _ in usable:
-        if title_ok and len(title_norm) >= 4:
-            return track, "title"
-    if usable and usable[0][2]:
-        return usable[0][0], "artist"
-    return None, ""
+    found = match_candidate(candidate.title, candidate.artist, tracks)
+    return (found.track, found.how) if found else (None, "")
 
 
 def clean_name(text: str) -> str:
@@ -908,13 +856,10 @@ class AiPlaylistBuilder:
         """One candidate -> (track data, the ground it was matched on), or
         None when nothing acceptable came back. Raises on a transport fault,
         which is NOT evidence about the song."""
-        candidate = Candidate(entry["title"], entry["artist"])
-        result = await self.service.resolve(candidate.search_text)
-        if result.unsupported or not result.tracks:
+        found = await self.service.find_song(entry["title"], entry["artist"])
+        if found is None:
             return None
-        match, how = pick_match_explained(candidate, result.tracks)
-        if match is None:
-            return None
+        match, how = found.track, found.how
         info = match.get("info") or {}
         url = info.get("uri") or ""
         if not url:
