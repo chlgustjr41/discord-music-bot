@@ -55,7 +55,8 @@ service cloud.firestore {
       // listed here is bot-owned and read-only to clients: sessionCode,
       // serverName, serverIcon, voiceChannelId, voiceChannelName,
       // textChannelId, knownVoiceChannels, idleTimeoutMinutes,
-      // searchPlaylistName, and any field that does not exist yet.
+      // searchPlaylistName, trackFeedback, and any field that does not
+      // exist yet.
       //
       // Each field is validated only when THIS write changes it
       // (affectedKeys), so an untouched field never blocks an unrelated
@@ -68,7 +69,7 @@ service cloud.firestore {
                  'queue', 'currentTrack', 'isPlaying', 'isPaused', 'loopMode',
                  'volume', 'discordNotify', 'seekPosition', 'searchQuery',
                  'searchResults', 'retriggerCommand', 'resetRequested',
-                 'endSessionRequested', 'summonRequest'])
+                 'endSessionRequested', 'summonRequest', 'trackVote'])
 
           // The queue is rewritten whole on add / remove / reorder / shuffle.
           // Rules cannot iterate a list, so the SHAPE OF EACH ITEM IS NOT
@@ -126,6 +127,24 @@ service cloud.firestore {
                   && d.retriggerCommand.args.size() <= 2000
                   && d.retriggerCommand.triggeredAt is string
                   && d.retriggerCommand.triggeredAt.size() <= 40))
+
+          // 👍 / 👎 on the track that is playing. A command like the one
+          // above: the bot places the vote and clears the field. What the
+          // rules bound is its shape; WHETHER it counts is the bot's call —
+          // only for the track really playing, once per voter, rate-limited
+          // per server (services/bot/src/jacky/feedback.py). `voter` is an
+          // opaque id the browser chose and proves nothing. The result is
+          // written to `trackFeedback`, which no client may write.
+          && (!changed.hasAny(['trackVote'])
+              || (d.trackVote is map
+                  && d.trackVote.keys().hasOnly(['url', 'verdict', 'voter', 'at'])
+                  && d.trackVote.keys().hasAll(['url', 'verdict', 'voter', 'at'])
+                  && d.trackVote.url is string
+                  && d.trackVote.url.size() >= 1 && d.trackVote.url.size() <= 2048
+                  && d.trackVote.verdict in ['good', 'wrong', 'unfit']
+                  && d.trackVote.voter is string
+                  && d.trackVote.voter.size() >= 1 && d.trackVote.voter.size() <= 128
+                  && d.trackVote.at is string && d.trackVote.at.size() <= 40))
 
           // One-way request flags: a client raises them, the bot clears them.
           && (!changed.hasAny(['resetRequested']) || d.resetRequested == true)
@@ -218,6 +237,40 @@ service cloud.firestore {
         allow write: if false;
       }
 
+      // Keywords for the song catalog to search the web for — a genre, an
+      // artist, a game or a show ("Song catalog" on the dashboard). A client
+      // may ADD one and REMOVE one, and never edit one: the bot writes each
+      // keyword's status (queued, searched, next due) onto its document,
+      // and with no client update those fields are always the bot's.
+      //
+      // Adding one asks the bot to spend a paid web search, eventually. The
+      // spend is bounded by the bot, not here: a fixed number of searches a
+      // day whatever is added, ten keywords per server, and only for
+      // servers it is in (services/bot/src/jacky/state/grow_keywords.py).
+      // Rules cannot count documents, so the per-server limit cannot live
+      // here. What IS here: the server document must already exist — only
+      // the bot creates those — so keywords cannot be planted under made-up
+      // guild ids; and a keyword is a short name, never a link.
+      match /growKeywords/{keywordId} {
+        function validKeyword() {
+          let d = request.resource.data;
+          return d.keys().hasOnly(['keyword', 'addedBy', 'addedAt'])
+            && d.keys().hasAll(['keyword', 'addedBy', 'addedAt'])
+            && d.keyword is string
+            && d.keyword.size() >= 2 && d.keyword.size() <= 60
+            && !d.keyword.matches('.*://.*')
+            && d.addedBy is string && d.addedBy.size() <= 128
+            && d.addedAt == request.time;
+        }
+
+        allow read: if isSnowflake(serverId);
+        allow create: if isSnowflake(serverId)
+          && exists(/databases/$(database)/documents/servers/$(serverId))
+          && validKeyword();
+        allow delete: if isSnowflake(serverId);
+        allow update: if false;
+      }
+
       // "Most dragged" leaderboard. Written only by the dashboard, one
       // increment per drag. The id is derived from the track URL by the
       // client (see logDrag in frontend/src/components/Queue.tsx).
@@ -304,6 +357,19 @@ service cloud.firestore {
       match /history/{sessionId} {
         allow read, write: if false;
       }
+    }
+
+    // ── The song catalog's status ────────────────────────────────────────
+    // One document, `global`, written by the bot: how many songs the
+    // catalog holds, what arrived lately, and how its web searches are
+    // rationed. It is the same for every server — the catalog is shared —
+    // and holds nothing about any one of them (each server's own keywords
+    // live under /servers). So it is readable by anyone who asks for it by
+    // name, like a session code; it cannot be listed, and no client writes.
+    match /catalogStatus/{docId} {
+      allow get: if docId == 'global';
+      allow list: if false;
+      allow write: if false;
     }
 
     // ── Server owners (activation) ───────────────────────────────────────

@@ -404,13 +404,16 @@ async def test_search_failure_does_not_log_the_query(
     container stdout."""
     secret = "my deeply private search phrase"
 
-    async def boom(_query):
+    async def boom(_query, *, music=False):
         raise RuntimeError(
             f"GET /loadtracks?identifier=ytsearch%3A{secret.replace(' ', '%20')}"
             " -> HTTP 500"
         )
 
-    service.resolve = boom
+    # Both searches fail: the music one is swallowed (and logged), the video
+    # one is the failure the key reports. Neither may log what was said.
+    service.search = boom
+    service.finder.search = boom
     with caplog.at_level(0):
         results = await dispatcher.dispatch_all(
             guild_id, [Action("play", query=secret, placement="end")]

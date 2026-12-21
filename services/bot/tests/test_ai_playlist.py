@@ -812,7 +812,9 @@ def curator():
 @pytest.fixture
 async def builder(service, sid, curator, clock):
     """A builder over the conftest PlayerService, whose fake Lavalink answers
-    every 'ytsearch:Artist N Song N' with exactly that song."""
+    every music search 'ytmsearch:Artist N Song N' with exactly that song —
+    and every video search with nothing, unless a test says otherwise, so a
+    lookup the music search did not settle is visible as two loads."""
     node = service.node
 
     async def load_tracks(identifier):
@@ -821,10 +823,12 @@ async def builder(service, sid, curator, clock):
             raise RuntimeError("load failure (fake)")
         if identifier in node.load_results:
             return node.load_results[identifier]
-        if not identifier.startswith("ytsearch:"):
+        if identifier.startswith("ytsearch:"):
+            return LoadResult(kind="empty")
+        if not identifier.startswith("ytmsearch:"):
             # Starting playback re-loads the stored link; any track will do.
             return node.default_result
-        text = identifier.removeprefix("ytsearch:")
+        text = identifier.removeprefix("ytmsearch:")
         artist, _, title = text.partition(" Song ")
         number = title.strip()
         return LoadResult(kind="search", tracks=[make_track(
@@ -839,6 +843,16 @@ async def builder(service, sid, curator, clock):
         daily_search_cap=20, clock=clock, rng=random.Random(7),
         models={"luna": "gpt-6-luna", "sol": "gpt-6.2-sol", "astra": "gpt-6.3-astra"},
     )
+
+
+def _unfindable(service, n):
+    """Make both searches answer 'Artist n Song n' with an unrelated video:
+    the song is not on YouTube under that name, by either route."""
+    junk = LoadResult(
+        kind="search", tracks=[make_track(title="Minecraft", author="Gamer")]
+    )
+    service.node.load_results[f"ytmsearch:Artist {n} Song {n}"] = junk
+    service.node.load_results[f"ytsearch:Artist {n} Song {n}"] = junk
 
 
 def _today(builder):
@@ -1018,9 +1032,7 @@ async def test_unmatched_candidates_are_skipped_and_not_asked_again(
     builder, service, guild_id
 ):
     for n in range(1, 61, 2):                 # every odd song resolves to junk
-        service.node.load_results[f"ytsearch:Artist {n} Song {n}"] = LoadResult(
-            kind="search", tracks=[make_track(title="Minecraft", author="Gamer")]
-        )
+        _unfindable(service, n)
     outcome = await builder.build(guild_id, _web(10))
     assert outcome.tracks == 10
     pool = service.repo.topic_pools["t_kpop"]["entries"]
@@ -1035,7 +1047,9 @@ async def test_lookup_outage_stops_early_without_condemning_the_pool(
     with pytest.raises(BuildError, match="no playable songs"):
         await builder.build(guild_id, _web(10))
     # A few batches, not the whole pool — and nothing marked dead for it.
-    assert len(service.node.loads) <= 6
+    # Counted on the video search: the music search is optional, and its
+    # failures alone would never stop a build.
+    assert sum(i.startswith("ytsearch:") for i in service.node.loads) <= 6
     assert not any(e["dead"] for e in service.repo.topic_pools["t_kpop"]["entries"])
 
 
@@ -1172,9 +1186,7 @@ async def test_progress_counts_candidates_that_matched_nothing(
     builder, service, sid, guild_id
 ):
     for n in range(1, 61, 2):
-        service.node.load_results[f"ytsearch:Artist {n} Song {n}"] = LoadResult(
-            kind="search", tracks=[make_track(title="Minecraft", author="Gamer")]
-        )
+        _unfindable(service, n)
     await builder.build(guild_id, _web(10))
     done = _builds(service.repo, sid)[-1]
     dead = sum(1 for e in service.repo.topic_pools["t_kpop"]["entries"] if e["dead"])
@@ -1239,9 +1251,7 @@ async def test_a_web_playlist_records_its_search_and_every_decision(
     builder, service, sid, guild_id
 ):
     for n in (1, 2, 3, 4, 5, 6, 7, 8):       # a few candidates match nothing
-        service.node.load_results[f"ytsearch:Artist {n} Song {n}"] = LoadResult(
-            kind="search", tracks=[make_track(title="Minecraft", author="Gamer")]
-        )
+        _unfindable(service, n)
     await builder.build(
         guild_id, _web(10, prompt="create a new kpop playlist of ten songs")
     )
@@ -1363,10 +1373,18 @@ async def test_match_grounds_are_reported():
 
     both = _yt("NewJeans (뉴진스) 'Ditto' Official MV", "HYBE LABELS")
     assert pick_match_explained(Candidate("Ditto", "NewJeans"), [both]) == (both, "title+artist")
-    title_only = _yt("Bohemian Rhapsody (Remastered)", "Some Channel")
+    # The title alone is enough only when nothing says someone else is
+    # performing it: here the two names share no script, so cannot differ.
+    title_only = _yt("봄날 (Spring Day)", "BTS")
     assert pick_match_explained(
-        Candidate("Bohemian Rhapsody", "Queen"), [title_only]
+        Candidate("봄날", "방탄소년단"), [title_only]
     ) == (title_only, "title")
+    # A channel with a different, comparable name that never mentions the
+    # artist is somebody else's recording.
+    someone_else = _yt("Bohemian Rhapsody (Remastered)", "Some Channel")
+    assert pick_match_explained(
+        Candidate("Bohemian Rhapsody", "Queen"), [someone_else]
+    ) == (None, "")
     artist_only = _yt("방탄소년단 - 봄날", "HYBE LABELS")
     assert pick_match_explained(
         Candidate("Spring Day", "BTS 방탄소년단"), [artist_only]

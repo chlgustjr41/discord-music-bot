@@ -13,6 +13,7 @@ import { SearchPanel } from "./SearchPanel";
 import { PlaylistManager } from "./PlaylistManager";
 import { AiPlaylists } from "./AiPlaylists";
 import { AiPlaylistDream } from "./AiPlaylistDream";
+import { CatalogGrowth } from "./CatalogGrowth";
 import { VoiceListen } from "./VoiceListen";
 import { safeVoiceUrl } from "../lib/webVoice";
 import { CommandHistory } from "./CommandHistory";
@@ -257,7 +258,12 @@ function DashboardView({ sessionCode }: { sessionCode: string | undefined }) {
         </Card>
       )}
 
-      <NowPlaying track={state.currentTrack} isPaused={state.isPaused || !botConnected} serverId={serverId} />
+      <NowPlaying
+        track={state.currentTrack}
+        isPaused={state.isPaused || !botConnected}
+        serverId={serverId}
+        feedback={state.trackFeedback}
+      />
       <PlaybackControls state={state} serverId={serverId} disabled={!botConnected} />
       {voiceUrl && sessionCode && (
         <VoiceListen
@@ -278,6 +284,7 @@ function DashboardView({ sessionCode }: { sessionCode: string | undefined }) {
         searchPlaylistName={state.searchPlaylistName}
       />
       <AiPlaylists serverId={serverId} />
+      <CatalogGrowth serverId={serverId} />
       <StatsPanel serverId={serverId} />
       <MusicHistory serverId={serverId} />
       <CommandHistory serverId={serverId} />

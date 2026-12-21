@@ -53,6 +53,77 @@ export interface ServerState {
   webVoiceModels?: string[];
   serverName?: string;
   serverIcon?: string;
+  // 👍 / 👎 on the playing track. `trackFeedback` is the bot's: where the
+  // playing link stands and the answer to the last vote from a dashboard.
+  // `trackVote` is the command a dashboard writes; the bot clears it.
+  trackFeedback?: TrackFeedback | null;
+  trackVote?: TrackVote | null;
+}
+
+// "good": this video is the song. "wrong": it is a cover, a live clip, not
+// the song at all — never pick it again. "unfit": the right song, but it
+// does not belong in the playlist that was asked for.
+export type TrackVerdict = "good" | "wrong" | "unfit";
+
+export interface TrackVote {
+  url: string;
+  verdict: TrackVerdict;
+  voter: string;
+  at: string;
+}
+
+export interface TrackFeedback {
+  // The link these numbers are about. Shown only while it is the playing one.
+  url: string;
+  up: number;
+  down: number;
+  rejected: boolean;
+  // Was this track chosen for a playlist on this server — and for which one.
+  canUnfit: boolean;
+  label: string;
+  last?: { voter: string; verdict: TrackVerdict; text: string } | null;
+}
+
+// A keyword someone added for the song catalog to search the web for
+// (servers/{id}/growKeywords). Clients create and delete; the bot adds where
+// it stands. Times are epoch seconds; 0 means "never".
+export type GrowKeywordStatus =
+  | "queued"
+  | "scheduled"
+  | "failed"
+  | "over-limit"
+  | "invalid"
+  | "off";
+
+export interface GrowKeyword {
+  id: string;
+  keyword: string;
+  addedBy?: string;
+  status?: GrowKeywordStatus;
+  lastRunAt?: number;
+  lastAdded?: number;
+  nextRunAt?: number;
+}
+
+// catalogStatus/global — written by the bot, the same for every server.
+export interface CatalogStatus {
+  songs: number;
+  playable: number;
+  described: number;
+  grown: number;
+  confirmed: number;
+  rejected: number;
+  addedLately: number;
+  recent: { title: string; artist: string }[];
+  schedule: {
+    keywordsEnabled: boolean;
+    intervalHours: number;
+    dailySearches: number;
+    searchesToday: number;
+    perServerLimit: number;
+  };
+  builtinKeywords: Omit<GrowKeyword, "id" | "addedBy">[];
+  playlists: { name: string; lastReadAt: number; newEntries: number }[];
 }
 
 export interface Playlist {
@@ -95,8 +166,22 @@ export interface AiPlaylist {
 export type AiEffort = "quick" | "balanced" | "thorough";
 
 // Where a build's songs came from: a web search run for this build, songs
-// remembered from an earlier web search, or the server's own play history.
-export type AiOrigin = "web" | "pool" | "history";
+// remembered from an earlier web search, the server's own play history, or
+// the bot's song catalog (every song it has come to know, asked before a
+// web search is paid for).
+export type AiOrigin = "web" | "pool" | "history" | "catalog";
+
+// What a request was read as before the catalog was asked for it.
+export interface AiCatalogFilters {
+  artists?: string[];
+  excludeArtists?: string[];
+  dateFrom?: string; // YYYY-MM-DD, "" when open
+  dateTo?: string;
+  genres?: string[];
+  moods?: string[];
+  languages?: string[];
+  vibe?: string;
+}
 
 // One step of a build, as the bot recorded it (BuildProgress.record in
 // services/bot/src/jacky/ai_playlist.py). `t` is seconds since the build began.
@@ -133,6 +218,19 @@ export type AiLogEntry =
       effort?: AiEffort; // the effort the earlier search was run at
       tier?: string;
       model?: string;
+    }
+  | {
+      t: number;
+      kind: "catalog";
+      // "picked", or why the catalog had no answer and the web was searched.
+      outcome: "picked" | "small" | "needs-web" | "thin" | "failed";
+      size: number; // songs the catalog could offer at all
+      matched: number; // of those, how many met the request
+      considered: number; // how many the model was shown
+      chosen: number; // how many it chose
+      note: string;
+      criteria?: string[];
+      filters?: AiCatalogFilters;
     }
   | { t: number; kind: "no_search"; why: "daily-limit" | "search-failed" }
   | {

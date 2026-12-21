@@ -183,7 +183,7 @@ class VoiceIntentDispatcher:
 
     async def _play(self, guild_id: int, sid: str, action: Action) -> DispatchResult:
         try:
-            result = await self.service.resolve(action.query)
+            result = await self.service.resolve_play(action.query)
         except Exception as exc:  # noqa: BLE001 — surfaced on the key
             # Type name only. `action.query` is transcribed speech, and so is
             # the exception MESSAGE: node.py raises

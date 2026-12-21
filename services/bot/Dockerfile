@@ -14,6 +14,11 @@ RUN pip install --no-cache-dir -c constraints.txt .
 # compose bind-mounts read-only must be readable by uid 10001.
 RUN groupadd --system --gid 10001 app \
  && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin app
+# The one directory the process may write to: the track catalog's SQLite
+# file (CATALOG_PATH). Created HERE, owned by the runtime user, because a
+# named volume mounted on it takes its ownership from the image the first
+# time — no chown on the host is ever needed.
+RUN mkdir /data && chown 10001:10001 /data
 # Unbuffered logs so `docker logs` is real-time. No bytecode writes at
 # runtime: the container's root filesystem is read-only (deploy/docker-compose.yml).
 ENV PYTHONUNBUFFERED=1 \

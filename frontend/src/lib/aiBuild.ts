@@ -24,6 +24,14 @@ export const ORIGIN_LABEL: Record<AiOrigin, string> = {
   web: "Web search",
   pool: "Earlier web search",
   history: "Play history",
+  catalog: "Song catalog",
+};
+
+const ORIGIN_PHRASE: Record<AiOrigin, string> = {
+  web: "a new web search",
+  pool: "an earlier web search",
+  history: "your play history",
+  catalog: "the song catalog",
 };
 
 /**
@@ -34,15 +42,15 @@ export const ORIGIN_LABEL: Record<AiOrigin, string> = {
  */
 export function origins(basis: unknown, source?: string): AiOrigin[] {
   if (Array.isArray(basis)) {
-    return basis.filter((b): b is AiOrigin => b === "web" || b === "pool" || b === "history");
+    return basis.filter(
+      (b): b is AiOrigin => typeof b === "string" && Object.hasOwn(ORIGIN_LABEL, b),
+    );
   }
   return source === "history_top" || source === "history_recent" ? ["history"] : [];
 }
 
 function originPhrase(basis: AiOrigin[]): string {
-  const parts = basis.map((b) =>
-    b === "web" ? "a new web search" : b === "pool" ? "an earlier web search" : "your play history",
-  );
+  const parts = basis.map((b) => ORIGIN_PHRASE[b]);
   return parts.length ? ` from ${parts.join(" and ")}` : "";
 }
 

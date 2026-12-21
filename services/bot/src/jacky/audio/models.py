@@ -95,10 +95,18 @@ def supported_url(query: object) -> str | None:
     return f"{parts.scheme}://{host}{rest}"
 
 
-def to_identifier(query: object) -> str | None:
+# The two searches Lavalink's YouTube source answers. "ytmsearch" asks
+# YouTube Music and returns SONGS (title = the song, author = the performer);
+# "ytsearch" asks YouTube and returns videos. See audio/match.py for why the
+# difference matters.
+SEARCHES = ("ytsearch", "ytmsearch")
+
+
+def to_identifier(query: object, *, search: str = "ytsearch") -> str | None:
     """What to ask Lavalink for, given a raw query — or None for "nothing".
 
-    Plain text becomes a ytsearch, as it always has. Anything URL-looking is
+    Plain text becomes a search (`search` says which of SEARCHES; a ytsearch,
+    as it always has been, unless told otherwise). Anything URL-looking is
     either an allowlisted link (in supported_url's form) or None. Never a
     search for the link: that would still carry it to Lavalink, and would
     answer a refused link by quietly playing whatever the search turned up.
@@ -107,7 +115,9 @@ def to_identifier(query: object) -> str | None:
         return None
     if is_url(query):
         return supported_url(query)
-    return f"ytsearch:{query}"
+    if search not in SEARCHES:
+        search = SEARCHES[0]
+    return f"{search}:{query}"
 
 
 def to_track_data(track: dict, requested_by: str = "") -> dict:

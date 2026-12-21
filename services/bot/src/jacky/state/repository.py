@@ -17,6 +17,7 @@ import string
 from typing import Any
 
 from firebase_admin import firestore
+from google.api_core.exceptions import NotFound
 
 # 6 chars is the dashboard's human-typeable format (frontend contract).
 # secrets (CSPRNG) keeps codes unpredictable; codes are also single-session
@@ -291,6 +292,30 @@ class ServerRepository:
 
     async def set_ai_usage(self, server_id: str, day: str, searches: int) -> None:
         await self._run(self._set_ai_usage, server_id, day, searches)
+
+    # The catalog's growth, for the dashboards (state/grow_keywords.py).
+    # catalogStatus/global is one bot-written document anyone may read; a
+    # keyword document is created and deleted by clients, and the bot only
+    # ever adds its status fields to one that still exists.
+
+    def _set_catalog_status(self, data: dict) -> None:
+        self.db.collection("catalogStatus").document("global").set({
+            **data, "updatedAt": firestore.SERVER_TIMESTAMP,
+        })
+
+    async def set_catalog_status(self, data: dict) -> None:
+        await self._run(self._set_catalog_status, data)
+
+    def _update_grow_keyword(self, server_id: str, doc_id: str, data: dict) -> None:
+        ref = (self.db.collection("servers").document(server_id)
+               .collection("growKeywords").document(doc_id))
+        try:
+            ref.update(data)
+        except NotFound:
+            pass        # removed on the dashboard in the meantime
+
+    async def update_grow_keyword(self, server_id: str, doc_id: str, data: dict) -> None:
+        await self._run(self._update_grow_keyword, server_id, doc_id, data)
 
     # ── history ─────────────────────────────────────────────────────────
 

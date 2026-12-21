@@ -4,6 +4,21 @@ import os
 from dataclasses import dataclass
 
 
+def _on(value: str | None) -> bool:
+    """A switch that is on unless it is set to an off word."""
+    return (value or "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _entries(value: str | None) -> tuple:
+    """A comma- or newline-separated setting as its distinct entries."""
+    out: list[str] = []
+    for part in (value or "").replace("\n", ",").split(","):
+        entry = " ".join(part.split())
+        if entry and entry not in out:
+            out.append(entry)
+    return tuple(out)
+
+
 def _tier_models(env) -> dict:
     """tier -> model id for the tiers on offer, cheapest first.
 
@@ -51,6 +66,18 @@ class Settings:
     web_voice_daily_limit: int
     # tier name -> model id, for the tiers the dashboard may choose from.
     ai_playlist_models: dict
+    # Where the track catalog's SQLite file lives. "" runs without one.
+    catalog_path: str = ""
+    # The embeddings model the catalog describes songs and requests with.
+    openai_embedding_model: str = "text-embedding-3-small"
+    # Ask the catalog before paying for a web search (CATALOG_FIRST=0: off).
+    catalog_first: bool = True
+    # The catalog growing on its own (jacky/catalog/grow.py).
+    catalog_grow_playlists: tuple = ()
+    catalog_grow_keywords: tuple = ()
+    catalog_grow_interval_hours: int = 168
+    catalog_grow_daily_searches: int = 2
+    catalog_find_links: bool = True
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -105,6 +132,20 @@ class Settings:
                 0, int(os.environ.get("WEB_VOICE_DAILY_LIMIT") or "300")
             ),
             ai_playlist_models=_tier_models(os.environ),
+            catalog_path=(os.environ.get("CATALOG_PATH") or "").strip(),
+            openai_embedding_model=(
+                os.environ.get("OPENAI_EMBEDDING_MODEL") or "text-embedding-3-small"
+            ),
+            catalog_first=_on(os.environ.get("CATALOG_FIRST")),
+            catalog_grow_playlists=_entries(os.environ.get("CATALOG_GROW_PLAYLISTS")),
+            catalog_grow_keywords=_entries(os.environ.get("CATALOG_GROW_KEYWORDS")),
+            catalog_grow_interval_hours=max(
+                24, int(os.environ.get("CATALOG_GROW_INTERVAL_HOURS") or "168")
+            ),
+            catalog_grow_daily_searches=max(
+                0, int(os.environ.get("CATALOG_GROW_DAILY_SEARCHES") or "2")
+            ),
+            catalog_find_links=_on(os.environ.get("CATALOG_FIND_LINKS")),
         )
 
     @property
