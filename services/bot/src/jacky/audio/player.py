@@ -938,6 +938,9 @@ class PlayerService:
                 pass
         if ok:
             log.info("resumed '%s' at %dms for guild %s", td.get("title"), position_ms, guild_id)
+            # A resumed track is still the playing track: the dashboard's
+            # 👍 / 👎 must not disappear because the bot restarted.
+            await publish_track_feedback(self, str(guild_id), td.get("url"))
         else:
             await self.play_next(guild_id)
         return ok
