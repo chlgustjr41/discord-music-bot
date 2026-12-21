@@ -52,6 +52,9 @@ class _Stub:
     def start(self) -> None:
         pass
 
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return _Stub()
+
     def __getattr__(self, name: str) -> Any:
         return _Stub()
 
@@ -169,7 +172,11 @@ async def test_a_catalog_and_a_key_wire_the_whole_of_it(captured: dict[str, Any]
     assert isinstance(builder.librarian, Librarian)
     assert builder.librarian.catalog is bot.catalog
     # ...and every background job has what it needs.
-    assert await _jobs(bot) == ["describe", "grow-playlists", "grow-keywords", "find-links"]
+    assert await _jobs(bot) == [
+        "describe", "grow-playlists", "grow-keywords", "find-links", "publish-status",
+    ]
+    # Keywords people add on a dashboard reach the same grower the jobs run.
+    assert bot.grow_keywords.worker is bot.catalog_worker
 
 
 @pytest.mark.asyncio
@@ -181,14 +188,17 @@ async def test_without_a_key_the_catalog_still_finds_links_and_reads_charts(
         "catalog_grow_playlists": ("https://www.youtube.com/playlist?list=x",),
         "catalog_grow_keywords": ("K-pop",),      # needs a model: not run
     })
-    assert await _jobs(bot) == ["grow-playlists", "find-links"]
+    assert await _jobs(bot) == ["grow-playlists", "find-links", "publish-status"]
+    assert bot.grow_keywords.grower.keywords_enabled is False
 
 
 @pytest.mark.asyncio
 async def test_catalog_first_can_be_switched_off(captured: dict[str, Any]) -> None:
     bot = await _run_with_catalog({"openai_api_key": "sk-test", "catalog_first": False})
     assert captured["voice_dispatcher"].playlist_builder.librarian is None
-    assert await _jobs(bot) == ["describe", "find-links"]
+    # With a key, keywords can be searched even though none is configured:
+    # they may be added on a dashboard at any time.
+    assert await _jobs(bot) == ["describe", "grow-keywords", "find-links", "publish-status"]
 
 
 @pytest.mark.asyncio

@@ -331,15 +331,30 @@ class JackyBot(commands.Bot):
                 TrackTagger(self.http_session, key, settings.openai_intent_model),
                 Embedder(self.http_session, key, settings.openai_embedding_model),
             ).job
-        jobs.update(Grower(
+        from jacky.state.grow_keywords import GrowKeywordWatcher, GrowStatusPublisher
+
+        grower = Grower(
             catalog, self.service, curator,
             playlists=settings.catalog_grow_playlists,
             keywords=settings.catalog_grow_keywords,
             keyword_every_s=settings.catalog_grow_interval_hours * 3600,
             daily_searches=settings.catalog_grow_daily_searches,
             find_links=settings.catalog_find_links,
-        ).jobs())
+        )
+        jobs.update(grower.jobs())
+        # What the session dashboards show of all this, and the keywords
+        # people add there (jacky/state/grow_keywords.py).
+        publisher = GrowStatusPublisher(
+            self.repo, catalog, grower,
+            interval_hours=settings.catalog_grow_interval_hours,
+        )
+        jobs["publish-status"] = publisher.job
         self.catalog_worker = CatalogWorker(jobs)
+        self.grow_keywords = GrowKeywordWatcher(
+            self, self.repo, grower, self.catalog_worker
+        )
+        publisher.watcher = self.grow_keywords
+        self.grow_keywords.start()
         self.catalog_worker.start()
 
     async def on_ready(self) -> None:
@@ -366,6 +381,8 @@ class JackyBot(commands.Bot):
     async def close(self) -> None:
         if getattr(self, "summon_watcher", None):
             self.summon_watcher.stop()
+        if getattr(self, "grow_keywords", None):
+            self.grow_keywords.stop()
         if getattr(self, "catalog_worker", None):
             await self.catalog_worker.stop()
         if self._health_runner:

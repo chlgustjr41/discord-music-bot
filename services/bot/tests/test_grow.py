@@ -301,10 +301,14 @@ async def test_each_keyword_is_searched_once_per_interval(catalog, service, cloc
     assert await grower.keywords_job() == BACKLOG_PAUSE_S       # one more is due
     assert await grower.keywords_job() == IDLE_PAUSE_S
     assert await grower.keywords_job() == IDLE_PAUSE_S
-    assert [c["topic"] for c in curator.calls] == ["new K-pop releases", "new game OST releases"]
+    assert ['"K-pop"' in c["topic"] for c in curator.calls] == [True, False]
+    assert '"game OST"' in curator.calls[1]["topic"]
     call = curator.calls[0]
     assert call["effort"] == "quick" and call["max_searches"] == 1
-    assert "today is 2027-01-15" in call["prompt"]
+    # The brief tells the model to work out what the keyword names, and it
+    # is not passed off as something a person said.
+    assert "today is 2027-01-15" in call["topic"] and "artist or a group" in call["topic"]
+    assert "prompt" not in call
     stats = await catalog.stats()
     assert stats["tracks"] == stats["grown"] == 8 and stats["playable"] == 0
     # The second search was told what the first one found.
@@ -318,7 +322,7 @@ async def test_the_grower_never_spends_more_than_its_own_daily_searches(
     catalog, service, clock
 ):
     curator = FakeCurator()
-    grower = _grower(catalog, service, clock, curator, keywords=["a", "b", "c"],
+    grower = _grower(catalog, service, clock, curator, keywords=["aa", "bb", "cc"],
                      keyword_every_s=7 * DAY, daily_searches=2)
     for _ in range(5):
         await grower.keywords_job()
@@ -326,7 +330,7 @@ async def test_the_grower_never_spends_more_than_its_own_daily_searches(
     assert (await catalog.grow_state("day:2027-01-15"))["count"] == 2
     clock.now += DAY                       # tomorrow the third gets its turn
     await grower.keywords_job()
-    assert [c["topic"] for c in curator.calls][-1] == "new c releases"
+    assert '"cc"' in curator.calls[-1]["topic"]
 
 
 async def test_a_failed_search_is_retried_in_hours_and_billed_if_it_was(
@@ -405,17 +409,102 @@ async def test_the_real_lookup_files_a_link_or_marks_the_song_unfindable(
 def test_only_the_jobs_with_work_to_do_exist(catalog, service, clock):
     assert list(_grower(catalog, service, clock).jobs()) == ["find-links"]
     assert _grower(catalog, service, clock, find_links=False).jobs() == {}
-    # Keywords need a curator and a daily number above zero.
+    # Keywords need a curator and a daily number above zero...
     assert "grow-keywords" not in _grower(
-        catalog, service, clock, keywords=["a"], daily_searches=3,
+        catalog, service, clock, keywords=["aa"], daily_searches=3,
     ).jobs()
     assert "grow-keywords" not in _grower(
-        catalog, service, clock, FakeCurator(), keywords=["a"], daily_searches=0,
+        catalog, service, clock, FakeCurator(), keywords=["aa"], daily_searches=0,
     ).jobs()
+    # ...but not a configured keyword: one may be added on a dashboard later.
     assert list(_grower(
-        catalog, service, clock, FakeCurator(), keywords=["a"], daily_searches=1,
-        playlists=[CHART],
+        catalog, service, clock, FakeCurator(), daily_searches=1, playlists=[CHART],
     ).jobs()) == ["grow-playlists", "grow-keywords", "find-links"]
+
+
+# ── keywords people add on a dashboard ───────────────────────────────────
+
+
+@pytest.mark.parametrize("typed, kept", [
+    ("  K-pop ", "K-pop"), ("game   soundtracks", "game soundtracks"), ("아이유", "아이유"),
+    ("x", ""), ("", ""), ("y" * 61, ""), ("https://evil.test/list", ""),
+    ("www.evil.test", ""), ("!!!", ""), (None, ""), (42, ""), (["K-pop"], ""),
+])
+def test_a_keyword_is_a_short_name_never_a_link(typed, kept):
+    from jacky.catalog.grow import clean_keyword
+
+    assert clean_keyword(typed) == kept
+
+
+async def test_dashboard_keywords_join_the_operators_and_spellings_collapse(
+    catalog, service, clock
+):
+    grower = _grower(catalog, service, clock, FakeCurator(), keywords=["K-pop"],
+                     keyword_every_s=7 * DAY, daily_searches=5)
+    assert grower.set_custom_keywords(["IU", "kpop", "K POP", "iu", "https://x.test"]) is True
+    # "kpop" is the operator's keyword already; "IU" and "iu" are one.
+    assert list(grower.all_keywords().values()) == ["K-pop", "iu"]
+    assert grower.set_custom_keywords(["IU"]) is False           # same set
+    assert grower.set_custom_keywords([]) is True
+    assert list(grower.all_keywords().values()) == ["K-pop"]
+
+
+async def test_the_keyword_that_has_waited_longest_goes_first(catalog, service, clock):
+    curator = FakeCurator()
+    grower = _grower(catalog, service, clock, curator, keywords=["K-pop"],
+                     keyword_every_s=7 * DAY, daily_searches=1)
+    await grower.keywords_job()                                  # K-pop, today
+    clock.now += 8 * DAY                                         # K-pop is due again...
+    grower.set_custom_keywords(["IU"])                           # ...and IU never ran
+    await grower.keywords_job()
+    assert '"IU"' in curator.calls[-1]["topic"]
+    # An artist keyword is told which of the artist's songs are already here.
+    await catalog.add_songs([("Blueming", "IU"), ("Ditto", "NewJeans")], source="play")
+    clock.now += 8 * DAY
+    await grower.keywords_job()                                  # K-pop's turn
+    clock.now += DAY
+    await grower.keywords_job()                                  # IU again
+    assert '"IU"' in curator.calls[-1]["topic"]
+    assert curator.calls[-1]["avoid"][0] == "IU - Blueming"
+
+
+async def test_where_each_keyword_stands_is_reported_for_the_dashboard(
+    catalog, service, clock
+):
+    curator = FakeCurator()
+    grower = _grower(catalog, service, clock, curator, keywords=["K-pop"],
+                     keyword_every_s=7 * DAY, daily_searches=5)
+    grower.set_custom_keywords(["IU"])
+    states = await grower.keyword_states()
+    assert [s["status"] for s in states.values()] == ["queued", "queued"]
+    assert states["kw:iu"] == {"keyword": "IU", "lastRunAt": 0.0, "lastAdded": 0,
+                               "nextRunAt": 0.0, "status": "queued"}
+    await grower.keywords_job()                                  # K-pop searched
+    curator.error = CuratorError("curation failed: 500")
+    await grower.keywords_job()                                  # IU fails
+    states = await grower.keyword_states()
+    assert states["kw:kpop"] == {
+        "keyword": "K-pop", "lastRunAt": clock.now, "lastAdded": 4,
+        "nextRunAt": clock.now + 7 * DAY, "status": "scheduled",
+    }
+    assert states["kw:iu"]["status"] == "failed"
+    assert states["kw:iu"]["lastRunAt"] == 0.0
+    assert states["kw:iu"]["nextRunAt"] == clock.now + KEYWORD_RETRY_S
+    assert await grower.searches_today() == 1
+    clock.now += 7 * DAY + 1
+    assert [s["status"] for s in (await grower.keyword_states()).values()] == [
+        "queued", "queued",
+    ]
+
+
+async def test_a_playlists_own_name_is_kept_for_the_dashboard(catalog, service, clock):
+    _chart(service, 2)
+    grower = _grower(catalog, service, clock, playlists=[CHART])
+    assert await grower.playlist_states() == [{"name": "", "lastReadAt": 0.0, "newEntries": 0}]
+    await grower.playlists_job()
+    assert await grower.playlist_states() == [
+        {"name": "Top 100 Songs", "lastReadAt": clock.now, "newEntries": 2},
+    ]
 
 
 def test_settings_read_the_grow_sources(monkeypatch):

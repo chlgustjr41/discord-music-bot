@@ -114,7 +114,9 @@ CREATE INDEX IF NOT EXISTS tags_tag ON tags (kind, tag);
 CREATE TABLE IF NOT EXISTS grow (
     key    TEXT PRIMARY KEY,
     at     REAL NOT NULL,
-    count  INTEGER NOT NULL DEFAULT 0
+    count  INTEGER NOT NULL DEFAULT 0,
+    -- a playlist's own name; for a keyword, "failed" after a failed search
+    label  TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS grow_seen (
     url  TEXT PRIMARY KEY,
@@ -609,6 +611,22 @@ class Catalog:
             default={"ok": False, "why": "unavailable"},
         ) or {"ok": False, "why": "unavailable"}
 
+    async def feedback_state(self, server_id: str, url: str) -> dict:
+        """Where `url` stands, for showing the buttons next to it: its votes,
+        whether it is rejected, and — when an AI playlist chose it for this
+        server — the request "Doesn't fit" would be about."""
+        def read() -> dict:
+            votes = self._one("SELECT up, down FROM votes WHERE url = ?", url)
+            served = self._served_for(server_id, url)
+            up, down = (votes["up"], votes["down"]) if votes else (0, 0)
+            return {
+                "up": up, "down": down, "rejected": down > up,
+                "canUnfit": served is not None,
+                "label": served["label"] if served else "",
+            }
+        blank = {"up": 0, "down": 0, "rejected": False, "canUnfit": False, "label": ""}
+        return await self._call(read, default=blank) or blank
+
     def _was_served(self, server_id: str, url: str) -> bool:
         return self._served_for(server_id, url) is not None
 
@@ -784,20 +802,64 @@ class Catalog:
     # ── growing on its own (catalog/grow.py) ─────────────────────────────
 
     async def grow_state(self, key: str) -> dict:
-        """{"at", "count"} for a grow source or day; zeros when unknown."""
-        def get() -> dict:
-            row = self._one("SELECT at, count FROM grow WHERE key = ?", key)
-            return dict(row) if row else {"at": 0.0, "count": 0}
-        return await self._call(get, default=None) or {"at": 0.0, "count": 0}
+        """{"at", "count", "label"} for a grow source or day; zeros when
+        unknown."""
+        blank = {"at": 0.0, "count": 0, "label": ""}
 
-    async def set_grow_state(self, key: str, *, at: float, count: int = 0) -> None:
+        def get() -> dict:
+            row = self._one("SELECT at, count, label FROM grow WHERE key = ?", key)
+            return dict(row) if row else dict(blank)
+        return await self._call(get, default=None) or dict(blank)
+
+    async def set_grow_state(
+        self, key: str, *, at: float, count: int = 0, label: str = "",
+    ) -> None:
         def put() -> None:
             self._db.execute(
-                "INSERT INTO grow (key, at, count) VALUES (?, ?, ?) "
-                "ON CONFLICT (key) DO UPDATE SET at = excluded.at, count = excluded.count",
-                (key, at, count),
+                "INSERT INTO grow (key, at, count, label) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (key) DO UPDATE SET at = excluded.at, "
+                "count = excluded.count, label = excluded.label",
+                (key, at, count, label),
             )
         await self._call(put)
+
+    async def names_by(self, performer: str, limit: int) -> list[str]:
+        """Songs whose artist carries every word of `performer`, newest
+        first, as "Artist - Title": what a search about that artist is told
+        it need not find again."""
+        words = _words(performer).split()
+
+        def names() -> list[str]:
+            if not words:
+                return []
+            where = " AND ".join("artist_words LIKE ?" for _ in words)
+            return [
+                f"{r['artist']} - {r['title']}".strip(" -") for r in self._all(
+                    f"SELECT title, artist FROM tracks WHERE {where} "
+                    "ORDER BY added_at DESC, id DESC LIMIT ?",
+                    *(f"% {word} %" for word in words), limit,
+                )
+            ]
+        return await self._call(names, default=[]) or []
+
+    async def growth(self, *, recent: int = 10, days: int = 7) -> dict:
+        """What the dashboard shows of the catalog: its sizes, how many
+        songs arrived in the last `days`, and the newest arrivals."""
+        def read() -> dict:
+            since = self.clock() - days * 86400
+            return {
+                **self._stats(),
+                "addedLately": self._one(
+                    "SELECT COUNT(*) FROM tracks WHERE added_at >= ?", since
+                )[0],
+                "recent": [
+                    {"title": r["title"], "artist": r["artist"]} for r in self._all(
+                        "SELECT title, artist FROM tracks "
+                        "ORDER BY added_at DESC, id DESC LIMIT ?", recent,
+                    )
+                ],
+            }
+        return await self._call(read, default={}) or {}
 
     async def grow_unseen(self, urls: Iterable[str]) -> list[str]:
         """Those of `urls` no grow pass has looked at, and that are not

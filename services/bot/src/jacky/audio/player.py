@@ -23,6 +23,7 @@ from jacky.audio.node import NodeError
 from jacky.audio.provider import NodeProvider
 from jacky.audio.stats import AudioStats, classify_frame_loss
 from jacky.state.repository import ServerRepository, generate_session_code
+from jacky.state.track_feedback import publish_track_feedback
 from jacky.state.untrusted import as_discord_id, as_volume, shape
 
 log = logging.getLogger("jacky.player")
@@ -548,6 +549,9 @@ class PlayerService:
             self._clear_failures(guild_id)
             # A new play gets its own retry.
             self._retried.pop(guild_id, None)
+            # After the play is issued, so the audio never waits for it:
+            # what the dashboard needs to show 👍 / 👎 next to this track.
+            await publish_track_feedback(self, sid, td.get("url"))
         else:
             await self.repo.set_current_track(sid, None)
         return ok

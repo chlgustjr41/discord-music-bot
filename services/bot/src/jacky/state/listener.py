@@ -15,6 +15,7 @@ import logging
 from datetime import timezone
 
 from jacky.audio.models import is_url, to_track_data
+from jacky.state.track_feedback import publish_track_feedback
 from jacky.state.untrusted import as_seek_seconds, as_volume, shape
 
 log = logging.getLogger("jacky.listener")
@@ -57,6 +58,12 @@ class ServerDocListener:
 
     async def _handle_changes(self, old: dict, new: dict) -> None:
         guild_id = int(self.server_id)
+
+        # 👍 / 👎 pressed on the dashboard. Handled first and without
+        # returning: a vote must not swallow a command in the same write.
+        vote = new.get("trackVote")
+        if vote and vote != old.get("trackVote"):
+            await self._handle_track_vote(vote, new.get("currentTrack"))
 
         new_query = new.get("searchQuery")
         if new_query and new_query != old.get("searchQuery"):
@@ -236,6 +243,29 @@ class ServerDocListener:
             volume = as_volume(args, default=None)
             if volume is not None:
                 await self.service.set_volume(guild_id, volume)
+
+    async def _handle_track_vote(self, vote: object, current: object) -> None:
+        """`trackVote` is written by a web client and cleared here, whatever
+        it held, so the same vote is never read twice."""
+        try:
+            handler = getattr(self.bot, "feedback", None)
+            if handler is None:
+                return
+            placed = await handler.record_web(self.server_id, vote, current)
+            if placed is None:
+                log.warning("ignoring a malformed trackVote (%s) for guild %s",
+                            shape(vote), self.server_id)
+                return
+            voter, verdict, text = placed
+            await publish_track_feedback(
+                self.bot, self.server_id,
+                current.get("url") if isinstance(current, dict) else None,
+                last={"voter": voter, "verdict": verdict, "text": text},
+            )
+        except Exception as exc:  # noqa: BLE001 — a vote must not break the listener
+            log.warning("dashboard vote failed: %s", type(exc).__name__)
+        finally:
+            await self.repo.update_state(self.server_id, {"trackVote": None})
 
     async def _handle_end_session(self) -> None:
         await self.service.teardown_session(

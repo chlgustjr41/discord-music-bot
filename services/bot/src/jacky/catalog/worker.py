@@ -34,6 +34,8 @@ class CatalogWorker:
         self.sleep = sleep
         self.clock = clock or (lambda: asyncio.get_running_loop().time())
         self._task: asyncio.Task | None = None
+        self._due: dict[str, float] = {}
+        self._woken: asyncio.Event | None = None
 
     def start(self) -> None:
         if self._task is None and self.jobs:
@@ -65,8 +67,25 @@ class CatalogWorker:
             due[name] = self.clock() + max(1.0, wait)
         return max(1.0, min(due.values()) - self.clock())
 
+    def wake(self, name: str) -> None:
+        """Make job `name` due now and cut the current wait short: something
+        it works from has just changed (a keyword was added on a dashboard).
+        Call from the bot's event loop."""
+        if name in self.jobs:
+            self._due[name] = 0.0
+            if self._woken is not None:
+                self._woken.set()
+
+    async def _wait(self, seconds: float) -> None:
+        """Sleep, or until woken — whichever comes first."""
+        self._woken.clear()
+        try:
+            await asyncio.wait_for(self._woken.wait(), timeout=seconds)
+        except TimeoutError:
+            pass
+
     async def run(self) -> None:
+        self._woken = asyncio.Event()
         await self.sleep(self.start_delay)
-        due: dict[str, float] = {}
         while True:
-            await self.sleep(await self.run_due(due))
+            await self._wait(await self.run_due(self._due))

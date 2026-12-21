@@ -11,12 +11,15 @@ PLAYLISTS — free. YouTube publishes its charts and new-release lists as
   — as a clean title and performer with its recording. Entries are
   remembered, so tomorrow only what is new on the chart is looked up.
 
-KEYWORDS — paid, and rationed. For each configured keyword ("K-pop", "game
-  soundtracks") the web is searched for recent releases, at most once per
-  interval and never beyond a daily number of searches that is the grower's
-  own — separate from the searches people's playlists may use. What comes
-  back are song NAMES; they join the catalog like the candidates of any
-  search.
+KEYWORDS — paid, and rationed. A keyword is a genre, a scene, a franchise
+  or an artist: "K-pop", "game soundtracks", "IU". Some are the operator's
+  (CATALOG_GROW_KEYWORDS); the rest are added and removed by people on a
+  session dashboard (state/grow_keywords.py). For each, the web is searched
+  — for an artist, their songs; for anything else, its recent releases — at
+  most once per interval and never beyond a daily number of searches that
+  is the grower's own, separate from the searches people's playlists may
+  use. The keyword that has waited longest goes first. What comes back are
+  song NAMES; they join the catalog like the candidates of any search.
 
 LINKS — free. Songs known by name only (from a keyword search, or the
   candidates a playlist search returned but did not use) are looked up on
@@ -37,7 +40,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 from jacky.api.playlist_curator import CuratorError, CuratorSpentError
-from jacky.audio.match import MAX_TRACK_S, MIN_TRACK_S, match_listing
+from jacky.audio.match import MAX_TRACK_S, MIN_TRACK_S, match_listing, norm
 from jacky.audio.models import to_track_data
 
 log = logging.getLogger("jacky.grow")
@@ -53,6 +56,26 @@ RETRY_PAUSE_S = 15 * 60         # after Lavalink failed
 KEYWORD_RETRY_S = 6 * 3600      # after a keyword's search failed
 KEYWORD_WANT = 60               # songs asked for per keyword search
 AVOID_MAX = 100
+KEYWORD_MIN_CHARS, KEYWORD_MAX_CHARS = 2, 60
+
+
+def clean_keyword(value: object) -> str:
+    """A keyword someone typed, as it will be searched for — or "" when it
+    is not one: not text, too short or long, or a link (a keyword is a name
+    to search the web for, never an address to fetch)."""
+    if not isinstance(value, str):
+        return ""
+    keyword = " ".join(value.split())
+    if not KEYWORD_MIN_CHARS <= len(keyword) <= KEYWORD_MAX_CHARS:
+        return ""
+    if "://" in keyword or keyword.lower().startswith("www.") or not norm(keyword):
+        return ""
+    return keyword
+
+
+def keyword_key(keyword: str) -> str:
+    """One key for "K-pop", "kpop" and "K POP": they are one search."""
+    return f"kw:{norm(keyword)}"
 
 
 class Grower:
@@ -71,16 +94,38 @@ class Grower:
         self.find_links = find_links
         self.clock = clock
         self.sleep = sleep or asyncio.sleep
+        # Keywords added on dashboards: key -> the keyword as typed.
+        self.custom: dict[str, str] = {}
         # Entries of the playlist being worked through: (playlist, entry).
         self._entries: deque[tuple[str, dict]] = deque()
         self._added: dict[str, int] = {}
+
+    @property
+    def keywords_enabled(self) -> bool:
+        """Can a keyword be searched for at all on this bot?"""
+        return self.curator is not None and self.daily_searches > 0
+
+    def set_custom_keywords(self, keywords: Sequence[str]) -> bool:
+        """Replace the dashboard-added keywords. True if the set changed."""
+        custom = {keyword_key(k): k for k in keywords if clean_keyword(k)}
+        for keyword in self.keywords:
+            custom.pop(keyword_key(keyword), None)      # already the operator's
+        changed = set(custom) != set(self.custom)
+        self.custom = custom
+        return changed
+
+    def all_keywords(self) -> dict[str, str]:
+        """key -> keyword, the operator's first."""
+        return {**{keyword_key(k): k for k in self.keywords}, **self.custom}
 
     def jobs(self) -> dict[str, Callable[[], Awaitable[float]]]:
         """The jobs this configuration has work for, for CatalogWorker."""
         jobs: dict[str, Callable[[], Awaitable[float]]] = {}
         if self.playlists:
             jobs["grow-playlists"] = self.playlists_job
-        if self.keywords and self.daily_searches > 0:
+        # Whenever keywords CAN be searched, not only when some are
+        # configured: more may arrive from a dashboard at any time.
+        if self.keywords_enabled:
             jobs["grow-keywords"] = self.keywords_job
         if self.find_links:
             jobs["find-links"] = self.links_job
@@ -112,7 +157,10 @@ class Grower:
             fresh = await self.catalog.grow_unseen(list(entries))
             self._entries.extend((url, entries[link]) for link in fresh)
             self._added[url] = 0
-            await self.catalog.set_grow_state(key, at=now, count=len(fresh))
+            await self.catalog.set_grow_state(
+                key, at=now, count=len(fresh),
+                label=str(result.playlist_name or "")[:120],
+            )
             log.info("grow: playlist %r has %d new entries of %d",
                      result.playlist_name or "", len(fresh), len(entries))
             return True
@@ -163,59 +211,108 @@ class Grower:
             self.clock(), datetime.UTC
         ).strftime("%Y-%m-%d")
 
+    async def keyword_states(self) -> dict[str, dict]:
+        """key -> where each keyword stands, for the dashboards:
+        {"keyword", "lastRunAt", "lastAdded", "nextRunAt", "status"} with
+        status "queued" (never searched, or due and waiting for its turn),
+        "scheduled" (searched; next at `nextRunAt`) or "failed" (the last
+        search failed; retried at `nextRunAt`). Times are epoch seconds."""
+        out: dict[str, dict] = {}
+        now = self.clock()
+        for key, keyword in self.all_keywords().items():
+            state = await self.catalog.grow_state(key)
+            ran, failed = state["at"] > 0, state["label"] == "failed"
+            next_at = state["at"] + self.keyword_every_s if ran else 0.0
+            out[key] = {
+                "keyword": keyword,
+                # A failed search's `at` is back-dated to schedule the
+                # retry, so it is not a time anything ran.
+                "lastRunAt": state["at"] if ran and not failed else 0.0,
+                "lastAdded": state["count"],
+                "nextRunAt": next_at,
+                "status": (
+                    "failed" if failed and next_at > now
+                    else "scheduled" if ran and next_at > now else "queued"
+                ),
+            }
+        return out
+
+    async def searches_today(self) -> int:
+        return (await self.catalog.grow_state(f"day:{self._day()}"))["count"]
+
     async def keywords_job(self) -> float:
         now = self.clock()
-        due = [
-            keyword for keyword in self.keywords
-            if now - (await self.catalog.grow_state(f"kw:{keyword}"))["at"]
-            >= self.keyword_every_s
-        ]
-        if not due:
+        waiting: list[tuple[float, str, str]] = []
+        for key, keyword in self.all_keywords().items():
+            at = (await self.catalog.grow_state(key))["at"]
+            if now - at >= self.keyword_every_s:
+                waiting.append((at, key, keyword))
+        if not waiting:
             return IDLE_PAUSE_S
         day_key = f"day:{self._day()}"
         spent = (await self.catalog.grow_state(day_key))["count"]
         if spent >= self.daily_searches:
-            return IDLE_PAUSE_S         # today's are spent; the keyword stays due
-        keyword = due[0]
-        today = self._day()
+            return IDLE_PAUSE_S         # today's are spent; the keywords stay due
+        # The one that has waited longest; a new keyword has never run.
+        _, key, keyword = min(waiting, key=lambda w: w[0])
+        avoid = [
+            *await self.catalog.names_by(keyword, AVOID_MAX // 2),
+            *await self.catalog.recent_names(AVOID_MAX // 2),
+        ]
         try:
             result = await self.curator.curate(
-                f"new {keyword} releases",
+                # The whole brief is the topic: `prompt` is reserved for
+                # words a person spoke, and is labelled as such to the model.
+                f"songs for the music-catalog keyword \"{keyword}\". First work "
+                "out what it names. If it is an artist or a group: their "
+                "songs, the newest releases first, then their best known. If "
+                "it is a genre, a scene, a mood or a franchise (a game, a "
+                "show, a film): songs of it released in the last few weeks "
+                f"(today is {self._day()}), and if there are few, its most "
+                "notable ones. Only real, officially released songs",
                 want=KEYWORD_WANT, effort="quick", max_searches=1,
-                avoid=await self.catalog.recent_names(AVOID_MAX),
-                prompt=(
-                    f"songs in the category '{keyword}' that were released in "
-                    f"the last few weeks (today is {today}). Only real, "
-                    "officially released songs; newest first."
-                ),
+                avoid=list(dict.fromkeys(avoid))[:AVOID_MAX],
             )
         except CuratorSpentError as exc:
             await self.catalog.set_grow_state(
                 day_key, at=now, count=spent + max(1, exc.searches)
             )
             log.warning("grow: keyword search failed (%s)", exc)
-            return await self._keyword_failed(keyword, now)
+            return await self._keyword_failed(key, now)
         except CuratorError as exc:
             log.warning("grow: keyword search failed (%s)", exc)
-            return await self._keyword_failed(keyword, now)
+            return await self._keyword_failed(key, now)
         await self.catalog.set_grow_state(
             day_key, at=now, count=spent + max(1, result.searches)
         )
         added = await self.catalog.add_songs(
             [(c.title, c.artist) for c in result.candidates], source="grow",
         )
-        await self.catalog.set_grow_state(f"kw:{keyword}", at=now, count=added)
-        log.info("grow: %d new songs of %d found for keyword %r",
-                 added, len(result.candidates), keyword)
-        return BACKLOG_PAUSE_S if len(due) > 1 else IDLE_PAUSE_S
+        await self.catalog.set_grow_state(key, at=now, count=added)
+        # The count only: a dashboard keyword is something a person typed.
+        log.info("grow: %d new songs of %d found for a keyword",
+                 added, len(result.candidates))
+        return BACKLOG_PAUSE_S if len(waiting) > 1 else IDLE_PAUSE_S
 
-    async def _keyword_failed(self, keyword: str, now: float) -> float:
+    async def _keyword_failed(self, key: str, now: float) -> float:
         # Due again in a few hours, not at once: a failing search must not
         # be retried every pass.
         await self.catalog.set_grow_state(
-            f"kw:{keyword}", at=now - self.keyword_every_s + KEYWORD_RETRY_S,
+            key, at=now - self.keyword_every_s + KEYWORD_RETRY_S, label="failed",
         )
         return BACKLOG_PAUSE_S
+
+    async def playlist_states(self) -> list[dict]:
+        """The operator's playlists, for the dashboards: their own names
+        (once read), when last read, and how many new entries that found."""
+        out = []
+        for url in self.playlists:
+            state = await self.catalog.grow_state(f"pl:{url}")
+            out.append({
+                "name": state["label"], "lastReadAt": state["at"],
+                "newEntries": state["count"],
+            })
+        return out
 
     # ── links for songs known by name ────────────────────────────────────
 

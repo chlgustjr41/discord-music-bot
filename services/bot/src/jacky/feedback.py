@@ -24,11 +24,13 @@ touches playback: a 👎 does not skip the track.
 
 import logging
 import re
+import time
 from typing import Any
 
 import discord
 
 from jacky.catalog import url_key
+from jacky.state.track_feedback import publish_track_feedback
 
 log = logging.getLogger("jacky.feedback")
 
@@ -46,22 +48,73 @@ _REMEMBER_PRESSES = 20_000
 _CUSTOM_ID = re.compile(r"fb:(?P<verdict>good|wrong|unfit):(?P<key>[0-9a-f]{24})")
 
 
+# The dashboard's buttons are pressed by people nobody can be held to (the
+# session code is the only capability), and a 👎 counts for every server. So
+# a dashboard vote must be about the track that server is playing right now,
+# and one server's dashboard may place only this many in this long.
+WEB_VOTES_PER_WINDOW = 20
+WEB_VOTE_WINDOW_S = 10 * 60
+VERDICTS = ("good", "wrong", "unfit")
+_MAX_VOTER_CHARS = 128
+
+
 class FeedbackHandler:
     """Turns a button press into a catalog vote and a sentence to answer
     with. Separate from the Discord glue below so it can be tested."""
 
-    def __init__(self, catalog: Any) -> None:
+    def __init__(self, catalog: Any, *, clock=time.monotonic) -> None:
         self.catalog = catalog
-        self._pressed: dict[tuple[int, str, str], None] = {}
+        self.clock = clock
+        self._pressed: dict[tuple[object, str, str], None] = {}
+        self._web_votes: dict[str, list[float]] = {}
 
     async def record(self, guild_id: int, user_id: int, verdict: str, key: str) -> str:
         seen = await self.catalog.seen(key)
         if not seen:
             return "I no longer have a record of that track."
-        press = (user_id, key, verdict)
+        return await self._place(
+            str(guild_id), user_id, verdict, seen["url"], seen.get("title") or ""
+        )
+
+    async def record_web(
+        self, server_id: str, vote: object, current: object,
+    ) -> tuple[str, str, str] | None:
+        """A vote written by the dashboard (`trackVote` on the server
+        document) -> (voter, verdict, the answer in plain words), or None
+        when it is not a vote at all. `current` is the server's
+        currentTrack: a dashboard vote counts only for what is playing.
+
+        Everything in `vote` was written by a web client; nothing in it is
+        trusted, and nothing here raises on any shape of it."""
+        if not isinstance(vote, dict):
+            return None
+        url, verdict, voter = vote.get("url"), vote.get("verdict"), vote.get("voter")
+        if not (isinstance(url, str) and url and isinstance(voter, str) and voter):
+            return None
+        if verdict not in VERDICTS:
+            return None
+        voter = voter[:_MAX_VOTER_CHARS]
+        playing = current.get("url") if isinstance(current, dict) else None
+        if url != playing:
+            return voter, verdict, "That track is no longer playing, so the vote wasn't counted."
+        now = self.clock()
+        recent = [t for t in self._web_votes.get(server_id, []) if now - t < WEB_VOTE_WINDOW_S]
+        if len(recent) >= WEB_VOTES_PER_WINDOW:
+            self._web_votes[server_id] = recent
+            return voter, verdict, "Too many votes from this dashboard just now. Try again later."
+        title = current.get("title") if isinstance(current.get("title"), str) else ""
+        text = await self._place(server_id, f"web:{voter}", verdict, url, title)
+        self._web_votes[server_id] = [*recent, now]
+        # The Discord answer is markdown; the dashboard shows plain text.
+        return voter, verdict, text.replace("**", "")
+
+    async def _place(
+        self, server_id: str, voter: object, verdict: str, url: str, title: str,
+    ) -> str:
+        press = (voter, url_key(url), verdict)
         if press in self._pressed:
             return "You already said so — it's counted."
-        result = await self.catalog.feedback(str(guild_id), seen["url"], verdict)
+        result = await self.catalog.feedback(server_id, url, verdict)
         if not result.get("ok"):
             if result.get("why") == "no-context":
                 return "That track wasn't chosen for a playlist, so there is nothing to un-fit it from."
@@ -70,7 +123,7 @@ class FeedbackHandler:
         if len(self._pressed) > _REMEMBER_PRESSES:
             for old in list(self._pressed)[: _REMEMBER_PRESSES // 2]:
                 del self._pressed[old]
-        title = seen.get("title") or "that track"
+        title = title or "that track"
         if verdict == "good":
             return f"👍 Noted — **{title}** is the right track."
         if verdict == "wrong":
@@ -112,11 +165,22 @@ class FeedbackButton(
                 text = await handler.record(
                     interaction.guild_id, interaction.user.id, self.verdict, self.key
                 )
+                await _refresh_dashboard(interaction.client, interaction.guild_id, self.key)
             except Exception as exc:  # noqa: BLE001 — a press must get an answer
                 log.warning("feedback failed: %s", type(exc).__name__)
                 text = "Couldn't record that just now."
         # Only the person who pressed sees the answer.
         await interaction.response.send_message(text, ephemeral=True)
+
+
+async def _refresh_dashboard(bot: Any, guild_id: int, key: str) -> None:
+    """After a press in Discord: if that track is the one playing, the
+    dashboard's counts next to it are brought up to date."""
+    state = await bot.repo.get_state(str(guild_id)) or {}
+    current = state.get("currentTrack")
+    url = current.get("url") if isinstance(current, dict) else None
+    if isinstance(url, str) and url and url_key(url) == key:
+        await publish_track_feedback(bot, str(guild_id), url)
 
 
 def feedback_view(url: str, *, fit: bool = False) -> discord.ui.View:
