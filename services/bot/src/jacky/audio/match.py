@@ -538,3 +538,61 @@ def bridge_query(
             )
             return Match(song, "query", score(reading), reading)
     return None
+
+
+# ── a chart entry, as the song it lists ──────────────────────────────────
+# A chart or a "new releases" playlist lists VIDEOS: "IVE 아이브 'Looks Can
+# Kill' MV" on the channel "STARSHIP and IVE". The song is in there, but
+# not as data. Searching YouTube Music for the entry's title and keeping the
+# result that the entry itself spells out — title and performer both —
+# yields the song as a clean record ("Looks Can Kill" by IVE) with the
+# recording to play. An entry that names no music result this way (a
+# translated title, a medley, a compilation) is left alone: nothing is
+# guessed into the catalog.
+
+_BRACKETED = re.compile(r"\s*[(\[（【][^)\]）】]*[)\]）】]")
+
+
+def _core(title: str) -> str:
+    """A song title without its bracketed asides — "(feat. …)", "[2026
+    Remaster]" — which a video title words differently or not at all."""
+    return _BRACKETED.sub("", title).strip() or title
+
+
+def match_listing(video: object, songs: Sequence, *, blocked: Iterable[str] = ()) -> Match | None:
+    """The music result that is the song the playlist entry `video` lists,
+    or None. `songs` are the results of a music search for its title."""
+    video_info = _info(video)
+    if video_info is None:
+        return None
+    video_title = _text(video_info, "title")
+    if version_kinds(video_title) & HARD_KINDS:
+        return None                 # the entry is itself a cover, a live clip…
+    blocked = set(blocked)
+    video_norm = norm(video_title)
+    video_words = set(_WORD.findall(video_title.lower()))
+    video_tokens = tokens(f"{video_title} {_text(video_info, 'author')}")
+    for rank, song in enumerate(songs[:CONSIDER]):
+        info = _info(song)
+        if info is None or info.get("isStream") or _url(info) in blocked:
+            continue
+        if not MIN_TRACK_S <= (info.get("length") or 0) // 1000 <= MAX_TRACK_S:
+            continue
+        song_title, performer = _text(info, "title"), _text(info, "author")
+        if version_kinds(song_title) & HARD_KINDS:
+            continue
+        core = _core(song_title)
+        if not norm(core) or norm(core) not in video_norm:
+            continue
+        # A short title ("BAD") is found inside many words; it has to stand
+        # in the entry as a word of its own.
+        if _weight(core) < 4 and not set(_WORD.findall(core.lower())) <= video_words:
+            continue
+        if not tokens(performer) & video_tokens:
+            continue
+        reading = read_result(
+            info, title=song_title, artist=performer, asked=frozenset(),
+            source=MUSIC, rank=rank,
+        )
+        return Match(song, "title+artist", score(reading), reading)
+    return None

@@ -161,6 +161,11 @@ services:
       CATALOG_PATH: ${CATALOG_PATH-/data/catalog.db}
       OPENAI_EMBEDDING_MODEL: ${OPENAI_EMBEDDING_MODEL:-}
       CATALOG_FIRST: ${CATALOG_FIRST:-}
+      CATALOG_GROW_PLAYLISTS: ${CATALOG_GROW_PLAYLISTS:-}
+      CATALOG_GROW_KEYWORDS: ${CATALOG_GROW_KEYWORDS:-}
+      CATALOG_GROW_INTERVAL_HOURS: ${CATALOG_GROW_INTERVAL_HOURS:-}
+      CATALOG_GROW_DAILY_SEARCHES: ${CATALOG_GROW_DAILY_SEARCHES:-}
+      CATALOG_FIND_LINKS: ${CATALOG_FIND_LINKS:-}
     volumes:
       # The catalog's SQLite file: the ONLY thing the bot writes to disk (the
       # root filesystem is read-only). A cache, not state — deleting the

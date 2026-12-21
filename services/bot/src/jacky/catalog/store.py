@@ -107,6 +107,19 @@ CREATE TABLE IF NOT EXISTS tags (
     PRIMARY KEY (track_id, kind, tag)
 );
 CREATE INDEX IF NOT EXISTS tags_tag ON tags (kind, tag);
+-- Growing on its own (catalog/grow.py): when each source was last read
+-- (`key` is "pl:<playlist url>", "kw:<keyword>" or "day:<YYYY-MM-DD>", whose
+-- `count` is the paid searches made that day), and which playlist entries
+-- have been looked at already, so that each costs one lookup, once.
+CREATE TABLE IF NOT EXISTS grow (
+    key    TEXT PRIMARY KEY,
+    at     REAL NOT NULL,
+    count  INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS grow_seen (
+    url  TEXT PRIMARY KEY,
+    at   REAL NOT NULL
+);
 -- 👍 / 👎 on a link as a VERSION: is this video the song's own recording?
 -- Its own table, not columns of `urls`, because any link that played can be
 -- voted on — also one someone pasted, which is no catalog track. A link
@@ -768,6 +781,70 @@ class Catalog:
             default=[],
         ) or []
 
+    # ── growing on its own (catalog/grow.py) ─────────────────────────────
+
+    async def grow_state(self, key: str) -> dict:
+        """{"at", "count"} for a grow source or day; zeros when unknown."""
+        def get() -> dict:
+            row = self._one("SELECT at, count FROM grow WHERE key = ?", key)
+            return dict(row) if row else {"at": 0.0, "count": 0}
+        return await self._call(get, default=None) or {"at": 0.0, "count": 0}
+
+    async def set_grow_state(self, key: str, *, at: float, count: int = 0) -> None:
+        def put() -> None:
+            self._db.execute(
+                "INSERT INTO grow (key, at, count) VALUES (?, ?, ?) "
+                "ON CONFLICT (key) DO UPDATE SET at = excluded.at, count = excluded.count",
+                (key, at, count),
+            )
+        await self._call(put)
+
+    async def grow_unseen(self, urls: Iterable[str]) -> list[str]:
+        """Those of `urls` no grow pass has looked at, and that are not
+        already some track's link — in the order given."""
+        def unseen() -> list[str]:
+            out = []
+            for url in urls:
+                if self._one(
+                    "SELECT 1 FROM grow_seen WHERE url = ? "
+                    "UNION ALL SELECT 1 FROM urls WHERE url = ?", url, url,
+                ) is None:
+                    out.append(url)
+            return out
+        return await self._call(unseen, default=[]) or []
+
+    async def mark_grow_seen(self, url: str) -> None:
+        def mark() -> None:
+            self._db.execute(
+                "INSERT OR IGNORE INTO grow_seen (url, at) VALUES (?, ?)",
+                (url, self.clock()),
+            )
+        await self._call(mark)
+
+    async def pending_links(self, limit: int) -> list[dict]:
+        """Songs (title, artist) known by name only: no link yet, and not
+        looked for in vain. Newest first — what was just added is what is
+        most likely to be asked for next."""
+        def pending() -> list[dict]:
+            return [dict(r) for r in self._all(
+                "SELECT title, artist FROM tracks t WHERE dead_at IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM urls u WHERE u.track_id = t.id) "
+                "ORDER BY added_at DESC, id DESC LIMIT ?", limit,
+            )]
+        return await self._call(pending, default=[]) or []
+
+    async def recent_names(self, limit: int) -> list[str]:
+        """The most recently added songs as "Artist - Title": what a search
+        for new releases is told it need not find again."""
+        def names() -> list[str]:
+            return [
+                f"{r['artist']} - {r['title']}".strip(" -") for r in self._all(
+                    "SELECT title, artist FROM tracks ORDER BY added_at DESC, id DESC LIMIT ?",
+                    limit,
+                )
+            ]
+        return await self._call(names, default=[]) or []
+
     # ── numbers ──────────────────────────────────────────────────────────
 
     def _stats(self) -> dict:
@@ -779,6 +856,11 @@ class Catalog:
             "confirmed": count("SELECT COUNT(*) FROM votes WHERE up > down"),
             "rejected": count("SELECT COUNT(*) FROM votes WHERE down > up"),
             "enriched": count("SELECT COUNT(*) FROM tracks WHERE enriched_at IS NOT NULL"),
+            "playable": count(
+                "SELECT COUNT(*) FROM tracks t WHERE EXISTS "
+                "(SELECT 1 FROM urls u WHERE u.track_id = t.id)"
+            ),
+            "grown": count("SELECT COUNT(*) FROM tracks WHERE source = 'grow'"),
         }
 
     async def stats(self) -> dict:

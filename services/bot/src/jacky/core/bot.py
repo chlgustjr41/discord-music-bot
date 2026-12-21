@@ -294,25 +294,43 @@ class JackyBot(commands.Bot):
         )
 
     def _start_catalog_worker(self) -> None:
-        """The catalog's background jobs (jacky/catalog/worker.py). They need
-        both a catalog and a model key; with either missing there is nothing
-        to run, and the catalog still remembers links and takes votes."""
+        """The catalog's background jobs (jacky/catalog/worker.py): finding
+        links for songs known by name, reading the configured charts,
+        searching for new releases, and describing what arrives. Each needs
+        only what it uses — the two that call a model need OPENAI_API_KEY —
+        and with no catalog there is nothing to run."""
         self.catalog_worker = None
         catalog = getattr(self, "catalog", None)
-        key = self.settings.openai_api_key
-        if catalog is None or not key:
+        if catalog is None:
             return
-        from jacky.api.catalog_models import Embedder, TrackTagger
-        from jacky.api.song_facts import ItunesFacts
-        from jacky.catalog.enrich import Enricher
+        from jacky.catalog.grow import Grower
         from jacky.catalog.worker import CatalogWorker
 
-        enricher = Enricher(
-            catalog, ItunesFacts(self.http_session),
-            TrackTagger(self.http_session, key, self.settings.openai_intent_model),
-            Embedder(self.http_session, key, self.settings.openai_embedding_model),
-        )
-        self.catalog_worker = CatalogWorker({"describe": enricher.job})
+        settings, key, curator = self.settings, self.settings.openai_api_key, None
+        jobs: dict = {}
+        if key:
+            from jacky.api.catalog_models import Embedder, TrackTagger
+            from jacky.api.playlist_curator import OpenAIPlaylistCurator
+            from jacky.api.song_facts import ItunesFacts
+            from jacky.catalog.enrich import Enricher
+
+            curator = OpenAIPlaylistCurator(
+                self.http_session, key, settings.openai_playlist_model
+            )
+            jobs["describe"] = Enricher(
+                catalog, ItunesFacts(self.http_session),
+                TrackTagger(self.http_session, key, settings.openai_intent_model),
+                Embedder(self.http_session, key, settings.openai_embedding_model),
+            ).job
+        jobs.update(Grower(
+            catalog, self.service, curator,
+            playlists=settings.catalog_grow_playlists,
+            keywords=settings.catalog_grow_keywords,
+            keyword_every_s=settings.catalog_grow_interval_hours * 3600,
+            daily_searches=settings.catalog_grow_daily_searches,
+            find_links=settings.catalog_find_links,
+        ).jobs())
+        self.catalog_worker = CatalogWorker(jobs)
         self.catalog_worker.start()
 
     async def on_ready(self) -> None:
