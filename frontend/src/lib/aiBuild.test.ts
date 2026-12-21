@@ -145,6 +145,8 @@ describe("text", () => {
     expect(origins(undefined, "history_top")).toEqual(["history"]);
     expect(origins(undefined, "web")).toEqual([]);
     expect(ORIGIN_LABEL.pool).toBe("Earlier web search");
+    expect(origins(["catalog", "web", "toString"])).toEqual(["catalog", "web"]);
+    expect(ORIGIN_LABEL.catalog).toBe("Song catalog");
   });
 
   it("shows what is being checked right now, and does not finish early", () => {

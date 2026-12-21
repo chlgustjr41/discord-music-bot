@@ -182,7 +182,76 @@ describe("AiBuildRecord", () => {
     expect(screen.getByText(/No new web search was run for this playlist/)).toHaveTextContent(
       /drawn from 58 found by a web search on .*2026/,
     );
-    expect(screen.getByText("already found for an earlier playlist")).toBeInTheDocument();
+    expect(screen.getByText("its link was already known")).toBeInTheDocument();
+  });
+
+  it("says when the songs came from the bot's own catalog, and how they were chosen", () => {
+    const log: AiLogEntry[] = [
+      {
+        t: 1.2,
+        kind: "catalog",
+        outcome: "picked",
+        size: 840,
+        matched: 96,
+        considered: 96,
+        chosen: 12,
+        note: "Chose the fastest tracks, two per group at most.",
+        criteria: ["released in 2025 or 2026"],
+        filters: {
+          artists: [],
+          excludeArtists: ["BLACKPINK"],
+          dateFrom: "2025-01-01",
+          dateTo: "2026-12-20",
+          genres: ["k-pop"],
+          moods: ["workout"],
+          languages: ["ko"],
+          vibe: "upbeat girl-group k-pop",
+        },
+      },
+      { t: 1.3, kind: "pick", candidate: cand(4), track: cand(4), how: "remembered" },
+    ];
+    render(<AiBuildRecord playlist={playlist({ basis: ["catalog"], log })} />);
+    expect(screen.getByText("Song catalog")).toBeInTheDocument();
+    expect(screen.queryByText("Web search")).not.toBeInTheDocument();
+    expect(screen.getByText(/song catalog was asked before any web search/)).toHaveTextContent(
+      "Of the 840 songs it could offer, 96 met the request; the AI was shown the 96 closest and chose 12.",
+    );
+    const read = screen.getByText("The request was read as").nextElementSibling!;
+    expect(within(read as HTMLElement).getAllByRole("listitem").map((r) => r.textContent)).toEqual([
+      "Not by: BLACKPINK",
+      "Released: 2025-01-01 to 2026-12-20",
+      "Genres: k-pop",
+      "Moods: workout",
+      "Language: ko",
+      "Sound: upbeat girl-group k-pop",
+    ]);
+    expect(screen.getByText("released in 2025 or 2026")).toBeInTheDocument();
+    expect(screen.getByText(/Chose the fastest tracks/)).toBeInTheDocument();
+  });
+
+  it("says why the catalog had no answer when the web was searched instead", () => {
+    const step = (outcome: "small" | "needs-web" | "thin" | "failed"): AiLogEntry => ({
+      t: 0.4,
+      kind: "catalog",
+      outcome,
+      size: 40,
+      matched: 3,
+      considered: 0,
+      chosen: 0,
+      note: "",
+    });
+    const { rerender } = render(<AiBuildRecord playlist={playlist({ log: [step("thin")] })} />);
+    expect(screen.getByText(/song catalog was asked first, but/)).toHaveTextContent(
+      "only 3 of its 40 songs met the request — too few to fill the playlist.",
+    );
+    // No catalog badge: none of this playlist's songs came from it.
+    expect(screen.queryByText("Song catalog")).not.toBeInTheDocument();
+    rerender(<AiBuildRecord playlist={playlist({ log: [step("small")] })} />);
+    expect(screen.getByText(/asked first, but/)).toHaveTextContent(
+      "it holds only 40 described songs so far.",
+    );
+    rerender(<AiBuildRecord playlist={playlist({ log: [step("needs-web")] })} />);
+    expect(screen.getByText(/asked first, but/)).toHaveTextContent("the request is about what is current");
   });
 
   it("labels a history playlist as history, with no AI involved", () => {

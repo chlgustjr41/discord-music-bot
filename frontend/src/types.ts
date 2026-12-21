@@ -95,8 +95,22 @@ export interface AiPlaylist {
 export type AiEffort = "quick" | "balanced" | "thorough";
 
 // Where a build's songs came from: a web search run for this build, songs
-// remembered from an earlier web search, or the server's own play history.
-export type AiOrigin = "web" | "pool" | "history";
+// remembered from an earlier web search, the server's own play history, or
+// the bot's song catalog (every song it has come to know, asked before a
+// web search is paid for).
+export type AiOrigin = "web" | "pool" | "history" | "catalog";
+
+// What a request was read as before the catalog was asked for it.
+export interface AiCatalogFilters {
+  artists?: string[];
+  excludeArtists?: string[];
+  dateFrom?: string; // YYYY-MM-DD, "" when open
+  dateTo?: string;
+  genres?: string[];
+  moods?: string[];
+  languages?: string[];
+  vibe?: string;
+}
 
 // One step of a build, as the bot recorded it (BuildProgress.record in
 // services/bot/src/jacky/ai_playlist.py). `t` is seconds since the build began.
@@ -133,6 +147,19 @@ export type AiLogEntry =
       effort?: AiEffort; // the effort the earlier search was run at
       tier?: string;
       model?: string;
+    }
+  | {
+      t: number;
+      kind: "catalog";
+      // "picked", or why the catalog had no answer and the web was searched.
+      outcome: "picked" | "small" | "needs-web" | "thin" | "failed";
+      size: number; // songs the catalog could offer at all
+      matched: number; // of those, how many met the request
+      considered: number; // how many the model was shown
+      chosen: number; // how many it chose
+      note: string;
+      criteria?: string[];
+      filters?: AiCatalogFilters;
     }
   | { t: number; kind: "no_search"; why: "daily-limit" | "search-failed" }
   | {

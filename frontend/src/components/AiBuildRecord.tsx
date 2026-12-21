@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
 import { OriginBadge } from "./AiOrigin";
-import type { AiLogEntry, AiPlaylist } from "../types";
+import type { AiCatalogFilters, AiLogEntry, AiPlaylist } from "../types";
 
 type Pick = Extract<AiLogEntry, { kind: "pick" }>;
 type Skip = Extract<AiLogEntry, { kind: "skip" }>;
@@ -11,8 +11,83 @@ const HOW: Record<Pick["how"], string> = {
   "title+artist": "title and artist both matched",
   title: "title matched",
   artist: "first result by the artist — the title did not match",
-  remembered: "already found for an earlier playlist",
+  remembered: "its link was already known",
 };
+
+type CatalogStep = Extract<AiLogEntry, { kind: "catalog" }>;
+
+// Why the catalog had no answer, completing "…was asked first, but …".
+const NO_ANSWER: Record<Exclude<CatalogStep["outcome"], "picked">, (e: CatalogStep) => string> = {
+  small: (e) => `it holds only ${e.size} described ${e.size === 1 ? "song" : "songs"} so far`,
+  "needs-web": () => "the request is about what is current, which a list of songs cannot know",
+  thin: (e) =>
+    `only ${e.matched} of its ${e.size} songs met the request — too few to fill the playlist`,
+  failed: () => "it could not be asked",
+};
+
+/** What the request was read as, one line per kind of requirement. */
+function filterLines(f: AiCatalogFilters | undefined): string[] {
+  if (!f) return [];
+  const lines: string[] = [];
+  if (f.artists?.length) lines.push(`Artists: ${f.artists.join(", ")}`);
+  if (f.excludeArtists?.length) lines.push(`Not by: ${f.excludeArtists.join(", ")}`);
+  if (f.dateFrom && f.dateTo) lines.push(`Released: ${f.dateFrom} to ${f.dateTo}`);
+  else if (f.dateFrom) lines.push(`Released: since ${f.dateFrom}`);
+  else if (f.dateTo) lines.push(`Released: up to ${f.dateTo}`);
+  if (f.genres?.length) lines.push(`Genres: ${f.genres.join(", ")}`);
+  if (f.moods?.length) lines.push(`Moods: ${f.moods.join(", ")}`);
+  if (f.languages?.length) lines.push(`Language: ${f.languages.join(", ")}`);
+  if (f.vibe) lines.push(`Sound: ${f.vibe}`);
+  return lines;
+}
+
+function CatalogStepBody({ e }: { e: CatalogStep }) {
+  if (e.outcome !== "picked") {
+    const why = NO_ANSWER[e.outcome];
+    return (
+      <p>
+        The bot’s own song catalog was asked first, but {why ? why(e) : "it had no answer"}.
+      </p>
+    );
+  }
+  const lines = filterLines(e.filters);
+  const criteria = e.criteria ?? [];
+  return (
+    <>
+      <p>
+        The bot’s own song catalog was asked before any web search. Of the {e.size} songs it could
+        offer, {e.matched} met the request; the AI was shown the {e.considered} closest and chose{" "}
+        {e.chosen}.
+      </p>
+      {lines.length > 0 && (
+        <div className="space-y-1">
+          <p className="font-medium">The request was read as</p>
+          <ul className="list-disc space-y-0.5 pl-5 marker:text-muted-foreground">
+            {lines.map((line, i) => (
+              <li key={i}>{line}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {criteria.length > 0 && (
+        <div className="space-y-1">
+          <p className="font-medium">Checked every song against</p>
+          <ul className="list-disc space-y-0.5 pl-5 marker:text-muted-foreground">
+            {criteria.map((c, i) => (
+              <li key={i}>{c}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {e.note && (
+        <p className="border-l-2 border-primary/50 pl-2 italic">
+          <span className="not-italic text-muted-foreground">The AI’s note: </span>
+          {e.note}
+        </p>
+      )}
+    </>
+  );
+}
 
 const WHY: Record<Skip["why"], string> = {
   "no-match": "no matching video on YouTube",
@@ -224,6 +299,16 @@ export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
                   />
                 </Step>
               );
+            case "catalog":
+              return e.outcome === "picked" ? (
+                <Step key={i} badge={<OriginBadge origin="catalog" />}>
+                  <CatalogStepBody e={e} />
+                </Step>
+              ) : (
+                <li key={i} className="text-xs text-muted-foreground">
+                  <CatalogStepBody e={e} />
+                </li>
+              );
             case "no_search":
               return (
                 <li key={i} className="flex items-start gap-1.5 text-xs text-foreground">
@@ -233,7 +318,7 @@ export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
                     {e.why === "daily-limit"
                       ? "today’s search limit had been reached"
                       : "the search failed"}
-                    , so earlier results were used.
+                    , so songs the bot already had were used.
                   </p>
                 </li>
               );
