@@ -1,0 +1,494 @@
+"""The track catalog, in one SQLite file.
+
+WHAT IT IS. One row per song the bot has ever looked for, and beside it the
+YouTube links that were judged to be that song, with the grounds each was
+chosen on. Finding the right video for a song is the expensive, error-prone
+step of everything the bot plays (audio/match.py); the catalog makes it
+something that is done once and then remembered — by every server, for
+every later playlist — and something people can correct.
+
+WHY NOT FIRESTORE. Firestore remains the source of truth for everything a
+session IS (ADR-0003): queue, playlists, history. This is not that. It is an
+index the bot builds for itself, asked questions Firestore answers badly
+("songs from 2019 to 2022 by either of these artists, nearest to this mood")
+and read thousands of rows at a time, which Firestore bills per row. And it
+is rebuildable: lose the file and the bot looks songs up again, exactly as
+it did before the catalog existed. Nothing in a session depends on it.
+
+HOW IT FAILS. It does not. Every public method is best-effort: an error is
+logged (by type only) and the method answers as an empty catalog would. A
+full disk or a corrupt file must cost a lookup its shortcut, never a
+playlist its existence.
+
+Privacy: no Discord user ids, no names. A server id appears only beside the
+links that server was served or reacted to.
+
+The sqlite3 module is synchronous; every public method hops to a worker
+thread, like the Firestore repository does, and one lock serialises them.
+"""
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import sqlite3
+import threading
+import time
+from collections.abc import Callable, Iterable
+from typing import Any
+
+from jacky.audio.match import MUSIC, Match, norm, tokens
+
+log = logging.getLogger("jacky.catalog")
+
+# A remembered answer to "play <these words>" is trusted for this long, then
+# searched for again — unless people confirmed it, which makes it permanent.
+QUERY_TTL_S = 30 * 24 * 3600
+# A song that could not be found is not looked for again for this long. Not
+# forever: a new release may simply not have been uploaded yet.
+DEAD_TTL_S = 14 * 24 * 3600
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS tracks (
+    id            INTEGER PRIMARY KEY,
+    title         TEXT NOT NULL,
+    artist        TEXT NOT NULL,
+    -- the artist's words, space-separated with a space at each end, so one
+    -- word is found with LIKE '% word %'
+    artist_words  TEXT NOT NULL DEFAULT ' ',
+    source        TEXT NOT NULL,          -- how it first got here
+    added_at      REAL NOT NULL,
+    dead_at       REAL,                   -- looked for, not found
+    plays         INTEGER NOT NULL DEFAULT 0,
+    -- filled in afterwards by enrichment (catalog/enrich.py)
+    year          INTEGER,
+    release_date  TEXT,
+    genre         TEXT,
+    duration      INTEGER,
+    language      TEXT,
+    enriched_at   REAL,
+    enrich_tries  INTEGER NOT NULL DEFAULT 0,
+    embedding     BLOB,
+    embed_model   TEXT
+);
+-- Every spelling a song has been asked for under: "blueming|iu" and
+-- "blueming|아이유iu" are one track.
+CREATE TABLE IF NOT EXISTS aliases (
+    key       TEXT PRIMARY KEY,
+    track_id  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS urls (
+    url          TEXT PRIMARY KEY,
+    track_id     INTEGER NOT NULL,
+    video_title  TEXT NOT NULL DEFAULT '',
+    channel      TEXT NOT NULL DEFAULT '',
+    thumbnail    TEXT NOT NULL DEFAULT '',
+    duration     INTEGER NOT NULL DEFAULT 0,
+    how          TEXT NOT NULL DEFAULT '',     -- the ground it was matched on
+    score        REAL NOT NULL DEFAULT 0,
+    features     TEXT NOT NULL DEFAULT '{}',   -- match.Reading.features()
+    status       TEXT NOT NULL DEFAULT 'auto', -- auto | confirmed | rejected
+    up           INTEGER NOT NULL DEFAULT 0,
+    down         INTEGER NOT NULL DEFAULT 0,
+    added_at     REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS urls_track ON urls (track_id);
+-- Every link that has started playing, whatever it was: what a feedback
+-- button's short id is turned back into.
+CREATE TABLE IF NOT EXISTS seen (
+    hash    TEXT PRIMARY KEY,
+    url     TEXT NOT NULL,
+    title   TEXT NOT NULL DEFAULT '',
+    artist  TEXT NOT NULL DEFAULT '',
+    at      REAL NOT NULL
+);
+-- The answer last given to "play <these words>".
+CREATE TABLE IF NOT EXISTS queries (
+    key   TEXT PRIMARY KEY,
+    url   TEXT NOT NULL,
+    at    REAL NOT NULL,
+    hits  INTEGER NOT NULL DEFAULT 0
+);
+-- What happened to a link once it was playing, one row per event: the
+-- record a model can later be trained on. `features` is the link's reading
+-- at the time, so a row stands on its own.
+CREATE TABLE IF NOT EXISTS signals (
+    id         INTEGER PRIMARY KEY,
+    at         REAL NOT NULL,
+    server_id  TEXT NOT NULL DEFAULT '',
+    url        TEXT NOT NULL,
+    track_id   INTEGER,
+    kind       TEXT NOT NULL,
+    context    TEXT NOT NULL DEFAULT '',
+    features   TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS signals_url ON signals (url);
+"""
+
+
+# Every table that points at a track, for when two tracks become one.
+_TRACK_TABLES = ("aliases", "urls", "signals")
+
+
+class CatalogUnavailable(Exception):
+    """The catalog file cannot be opened. The bot runs without one."""
+
+
+def url_key(url: str) -> str:
+    """A short, fixed-length id for a link — what a Discord button carries
+    (a custom id holds 100 characters; a SoundCloud link can be longer)."""
+    return hashlib.sha256(url.encode("utf-8", "replace")).hexdigest()[:24]
+
+
+def alias_key(title: str, artist: str) -> str:
+    return f"{norm(title)}|{norm(artist)}"
+
+
+def _words(text: str) -> str:
+    return " " + " ".join(sorted(tokens(text))) + " " if tokens(text) else " "
+
+
+def _track_data(row: sqlite3.Row) -> dict:
+    """A `urls` row joined to its track, as the Firestore track shape."""
+    return {
+        "title": row["video_title"] or row["title"],
+        "artist": row["channel"] or row["artist"],
+        "url": row["url"],
+        "thumbnail": row["thumbnail"],
+        "duration": row["duration"],
+    }
+
+
+class Catalog:
+    def __init__(self, path: str, *, clock: Callable[[], float] = time.time) -> None:
+        self.path = path
+        self.clock = clock
+        self._lock = threading.Lock()
+        try:
+            self._db = sqlite3.connect(path, check_same_thread=False)
+            self._db.row_factory = sqlite3.Row
+            if path != ":memory:":
+                self._db.execute("PRAGMA journal_mode=WAL")
+                self._db.execute("PRAGMA synchronous=NORMAL")
+            self._db.executescript(_SCHEMA)
+            self._db.commit()
+        except sqlite3.Error as exc:
+            raise CatalogUnavailable(f"{type(exc).__name__}: {exc}") from exc
+        # Links people marked as the wrong version. Small, read on every
+        # lookup, changed only by feedback — so held in memory.
+        self._rejected: set[str] | None = None
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
+    # ── plumbing ─────────────────────────────────────────────────────────
+
+    async def _call(self, fn: Callable[..., Any], *args: Any, default: Any = None) -> Any:
+        """Run `fn` on a worker thread, inside one transaction. Never
+        raises: on any error the transaction is rolled back and `default` is
+        the answer (see HOW IT FAILS in the module docstring)."""
+        def run() -> Any:
+            with self._lock:
+                try:
+                    result = fn(*args)
+                    self._db.commit()
+                    return result
+                except Exception:
+                    self._db.rollback()
+                    raise
+        try:
+            return await asyncio.to_thread(run)
+        except Exception as exc:  # noqa: BLE001 — best-effort by design
+            # Type only: arguments are song names people asked for by voice.
+            log.warning("catalog %s failed: %s", fn.__name__.lstrip("_"),
+                        type(exc).__name__)
+            return default
+
+    def _one(self, sql: str, *params: Any) -> sqlite3.Row | None:
+        return self._db.execute(sql, params).fetchone()
+
+    def _all(self, sql: str, *params: Any) -> list[sqlite3.Row]:
+        return self._db.execute(sql, params).fetchall()
+
+    # ── identity ─────────────────────────────────────────────────────────
+
+    def _track_id_for(self, title: str, artist: str) -> int | None:
+        row = self._one(
+            "SELECT track_id FROM aliases WHERE key = ?", alias_key(title, artist)
+        )
+        return row["track_id"] if row else None
+
+    def _new_track(self, title: str, artist: str, source: str) -> int:
+        cursor = self._db.execute(
+            "INSERT INTO tracks (title, artist, artist_words, source, added_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (title, artist, _words(artist), source, self.clock()),
+        )
+        return cursor.lastrowid
+
+    def _add_alias(self, title: str, artist: str, track_id: int) -> None:
+        if norm(title):
+            self._db.execute(
+                "INSERT OR IGNORE INTO aliases (key, track_id) VALUES (?, ?)",
+                (alias_key(title, artist), track_id),
+            )
+
+    def _merge(self, keep: int, drop: int) -> None:
+        """Two rows turned out to be one song (two spellings, resolved to the
+        same video). Everything of `drop` becomes `keep`'s."""
+        for table in _TRACK_TABLES:
+            # OR IGNORE: where both already hold the same row (the same tag,
+            # a vote on the same topic), `keep`'s stands and `drop`'s goes.
+            self._db.execute(
+                f"UPDATE OR IGNORE {table} SET track_id = ? WHERE track_id = ?",
+                (keep, drop),
+            )
+            self._db.execute(f"DELETE FROM {table} WHERE track_id = ?", (drop,))
+        self._db.execute(
+            "UPDATE tracks SET plays = plays + (SELECT plays FROM tracks WHERE id = ?) "
+            "WHERE id = ?", (drop, keep),
+        )
+        self._db.execute("DELETE FROM tracks WHERE id = ?", (drop,))
+
+    def _ensure_track(self, title: str, artist: str, source: str,
+                      url: str = "") -> int:
+        """The track `title` by `artist` is, creating it if new. A link
+        already filed under another spelling makes the two one track."""
+        by_name = self._track_id_for(title, artist)
+        row = self._one("SELECT track_id FROM urls WHERE url = ?", url) if url else None
+        by_url = row["track_id"] if row else None
+        if by_name is not None and by_url is not None and by_name != by_url:
+            self._merge(by_url, by_name)
+            return by_url
+        track_id = by_name if by_name is not None else by_url
+        if track_id is None:
+            track_id = self._new_track(title, artist, source)
+        self._add_alias(title, artist, track_id)
+        return track_id
+
+    # ── songs and their links ────────────────────────────────────────────
+
+    def _known_track(self, title: str, artist: str) -> dict | None:
+        track_id = self._track_id_for(title, artist)
+        if track_id is None:
+            return None
+        row = self._one(
+            "SELECT u.*, t.title, t.artist FROM urls u JOIN tracks t ON t.id = u.track_id "
+            "WHERE u.track_id = ? AND u.status != 'rejected' "
+            "ORDER BY (u.status = 'confirmed') DESC, u.score DESC, u.added_at LIMIT 1",
+            track_id,
+        )
+        return _track_data(row) if row else None
+
+    async def known_track(self, title: str, artist: str) -> dict | None:
+        """The link already chosen for this song, as track data — the
+        confirmed one if people confirmed one, else the best-scoring that
+        nobody rejected. None when the song is unknown or has no usable link."""
+        return await self._call(self._known_track, title, artist)
+
+    def _is_dead(self, title: str, artist: str) -> bool:
+        track_id = self._track_id_for(title, artist)
+        if track_id is None:
+            return False
+        row = self._one("SELECT dead_at FROM tracks WHERE id = ?", track_id)
+        return bool(row and row["dead_at"] and self.clock() - row["dead_at"] < DEAD_TTL_S)
+
+    async def is_dead(self, title: str, artist: str) -> bool:
+        """Was this song looked for recently and not found?"""
+        return bool(await self._call(self._is_dead, title, artist, default=False))
+
+    def _mark_dead(self, title: str, artist: str, source: str) -> None:
+        track_id = self._ensure_track(title, artist, source)
+        self._db.execute(
+            "UPDATE tracks SET dead_at = ? WHERE id = ?", (self.clock(), track_id)
+        )
+
+    async def mark_dead(self, title: str, artist: str, *, source: str = "build") -> None:
+        await self._call(self._mark_dead, title, artist, source)
+
+    def _remember(self, title: str, artist: str, track: dict,
+                  match: Match | None, source: str) -> int | None:
+        url = track.get("url") or ""
+        if not url or not norm(title):
+            return None
+        track_id = self._ensure_track(title, artist, source, url)
+        reading = match.reading if match else None
+        if reading is not None and reading.source == MUSIC:
+            # A music result's own title and performer are clean data: the
+            # song is also known under them from now on.
+            self._add_alias(track.get("title") or "", track.get("artist") or "", track_id)
+        self._db.execute(
+            "INSERT OR IGNORE INTO urls (url, track_id, video_title, channel, "
+            "thumbnail, duration, how, score, features, added_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                url, track_id, track.get("title") or "", track.get("artist") or "",
+                track.get("thumbnail") or "", int(track.get("duration") or 0),
+                match.how if match else "", match.score if match else 0.0,
+                json.dumps(reading.features() if reading else {}),
+                self.clock(),
+            ),
+        )
+        self._db.execute("UPDATE tracks SET dead_at = NULL WHERE id = ?", (track_id,))
+        return track_id
+
+    async def remember(
+        self, title: str, artist: str, track: dict, match: Match | None = None,
+        *, source: str = "build",
+    ) -> int | None:
+        """File `track` (title/artist/url/thumbnail/duration) as the link for
+        the song `title` by `artist`. `match` is how it was chosen. Returns
+        the track id."""
+        return await self._call(self._remember, title, artist, track, match, source)
+
+    def _add_songs(self, songs: list[tuple[str, str]], source: str) -> int:
+        added = 0
+        for title, artist in songs:
+            if not norm(title) or self._track_id_for(title, artist) is not None:
+                continue
+            self._add_alias(title, artist, self._new_track(title, artist, source))
+            added += 1
+        return added
+
+    async def add_songs(self, songs: Iterable[tuple[str, str]], *, source: str) -> int:
+        """Note songs (title, artist) that exist, before any link is known
+        for them. Returns how many were new."""
+        return await self._call(self._add_songs, list(songs), source, default=0) or 0
+
+    # ── links people rejected ────────────────────────────────────────────
+
+    def _rejected_urls(self) -> set[str]:
+        if self._rejected is None:
+            self._rejected = {
+                r["url"] for r in self._all("SELECT url FROM urls WHERE status = 'rejected'")
+            } | {
+                r["url"] for r in self._all(
+                    "SELECT url FROM signals WHERE kind = 'reject'"
+                )
+            }
+        return set(self._rejected)
+
+    async def rejected(self) -> set[str]:
+        """Every link marked as the wrong version. Never chosen again."""
+        return await self._call(self._rejected_urls, default=set()) or set()
+
+    # ── "play <these words>" ─────────────────────────────────────────────
+
+    def _query_url(self, query: str) -> str | None:
+        key = norm(query)
+        row = self._one("SELECT url, at FROM queries WHERE key = ?", key) if key else None
+        if row is None or row["url"] in self._rejected_urls():
+            return None
+        confirmed = self._one(
+            "SELECT 1 FROM urls WHERE url = ? AND status = 'confirmed'", row["url"]
+        )
+        if not confirmed and self.clock() - row["at"] > QUERY_TTL_S:
+            return None
+        self._db.execute("UPDATE queries SET hits = hits + 1 WHERE key = ?", (key,))
+        return row["url"]
+
+    async def query_url(self, query: str) -> str | None:
+        """The link played last time these words were asked for, if it is
+        still to be trusted."""
+        return await self._call(self._query_url, query)
+
+    def _remember_query(self, query: str, track: dict, match: Match | None) -> None:
+        url, key = track.get("url") or "", norm(query)
+        if not url or not key:
+            return
+        self._db.execute(
+            "INSERT INTO queries (key, url, at) VALUES (?, ?, ?) "
+            "ON CONFLICT (key) DO UPDATE SET url = excluded.url, at = excluded.at",
+            (key, url, self.clock()),
+        )
+        if match is not None and match.reading.source == MUSIC:
+            # Found as a song: its title and performer are known, so it is a
+            # catalog track like any other.
+            self._remember(
+                track.get("title") or "", track.get("artist") or "", track, match, "play"
+            )
+
+    async def remember_query(self, query: str, track: dict, match: Match | None) -> None:
+        await self._call(self._remember_query, query, track, match)
+
+    # ── what was played, and how it went ─────────────────────────────────
+
+    def _note_play(self, server_id: str, track: dict) -> None:
+        url = track.get("url") or ""
+        if not url:
+            return
+        self._db.execute(
+            "INSERT INTO seen (hash, url, title, artist, at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT (hash) DO UPDATE SET at = excluded.at",
+            (url_key(url), url, str(track.get("title") or ""),
+             str(track.get("artist") or ""), self.clock()),
+        )
+        self._db.execute(
+            "UPDATE tracks SET plays = plays + 1 "
+            "WHERE id = (SELECT track_id FROM urls WHERE url = ?)", (url,),
+        )
+
+    async def note_play(self, server_id: str, track: dict) -> None:
+        await self._call(self._note_play, server_id, track)
+
+    def _signal(self, server_id: str, url: str, kind: str, context: str) -> None:
+        row = self._one("SELECT track_id, features FROM urls WHERE url = ?", url)
+        self._db.execute(
+            "INSERT INTO signals (at, server_id, url, track_id, kind, context, features) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (self.clock(), server_id, url, row["track_id"] if row else None, kind,
+             context, row["features"] if row else "{}"),
+        )
+
+    async def note_end(self, server_id: str, url: str, *, finished: bool,
+                       position_s: int = 0) -> None:
+        """A track stopped playing: it ran to its end, or was skipped at
+        `position_s`. Kept as a signal; nothing acts on it yet."""
+        if url:
+            await self._call(
+                self._signal, server_id, url,
+                "finish" if finished else "skip", str(max(0, int(position_s))),
+            )
+
+    def _seen(self, key: str) -> dict | None:
+        row = self._one("SELECT url, title, artist FROM seen WHERE hash = ?", key)
+        return dict(row) if row else None
+
+    async def seen(self, key: str) -> dict | None:
+        """The played link a `url_key` stands for."""
+        return await self._call(self._seen, key)
+
+    # ── numbers ──────────────────────────────────────────────────────────
+
+    def _stats(self) -> dict:
+        def count(sql: str) -> int:
+            return self._one(sql)[0]
+        return {
+            "tracks": count("SELECT COUNT(*) FROM tracks"),
+            "links": count("SELECT COUNT(*) FROM urls"),
+            "confirmed": count("SELECT COUNT(*) FROM urls WHERE status = 'confirmed'"),
+            "rejected": count("SELECT COUNT(*) FROM urls WHERE status = 'rejected'"),
+            "enriched": count("SELECT COUNT(*) FROM tracks WHERE enriched_at IS NOT NULL"),
+        }
+
+    async def stats(self) -> dict:
+        return await self._call(self._stats, default={}) or {}
+
+
+def open_catalog(path: str) -> Catalog | None:
+    """The catalog at `path`, or None — with one log line saying why — when
+    no path is configured or the file cannot be opened. The bot is complete
+    without it."""
+    if not path:
+        log.info("no CATALOG_PATH set: running without a track catalog")
+        return None
+    try:
+        if path != ":memory:":
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        return Catalog(path)
+    except (OSError, CatalogUnavailable) as exc:
+        log.warning("track catalog unavailable (%s): running without one",
+                    type(exc).__name__)
+        return None

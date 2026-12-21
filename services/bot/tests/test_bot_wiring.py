@@ -63,6 +63,7 @@ class _TestBot(bot_mod.JackyBot):
     def __init__(self, settings: Settings) -> None:  # no super(): skips Firebase
         self.settings = settings
         self.repo = _Stub()
+        self.catalog = None  # what open_catalog gives with no CATALOG_PATH
         self.http_session = None
         self.node = None
         self.service = None

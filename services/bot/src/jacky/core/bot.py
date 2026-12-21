@@ -13,6 +13,7 @@ from firebase_admin import credentials, firestore
 from jacky.audio.node import LavalinkNode
 from jacky.audio.player import PlayerService
 from jacky.audio.provider import SingleNodeProvider
+from jacky.catalog import open_catalog
 from jacky.commands.embeds import error_embed, now_playing_embed, success_embed
 from jacky.config import Settings
 from jacky.core.health import build_app, start_health_server
@@ -114,6 +115,9 @@ class JackyBot(commands.Bot):
         firebase_admin.initialize_app(cred)
         db = firestore.client(database_id=settings.firestore_database)
         self.repo = ServerRepository(db)
+        # The track catalog (jacky/catalog). None when no path is set or the
+        # file cannot be opened: the bot then looks every song up afresh.
+        self.catalog = open_catalog(settings.catalog_path)
 
         self.http_session: aiohttp.ClientSession | None = None
         self.node: LavalinkNode | None = None
@@ -143,6 +147,7 @@ class JackyBot(commands.Bot):
             listener_factory=lambda gid: ServerDocListener(
                 self, self.repo, self.service, str(gid)
             ),
+            catalog=self.catalog,
         )
         self.node.on_ready = self.service.on_node_ready
         self.node.on_player_update = self.service.on_player_update
@@ -283,3 +288,5 @@ class JackyBot(commands.Bot):
         await super().close()
         if self.http_session:
             await self.http_session.close()
+        if getattr(self, "catalog", None):
+            self.catalog.close()

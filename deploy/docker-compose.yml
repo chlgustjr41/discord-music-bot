@@ -156,7 +156,14 @@ services:
       OPENAI_MODEL_TERRA: ${OPENAI_MODEL_TERRA:-}
       OPENAI_MODEL_SOL: ${OPENAI_MODEL_SOL:-}
       OPENAI_MODEL_ASTRA: ${OPENAI_MODEL_ASTRA:-}
+      # The track catalog (services/bot/src/jacky/catalog). An empty value
+      # here would turn it off; unset in .env means the default path.
+      CATALOG_PATH: ${CATALOG_PATH-/data/catalog.db}
     volumes:
+      # The catalog's SQLite file: the ONLY thing the bot writes to disk (the
+      # root filesystem is read-only). A cache, not state — deleting the
+      # volume costs nothing but the lookups it had saved.
+      - catalog:/data
       # Bind-mounted read-only, and the process runs as uid 10001 (see
       # services/bot/Dockerfile) — so the HOST file must be readable by that
       # uid, e.g. `chown 10001 <file> && chmod 400 <file>`. A root-only file
@@ -394,5 +401,6 @@ networks:
         - subnet: 172.28.4.0/24
 
 volumes:
+  catalog: {}
   tokens: {}
   lavalink_plugins: {}

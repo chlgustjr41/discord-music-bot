@@ -855,26 +855,12 @@ class AiPlaylistBuilder:
     async def _resolve(self, entry: dict) -> tuple[dict, str] | None:
         """One candidate -> (track data, the ground it was matched on), or
         None when nothing acceptable came back. Raises on a transport fault,
-        which is NOT evidence about the song."""
-        found = await self.service.find_song(entry["title"], entry["artist"])
-        if found is None:
-            return None
-        match, how = found.track, found.how
-        info = match.get("info") or {}
-        url = info.get("uri") or ""
-        if not url:
-            return None
-        identifier = info.get("identifier") or ""
-        thumbnail = info.get("artworkUrl") or (
-            f"https://img.youtube.com/vi/{identifier}/mqdefault.jpg" if identifier else ""
-        )
-        return {
-            "title": info.get("title") or entry["title"],
-            "artist": info.get("author") or entry["artist"],
-            "url": url,
-            "thumbnail": thumbnail,
-            "duration": (info.get("length") or 0) // 1000,
-        }, how
+        which is NOT evidence about the song.
+
+        The ground is "remembered" when the track catalog already knew the
+        song's link (found by any earlier build, on any topic, on any
+        server) and no search was made."""
+        return await self.service.find_song(entry["title"], entry["artist"])
 
     # ── taste digest ─────────────────────────────────────────────────────
 

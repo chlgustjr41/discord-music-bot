@@ -51,6 +51,8 @@ class Settings:
     web_voice_daily_limit: int
     # tier name -> model id, for the tiers the dashboard may choose from.
     ai_playlist_models: dict
+    # Where the track catalog's SQLite file lives. "" runs without one.
+    catalog_path: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -105,6 +107,7 @@ class Settings:
                 0, int(os.environ.get("WEB_VOICE_DAILY_LIMIT") or "300")
             ),
             ai_playlist_models=_tier_models(os.environ),
+            catalog_path=(os.environ.get("CATALOG_PATH") or "").strip(),
         )
 
     @property

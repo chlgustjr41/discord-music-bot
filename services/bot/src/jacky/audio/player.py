@@ -18,7 +18,6 @@ from datetime import timezone
 from typing import Any
 
 from jacky.audio.finder import SongFinder
-from jacky.audio.match import Match
 from jacky.audio.models import LoadResult, is_url, to_identifier, to_track_data
 from jacky.audio.node import NodeError
 from jacky.audio.provider import NodeProvider
@@ -48,6 +47,7 @@ class PlayerService:
         settings: Any,
         notifier: Any,
         listener_factory: Any = None,
+        catalog: Any = None,
     ) -> None:
         self.bot = bot
         self.provider = provider
@@ -80,6 +80,9 @@ class PlayerService:
         self._position_fresh: dict[int, bool] = {}   # guild -> positions[] is this track's
         self.search_retry_delay = SEARCH_RETRY_DELAY  # tests dial this to 0
         self.finder = SongFinder(self.search)
+        # jacky.catalog.Catalog, or None. Optional everywhere it is used:
+        # with none, every lookup is a search, as it always was.
+        self.catalog = catalog
         self.recovery_settle_delay = 2.0              # tests dial this to 0
         self.reconcile_interval = 30.0                # tests dial this to 0
 
@@ -127,16 +130,61 @@ class PlayerService:
         list results: for plain text, the track to play comes FIRST in the
         result — the song's own recording where one can be told apart from
         its covers, live clips and dance practices (audio/finder.py). Links
-        behave exactly as in `resolve`."""
+        behave exactly as in `resolve`.
+
+        With a catalog, the answer given to the same words before is loaded
+        straight from its link (no search), and a link people marked as the
+        wrong version is never the answer."""
         if not isinstance(query, str) or is_url(query):
             return await self.resolve(query)
-        return await self.finder.find_query(query)
+        catalog = self.catalog
+        blocked: set[str] = set()
+        if catalog is not None:
+            known = await catalog.query_url(query)
+            if known:
+                try:
+                    result = await self.resolve(known)
+                except Exception as exc:  # noqa: BLE001 — fall back to searching
+                    log.warning("remembered link failed to load: %s", type(exc).__name__)
+                else:
+                    if result.tracks:
+                        return result
+            blocked = await catalog.rejected()
+        result, found = await self.finder.find_query_match(query, blocked=blocked)
+        if catalog is not None and found is not None:
+            await catalog.remember_query(query, to_track_data(found.track), found)
+        return result
 
-    async def find_song(self, title: str, artist: str) -> Match | None:
-        """The recording of `title` by `artist`, or None when no search
-        result can be trusted to be it. Raises on a transport fault, which
-        is not evidence about the song."""
-        return await self.finder.find_candidate(title, artist)
+    async def find_song(self, title: str, artist: str) -> tuple[dict, str] | None:
+        """The recording of `title` by `artist` as (track data, the ground it
+        was chosen on), or None when nothing can be trusted to be it. Raises
+        on a transport fault, which is not evidence about the song.
+
+        Track data is title/artist/url/thumbnail/duration. With a catalog,
+        a song found before is answered from it without a search (ground
+        "remembered"), a song recently looked for in vain is not looked for
+        again, and whatever a search settles is filed for next time."""
+        catalog = self.catalog
+        blocked: set[str] = set()
+        if catalog is not None:
+            known = await catalog.known_track(title, artist)
+            if known is not None:
+                return known, "remembered"
+            if await catalog.is_dead(title, artist):
+                return None
+            blocked = await catalog.rejected()
+        found = await self.finder.find_candidate(title, artist, blocked=blocked)
+        if found is None:
+            if catalog is not None:
+                await catalog.mark_dead(title, artist)
+            return None
+        track = to_track_data(found.track)
+        track.pop("requestedBy", None)
+        if not track["url"]:
+            return None
+        if catalog is not None:
+            await catalog.remember(title, artist, track, found)
+        return track, found.how
 
     @staticmethod
     def _identifiers_for(td: dict) -> list[str]:
@@ -490,6 +538,8 @@ class PlayerService:
         await self.repo.log_music(sid, {k: td.get(k, "") for k in
                                         ("title", "artist", "url", "thumbnail",
                                          "duration", "requestedBy")})
+        if self.catalog is not None:
+            await self.catalog.note_play(sid, td)
         ok = await self._issue_play(guild_id, track["encoded"])
         if ok:
             await self.repo.update_state(sid, {"isPlaying": True})
@@ -648,6 +698,7 @@ class PlayerService:
 
         loop_mode = state.get("loopMode", "off")
         current = state.get("currentTrack")
+        await self._note_end(guild_id, current, reason)
         if loop_mode == "track" and current and reason == "finished":
             track = await self._resolve_track_data(guild_id, current)
             if track and await self.start_current_track(guild_id, track, current):
@@ -658,6 +709,22 @@ class PlayerService:
                 ("title", "artist", "url", "thumbnail", "duration", "requestedBy")
             })
         await self.play_next(guild_id)
+
+    async def _note_end(self, guild_id: int, current: object, reason: str) -> None:
+        """Tell the catalog how a track ended: played through, or skipped
+        and how far in. A failed load says nothing about whether people
+        wanted the track, so it is not reported."""
+        if self.catalog is None or reason not in ("finished", "stopped"):
+            return
+        url = current.get("url") if isinstance(current, dict) else None
+        if not isinstance(url, str) or not url:
+            return
+        position = (self.positions.get(guild_id) or {}).get("position")
+        fresh = self._position_fresh.get(guild_id, False)
+        await self.catalog.note_end(
+            str(guild_id), url, finished=reason == "finished",
+            position_s=position // 1000 if fresh and isinstance(position, int) else 0,
+        )
 
     async def on_track_exception(self, guild_id: int, payload: dict) -> None:
         message = ((payload.get("exception") or {}).get("message")
