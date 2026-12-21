@@ -16,8 +16,11 @@ interface Seen {
  * Reads servers/{id}/aiBuilds/current — one document the bot rewrites as the
  * build advances. Null when there is none, when it finished a while ago, or
  * when it went quiet for so long that it cannot still be running.
+ *
+ * `keep` holds on to the last build past that point: someone has it open in
+ * front of them and is reading it.
  */
-export function useAiBuild(serverId: string): AiBuild | null {
+export function useAiBuild(serverId: string, keep = false): AiBuild | null {
   const [seen, setSeen] = useState<Seen | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
@@ -57,6 +60,7 @@ export function useAiBuild(serverId: string): AiBuild | null {
     return () => clearTimeout(timer);
   }, [until]);
 
-  if (!seen || until === null || now >= until) return null;
+  if (!seen) return null;
+  if (!keep && (until === null || now >= until)) return null;
   return seen.build;
 }

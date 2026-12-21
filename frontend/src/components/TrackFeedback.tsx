@@ -14,8 +14,11 @@ interface Props {
 }
 
 /**
- * 👍 / 👎 for the playing track — the same three answers as the buttons under
- * "Now Playing" in Discord, and they count the same.
+ * Like / Dislike for the playing track — the same three answers as the
+ * buttons under "Now Playing" in Discord, and they count the same: a like
+ * says this video is the song, a dislike that it is the wrong version of it,
+ * and the third (only on a track an AI playlist chose) that the song does
+ * not belong in that playlist.
  *
  * A press writes `trackVote` on the server document; the bot places the vote
  * and answers in `trackFeedback`. Nothing is shown until the bot has
@@ -64,50 +67,59 @@ export function TrackFeedback({ serverId, trackUrl, feedback }: Props) {
         ? "Marked as the wrong version — this video won't be picked for the song again."
         : "");
 
-  // aria-disabled, not disabled: a pressed button stays focusable, so the
-  // keyboard focus is not thrown away by the press itself.
+  // Icon buttons. The name is the button's label for assistive technology
+  // and a small tip on hover and on keyboard focus for everyone else — the
+  // tip is the same words, so it is hidden from the former. aria-disabled,
+  // not disabled: a pressed button stays focusable, so the keyboard focus is
+  // not thrown away by the press itself.
   const button = (
     verdict: TrackVerdict,
-    label: string,
+    name: string,
+    tip: string,
     Icon: typeof ThumbsUp,
     count?: number,
   ) => {
     const pressed = mine.includes(verdict);
+    const votes = count ? `, ${count} ${count === 1 ? "vote" : "votes"}` : "";
     return (
-      <Button
-        type="button"
-        variant={pressed ? "secondary" : "outline"}
-        size="sm"
-        aria-pressed={pressed}
-        aria-disabled={pressed}
-        onClick={() => void vote(verdict)}
-        className="min-h-11 max-w-full px-3 aria-disabled:cursor-default"
-      >
-        <Icon aria-hidden="true" />
-        <span className="truncate">{label}</span>
-        {count ? (
-          <span className="tabular-nums text-muted-foreground">
-            <span aria-hidden="true">{count}</span>
-            <span className="sr-only">
-              , {count} {count === 1 ? "vote" : "votes"}
+      <span className="group relative inline-flex">
+        <Button
+          type="button"
+          variant={pressed ? "secondary" : "outline"}
+          aria-label={`${name}${votes}`}
+          aria-pressed={pressed}
+          aria-disabled={pressed}
+          onClick={() => void vote(verdict)}
+          className="h-11 min-w-11 gap-1.5 px-3 aria-disabled:cursor-default"
+        >
+          <Icon aria-hidden="true" className={pressed ? "fill-current" : undefined} />
+          {count ? (
+            <span aria-hidden="true" className="tabular-nums text-muted-foreground">
+              {count}
             </span>
-          </span>
-        ) : null}
-      </Button>
+          ) : null}
+        </Button>
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-1.5 w-max max-w-[14rem] -translate-x-1/2 rounded-md bg-foreground px-2 py-1 text-xs text-background opacity-0 shadow transition-opacity group-focus-within:opacity-100 group-hover:opacity-100"
+        >
+          {tip}
+        </span>
+      </span>
     );
   };
 
+  const unfit = feedback.label ? `Doesn't fit “${feedback.label}”` : "Doesn't fit the playlist";
+
   return (
     <div className="mt-2 space-y-1">
-      <div role="group" aria-label="Is this the right track?" className="flex flex-wrap gap-1.5">
-        {button("good", "Right track", ThumbsUp, feedback.up)}
-        {button("wrong", "Wrong version", ThumbsDown, feedback.down)}
+      <div role="group" aria-label="Rate this track" className="flex flex-wrap gap-1.5">
+        {button("good", "Like", "Like", ThumbsUp, feedback.up)}
+        {/* What a dislike DOES is reject this video for the song, for every
+            server — so the tip says what it is for. */}
+        {button("wrong", "Dislike, wrong version", "Dislike · wrong version", ThumbsDown, feedback.down)}
         {feedback.canUnfit &&
-          button(
-            "unfit",
-            feedback.label ? `Doesn't fit “${feedback.label}”` : "Doesn't fit the playlist",
-            Ban,
-          )}
+          button("unfit", unfit, unfit, Ban)}
       </div>
       <p role="status" className="min-h-4 text-xs text-muted-foreground">
         {message}

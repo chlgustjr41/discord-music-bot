@@ -1,4 +1,4 @@
-import type { AiBuild, AiOrigin } from "../types";
+import type { AiBuild, AiBuildStep, AiOrigin } from "../types";
 
 // How long a finished build stays on screen, beyond the time its picks take
 // to finish appearing one by one.
@@ -56,10 +56,42 @@ function originPhrase(basis: AiOrigin[]): string {
 
 export const isFinished = (b: AiBuild) => b.status === "done" || b.status === "failed";
 
-// One step of the "typing" that reveals the model's words, and how many
-// steps a newly arrived piece of text is spread over.
-export const TYPE_TICK_MS = 30;
-export const TYPE_TICKS = 30;
+// A new step appears no sooner than this after the one before it, however
+// fast the bot reported them: each is a line to read, not a flicker.
+export const STEP_REVEAL_MS = 1_400;
+const STEPS_SHOWN_MAX = 24;
+
+/** The build's steps, oldest first — only well-formed ones the bot wrote. */
+export function buildSteps(build: AiBuild): AiBuildStep[] {
+  if (!Array.isArray(build.steps)) return [];
+  const steps: AiBuildStep[] = [];
+  for (const raw of build.steps as unknown[]) {
+    if (!raw || typeof raw !== "object") continue;
+    const { key, title, detail } = raw as Record<string, unknown>;
+    if (typeof title !== "string" || !title.trim()) continue;
+    steps.push({
+      key: typeof key === "string" && key ? key : `step-${steps.length}`,
+      title: title.trim(),
+      detail: typeof detail === "string" ? detail.trim() : "",
+    });
+  }
+  return steps.slice(-STEPS_SHOWN_MAX);
+}
+
+/** What the playlist is called while it is made: its title once the bot
+ *  has read the request, the spoken label before that. */
+export function buildTitle(build: AiBuild): string {
+  const title = typeof build.title === "string" ? build.title.trim() : "";
+  return title || build.label || "a playlist";
+}
+
+/** "Heard X — understood as Y", when the bot corrected a misheard name. */
+export function heardLine(build: AiBuild): string {
+  const heard = typeof build.heard === "string" ? build.heard.trim() : "";
+  return heard && build.topic && heard !== build.topic
+    ? `Heard “${heard}” — understood as “${build.topic}”`
+    : "";
+}
 
 /** The model's words so far, or "" — nothing else is ever shown as them. */
 export function thoughtText(build: AiBuild): string {
@@ -71,20 +103,6 @@ export function latestQuery(build: AiBuild): string {
   const queries = Array.isArray(build.queries) ? build.queries : [];
   const last = queries[queries.length - 1];
   return typeof last === "string" ? last : "";
-}
-
-/**
- * How many characters of `target` are already on screen, given the text
- * `typed` so far. Usually `typed` is simply the start of `target`. But the
- * bot sends only the newest end of a long text, so the start falls away:
- * then the end of what was typed is found again further up `target`. When
- * it cannot be found the text was rewritten, and all of it counts as shown.
- */
-export function typedSoFar(typed: string, target: string): number {
-  if (target.startsWith(typed)) return typed.length;
-  const tail = typed.slice(-24);
-  const at = tail ? target.lastIndexOf(tail) : -1;
-  return at >= 0 ? at + tail.length : target.length;
 }
 
 export function updatedAtMs(build: AiBuild): number | null {
@@ -116,7 +134,10 @@ export function visibleUntil(build: AiBuild, seenAt: number): number {
  * handful of announcements rather than thirty.
  */
 export function phaseSentence(build: AiBuild): string {
-  const what = build.label || "playlist";
+  // A title is a name ("K-pop Hits"); a label is a description ("kpop
+  // playlist") and reads with an article.
+  const titled = typeof build.title === "string" && build.title.trim();
+  const what = titled ? buildTitle(build) : `the ${build.label || "playlist"}`;
   switch (build.status) {
     case "searching":
       return build.topic
@@ -125,16 +146,18 @@ export function phaseSentence(build: AiBuild): string {
     case "picking":
       if (build.source === "history_top") return "Collecting your most played songs.";
       if (build.source === "history_recent") return "Collecting your recently played songs.";
-      return `Picking songs for the ${what}${originPhrase(origins(build.basis))}.`;
+      return `Picking songs for ${what}${originPhrase(origins(build.basis))}.`;
     case "done": {
       const n = build.picked?.length ?? 0;
       const where = build.queued ? "added to the queue" : "saved";
       return `Playlist ${build.name || what} is ready: ${n} songs, ${where}.`;
     }
     case "failed":
-      return `Could not create the ${what}: ${build.error || "something went wrong."}`;
-    default:
-      return `Creating the ${what}.`;
+      return `Could not create ${what}: ${build.error || "something went wrong."}`;
+    default: {
+      const heard = heardLine(build);
+      return heard ? `${heard}. Creating ${what}.` : `Creating ${what}.`;
+    }
   }
 }
 
@@ -163,8 +186,12 @@ export function statusLine(build: AiBuild, revealed: number): string {
         : `Saved as “${build.name}”`;
     case "failed":
       return `Couldn't finish: ${build.error || "something went wrong."}`;
-    default:
-      return "Getting started…";
+    default: {
+      // Before anything is searched for, the only thing happening is the
+      // newest step: reading the request, checking the catalog.
+      const steps = buildSteps(build);
+      return steps.length ? `${steps[steps.length - 1].title}…` : "Getting started…";
+    }
   }
 }
 

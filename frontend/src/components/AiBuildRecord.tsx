@@ -241,6 +241,24 @@ export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
       <ol className="space-y-3">
         {steps.map((e, i) => {
           switch (e.kind) {
+            case "understand":
+              // How the request was read before anything was built from it.
+              return (
+                <li key={i} className="text-xs text-foreground">
+                  {e.changed ? (
+                    <p>
+                      <span className="text-muted-foreground">Heard </span>“{e.heard}”
+                      <span className="text-muted-foreground"> — understood as </span>“{e.topic}”
+                    </p>
+                  ) : null}
+                  {e.summary && (
+                    <p>
+                      <span className="text-muted-foreground">Read as: </span>
+                      {e.summary}
+                    </p>
+                  )}
+                </li>
+              );
             case "history":
               return (
                 <Step key={i} badge={<OriginBadge origin="history" />}>

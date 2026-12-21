@@ -187,6 +187,19 @@ export interface AiCatalogFilters {
 // services/bot/src/jacky/ai_playlist.py). `t` is seconds since the build began.
 export type AiLogEntry =
   | { t: number; kind: "history"; which: "top" | "recent"; found: number }
+  | {
+      t: number;
+      // The request as read before anything was built: `heard` is the topic
+      // as spoken, `topic` what it was built from (different when a misheard
+      // name was corrected).
+      kind: "understand";
+      heard: string;
+      topic: string;
+      changed: boolean;
+      title: string;
+      summary: string;
+      corrections?: { heard: string; meant: string }[];
+    }
   | { t: number; kind: "taste"; tracks: number }
   | {
       t: number;
@@ -258,6 +271,12 @@ export interface AiBuildSong {
   artist: string;
 }
 
+export interface AiBuildStep {
+  key: string;
+  title: string;
+  detail: string;
+}
+
 export interface AiBuild {
   id: string; // one value per build; changes when a new build starts
   status: "starting" | "searching" | "picking" | "done" | "failed";
@@ -271,6 +290,15 @@ export interface AiBuild {
   // newest end of them), and the searches it has finished so far.
   thinking?: string;
   queries?: string[];
+  // The build as a short list to follow, oldest first; the last one is what
+  // is happening now. `detail` is the raw material behind a step.
+  steps?: AiBuildStep[];
+  // From the bot's reading of the request: the playlist's name-to-be, a
+  // sentence on what it will hold, and the topic as HEARD when a misheard
+  // name in it was corrected (`topic` is then the corrected one).
+  title?: string;
+  summary?: string;
+  heard?: string;
   effort?: AiEffort;
   basis: AiOrigin[]; // where the songs come from, as it becomes known
   found: number; // candidates available to choose from
