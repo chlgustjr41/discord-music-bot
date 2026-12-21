@@ -55,6 +55,8 @@ class Settings:
     catalog_path: str = ""
     # The embeddings model the catalog describes songs and requests with.
     openai_embedding_model: str = "text-embedding-3-small"
+    # Ask the catalog before paying for a web search (CATALOG_FIRST=0: off).
+    catalog_first: bool = True
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -113,6 +115,8 @@ class Settings:
             openai_embedding_model=(
                 os.environ.get("OPENAI_EMBEDDING_MODEL") or "text-embedding-3-small"
             ),
+            catalog_first=(os.environ.get("CATALOG_FIRST") or "1").strip().lower()
+            not in ("0", "false", "no", "off"),
         )
 
     @property

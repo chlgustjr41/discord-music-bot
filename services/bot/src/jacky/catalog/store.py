@@ -50,7 +50,7 @@ QUERY_TTL_S = 30 * 24 * 3600
 ENRICH_MAX_TRIES = 3
 # Rows a single catalog search may read. Far above what one bot will hold
 # for years; it exists so that a query can never grow without bound.
-SEARCH_SCAN_MAX = 50_000
+SEARCH_SCAN_MAX = 30_000
 
 # A song that could not be found is not looked for again for this long. Not
 # forever: a new release may simply not have been uploaded yet.
@@ -706,8 +706,16 @@ class Catalog:
 
     # ── asking the catalog for songs (catalog/retrieve.py ranks them) ────
 
+    async def described(self) -> int:
+        """How many tracks can be offered to a request at all."""
+        def count() -> int:
+            return self._one(
+                "SELECT COUNT(*) FROM tracks WHERE enriched_at IS NOT NULL"
+            )[0]
+        return await self._call(count, default=0) or 0
+
     def _search(self, year_from: int | None, year_to: int | None,
-                server_id: str, topic: str) -> list[dict]:
+                server_id: str, topic: str, embed_model: str) -> list[dict]:
         where, params = ["t.enriched_at IS NOT NULL"], []
         where.append("(t.dead_at IS NULL OR t.dead_at < ?)")
         params.append(self.clock() - DEAD_TTL_S)
@@ -718,8 +726,8 @@ class Catalog:
             where.append("t.year <= ?")
             params.append(year_to)
         rows = self._all(
-            "SELECT t.id, t.title, t.artist, t.artist_words, t.year, t.release_date, "
-            "t.language, t.plays, t.embedding, "
+            "SELECT t.id, t.title, t.artist, t.year, t.release_date, "
+            "t.language, t.plays, t.embedding, t.embed_model, "
             "(SELECT group_concat(tag, '|') FROM tags g "
             "  WHERE g.track_id = t.id AND g.kind = 'genre') AS genres, "
             "(SELECT group_concat(tag, '|') FROM tags g "
@@ -736,19 +744,28 @@ class Catalog:
             item = dict(row)
             item["genres"] = (row["genres"] or "").split("|") if row["genres"] else []
             item["moods"] = (row["moods"] or "").split("|") if row["moods"] else []
-            item["embedding"] = unpack_vector(row["embedding"])
+            # Kept packed (4 bytes a number, not a Python float each): a
+            # few thousand of these are held at once. A vector from another
+            # embeddings model is not comparable, so it is left out.
+            vector = array.array("f")
+            if row["embedding"] and (not embed_model or row["embed_model"] == embed_model):
+                vector.frombytes(row["embedding"])
+            item["embedding"] = vector
+            del item["embed_model"]
             out.append(item)
         return out
 
     async def search(
         self, *, year_from: int | None = None, year_to: int | None = None,
-        server_id: str = "", topic: str = "",
+        server_id: str = "", topic: str = "", embed_model: str = "",
     ) -> list[dict]:
         """Every described, findable track — within a span of years, when
-        one is given — with what a ranking needs: tags, the embedding, when
-        `server_id` was last served it, and its net votes for `topic`."""
+        one is given — with what a ranking needs: tags, the embedding (only
+        one made by `embed_model`, when that is given), when `server_id` was
+        last served it, and its net votes for `topic`."""
         return await self._call(
-            self._search, year_from, year_to, server_id, topic, default=[]
+            self._search, year_from, year_to, server_id, topic, embed_model,
+            default=[],
         ) or []
 
     # ── numbers ──────────────────────────────────────────────────────────

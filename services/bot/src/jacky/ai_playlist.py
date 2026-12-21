@@ -334,8 +334,13 @@ class AiPlaylistBuilder:
         self, service: Any, repo: Any, curator: Any,
         *, daily_search_cap: int = 20, models: dict[str, str] | None = None,
         clock=time.time, rng: random.Random | None = None,
+        librarian: Any = None,
     ) -> None:
         self.service, self.repo, self.curator = service, repo, curator
+        # Answers a request from the track catalog before a web search is
+        # paid for (jacky/catalog/librarian.py). None: every build searches,
+        # as before.
+        self.librarian = librarian
         self.daily_search_cap = daily_search_cap
         # tier -> model id, for the tiers this deployment offers. A request
         # for a tier that is not here is served by the curator's default.
@@ -600,10 +605,29 @@ class AiPlaylistBuilder:
                 uses >= POOL_USES_PER_REFRESH or alive < 2 * count
             ))
         )
+        # A search is due. Before paying for one, ask the catalog: the songs
+        # this bot already knows, described and dated, may answer the
+        # request outright. Whatever it cannot fill is still searched for.
+        have: list[dict] = []
+        have_names: list[str] = []
+        if wants_refresh and self._catalog_first(action, upgrade):
+            have, have_names = await self._from_catalog(sid, action, count, key, progress)
+            if len(have) >= count:
+                return have
         fresh = None
         if wants_refresh:
             before = len(entries)
-            fresh = await self._refresh(sid, action, count, taste, entries, progress)
+            try:
+                fresh = await self._refresh(
+                    sid, action, count - len(have), taste, entries, progress,
+                    also_avoid=have_names,
+                )
+            except BuildError:
+                if not have:
+                    raise
+                # The search failed, but the catalog's songs are in hand: a
+                # shorter playlist beats none.
+                progress.record(self.clock(), "no_search", why="search-failed")
             if fresh is not None:
                 merged, result = fresh
                 saturated = len(merged) - before < POOL_SATURATED_BELOW
@@ -639,8 +663,10 @@ class AiPlaylistBuilder:
                     added=len(merged) - before, taste=bool(taste),
                 )
                 entries, refreshed_at, uses = merged, now, 0
-            elif not entries:
+            elif not entries and not have:
                 raise BuildError("the daily AI search limit has been reached.")
+        if fresh is None and not entries:
+            return have             # the catalog's songs are all there is
         if fresh is None:
             # Drawn from songs an earlier search found: say which one.
             progress.based_on("pool")
@@ -663,7 +689,7 @@ class AiPlaylistBuilder:
             )
         progress.data["note"] = str(last_search.get("note") or "")
 
-        tracks = await self._draw(entries, count, progress, topic=key)
+        tracks = await self._draw(entries, count, progress, topic=key, chosen=have)
         if key:
             await self.repo.save_topic_pool(key, {
                 "topic": action.query,
@@ -678,10 +704,12 @@ class AiPlaylistBuilder:
     async def _refresh(
         self, sid: str, action: Action, count: int,
         taste: list[str], entries: list[dict], progress: BuildProgress,
+        *, also_avoid: list[str] | None = None,
     ) -> tuple[list[dict], Any] | None:
         """One paid search, merged into `entries`: (merged entries, the
         curator's result). None when it could not run or failed — the caller
-        then draws from what it already has, if anything."""
+        then draws from what it already has, if anything. `also_avoid` are
+        songs already chosen for this playlist ("Artist - Title")."""
         day = datetime.datetime.fromtimestamp(
             self.clock(), datetime.UTC
         ).strftime("%Y-%m-%d")
@@ -698,9 +726,9 @@ class AiPlaylistBuilder:
         )
         want = min(POOL_FETCH_MAX, max(POOL_FETCH_MIN, 2 * count))
         avoid = [
-            f"{e['artist']} - {e['title']}".strip(" -")
-            for e in entries[-AVOID_LIST_MAX:]
-        ]
+            *(f"{e['artist']} - {e['title']}".strip(" -") for e in entries),
+            *(also_avoid or []),
+        ][-AVOID_LIST_MAX:]
         async def show(live: Any) -> None:
             # The model's words as it writes them, so the dashboard has
             # something truer to show than a spinner. At most one write a
@@ -743,23 +771,81 @@ class AiPlaylistBuilder:
 
         known = {candidate_key(e["title"], e["artist"]) for e in entries}
         merged = list(entries)
+        new_songs: list[tuple[str, str]] = []
         for cand in result.candidates:
             ckey = candidate_key(cand.title, cand.artist)
             if ckey in known or looks_like_link(cand.search_text):
                 continue
             known.add(ckey)
+            new_songs.append((cand.title, cand.artist))
             merged.append({
                 "title": cand.title, "artist": cand.artist,
                 "reason": cand.reason,
                 "track": None, "dead": False, "served": 0,
             })
+        if self.catalog is not None and new_songs:
+            # Every song a paid search found is kept — all of them, not just
+            # the ones this playlist uses — so that the next request, on any
+            # topic, can be answered from them.
+            await self.catalog.add_songs(new_songs, source="build")
         return merged, result
+
+    # ── the catalog, before the web ──────────────────────────────────────
+
+    def _catalog_first(self, action: Action, upgrade: bool) -> bool:
+        """Is this a build the catalog should be asked first?
+
+        Not a "thorough" one, and not one that asks for more effort or a
+        stronger model than the topic was last searched with: both are a
+        request for a real search. Not a taste playlist either — that is
+        chosen from this server's history, which the catalog does not hold.
+        """
+        return (
+            self.librarian is not None and self.catalog is not None
+            and action.source == "web" and bool(action.query)
+            and action.effort != "thorough" and not upgrade
+        )
+
+    async def _from_catalog(
+        self, sid: str, action: Action, count: int, key: str, progress: BuildProgress,
+    ) -> tuple[list[dict], list[str]]:
+        """(tracks chosen from the catalog, their names as "Artist - Title").
+        Both empty when the catalog had no answer; the reason is recorded."""
+        # A few more than needed: a link may since have died or been voted
+        # down.
+        answer = await self.librarian.ask(
+            topic=action.query, prompt=action.prompt,
+            want=count + max(2, count // 5), server_id=sid, topic_key=key,
+            model=self.models.get(action.model),
+        )
+        progress.record(
+            self.clock(), "catalog", outcome=answer.outcome, size=answer.size,
+            matched=answer.matched, considered=answer.considered,
+            chosen=len(answer.picks), note=answer.note,
+            criteria=list(answer.criteria), filters=answer.filters(),
+        )
+        if not answer.picks:
+            return [], []
+        progress.based_on("catalog")
+        progress.data["note"] = answer.note
+        entries = [
+            {"title": p["title"], "artist": p["artist"], "reason": p["reason"],
+             "track": None, "dead": False, "served": 0}
+            for p in answer.picks
+        ]
+        tracks = await self._draw(entries, count, progress, topic=key, ordered=True)
+        return tracks, [f"{e['artist']} - {e['title']}".strip(" -") for e in entries]
 
     async def _draw(
         self, entries: list[dict], count: int, progress: BuildProgress,
-        *, topic: str = "",
+        *, topic: str = "", chosen: list[dict] | None = None, ordered: bool = False,
     ) -> list[dict]:
         """Pick `count` playable tracks from the pool, least-served first.
+
+        `chosen` are tracks this playlist already has (from the catalog):
+        they come first, count toward `count`, and are not picked twice.
+        `ordered` takes the entries in the order given — the order a model
+        ranked them in — instead of least-served first.
 
         Mutates `entries` in place — a resolved track is remembered so the
         next draw needs no YouTube search for it, a candidate with no
@@ -783,12 +869,13 @@ class AiPlaylistBuilder:
             e for e in entries
             if not e["dead"] and candidate_key(e["title"], e["artist"]) not in unfit
         ]
-        self.rng.shuffle(order)
-        order.sort(key=lambda e: e["served"])   # stable: ties stay shuffled
+        if not ordered:
+            self.rng.shuffle(order)
+            order.sort(key=lambda e: e["served"])   # stable: ties stay shuffled
 
-        chosen: list[dict] = []
-        seen_urls: set[str] = set()
-        skipped = 0
+        chosen = list(chosen or [])
+        seen_urls: set[str] = {t["url"] for t in chosen}
+        skipped = int(progress.data["skipped"])    # a second draw carries on
 
         def take(entry: dict, how: str) -> None:
             """Accept an entry's track. `how` is the ground it was matched

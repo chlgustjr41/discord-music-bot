@@ -3,6 +3,7 @@ and handed to the cogs/service as attributes — no globals, no import-time
 side effects, so tests can build the graph with fakes."""
 
 import logging
+from typing import Any
 
 import aiohttp
 import discord
@@ -256,6 +257,7 @@ class JackyBot(commands.Bot):
                     ),
                     daily_search_cap=self.settings.ai_playlist_daily_searches,
                     models=self.settings.ai_playlist_models,
+                    librarian=self._librarian(),
                 )
                 voice_dispatcher = VoiceIntentDispatcher(
                     self.service, self.repo, announcer, playlist_builder
@@ -272,6 +274,24 @@ class JackyBot(commands.Bot):
             self, self.service, self.settings.health_port, app=health_app
         )
         self._start_catalog_worker()
+
+    def _librarian(self) -> Any:
+        """What answers a playlist request from the catalog before a web
+        search is paid for — or None, and every build searches as before."""
+        catalog = getattr(self, "catalog", None)
+        key = self.settings.openai_api_key
+        if catalog is None or not key or not self.settings.catalog_first:
+            return None
+        from jacky.api.catalog_models import Embedder, PlaylistPicker, RequestParser
+        from jacky.catalog.librarian import Librarian
+
+        model = self.settings.openai_intent_model
+        return Librarian(
+            catalog,
+            RequestParser(self.http_session, key, model),
+            PlaylistPicker(self.http_session, key, model),
+            Embedder(self.http_session, key, self.settings.openai_embedding_model),
+        )
 
     def _start_catalog_worker(self) -> None:
         """The catalog's background jobs (jacky/catalog/worker.py). They need

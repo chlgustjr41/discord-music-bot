@@ -160,6 +160,7 @@ services:
       # here would turn it off; unset in .env means the default path.
       CATALOG_PATH: ${CATALOG_PATH-/data/catalog.db}
       OPENAI_EMBEDDING_MODEL: ${OPENAI_EMBEDDING_MODEL:-}
+      CATALOG_FIRST: ${CATALOG_FIRST:-}
     volumes:
       # The catalog's SQLite file: the ONLY thing the bot writes to disk (the
       # root filesystem is read-only). A cache, not state — deleting the
