@@ -166,6 +166,16 @@ async def test_a_track_that_starts_is_published_with_its_votes(
     assert "trackFeedback" not in service.repo.states[sid]
 
 
+async def test_a_track_resumed_after_a_restart_keeps_its_buttons(
+    service, sid, guild_id, catalog
+):
+    service.catalog = catalog
+    await catalog.feedback(sid, URL, "wrong")
+    assert await service.resume_track(guild_id, dict(TRACK), position_ms=30_000)
+    shown = service.repo.states[sid]["trackFeedback"]
+    assert (shown["url"], shown["down"], shown["rejected"]) == (URL, 1, True)
+
+
 # ── the listener: trackVote in, trackFeedback out ────────────────────────
 
 
