@@ -15,7 +15,9 @@ only believed when it names the same title AND the same performer; of those,
 the EARLIEST release date is the song's (later ones are reissues and
 compilations).
 
-Best-effort: any failure is "nothing known", and the caller carries on.
+Best-effort: any failure is "nothing known", and the caller carries on —
+except being told to slow down (StoreBusy), which is not an answer about the
+song and must not be recorded as one.
 """
 
 from dataclasses import dataclass
@@ -28,6 +30,10 @@ from jacky.audio.match import norm, tokens
 URL = "https://itunes.apple.com/search"
 TIMEOUT_S = 15
 RESULTS = 8
+
+
+class StoreBusy(Exception):
+    """The store refused the request as one too many. Ask again later."""
 
 
 @dataclass(frozen=True)
@@ -94,7 +100,8 @@ class ItunesFacts:
         self.http = http
 
     async def lookup(self, title: str, artist: str) -> Facts | None:
-        """Facts for one song, or None. Up to one request per storefront."""
+        """Facts for one song, or None. Up to one request per storefront.
+        Raises StoreBusy when the store is rate-limiting."""
         for country in storefronts(title, artist):
             try:
                 async with self.http.get(
@@ -103,10 +110,14 @@ class ItunesFacts:
                             "limit": str(RESULTS), "country": country},
                     timeout=aiohttp.ClientTimeout(total=TIMEOUT_S),
                 ) as resp:
+                    if resp.status in (403, 429):
+                        raise StoreBusy
                     if resp.status != 200:
                         continue
                     # Served as text/javascript, which aiohttp would refuse.
                     payload = await resp.json(content_type=None)
+            except StoreBusy:
+                raise
             except Exception:  # noqa: BLE001 — optional by design
                 continue
             facts = pick_facts(

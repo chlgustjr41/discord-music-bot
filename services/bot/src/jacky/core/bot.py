@@ -274,6 +274,15 @@ class JackyBot(commands.Bot):
             self, self.service, self.settings.health_port, app=health_app
         )
         self._start_catalog_worker()
+        if self.catalog is not None:
+            stats = await self.catalog.stats()
+            log.info(
+                "track catalog: %d songs (%d playable, %d described), "
+                "%d links confirmed, %d rejected",
+                stats.get("tracks", 0), stats.get("playable", 0),
+                stats.get("enriched", 0), stats.get("confirmed", 0),
+                stats.get("rejected", 0),
+            )
 
     def _librarian(self) -> Any:
         """What answers a playlist request from the catalog before a web

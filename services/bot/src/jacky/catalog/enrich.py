@@ -25,12 +25,16 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from jacky.api.catalog_models import TAG_BATCH, ModelError
+from jacky.api.song_facts import StoreBusy
 from jacky.catalog.store import pack_vector
 
 log = logging.getLogger("jacky.enrich")
 
-# Seconds between store requests: the API allows roughly twenty a minute.
-STORE_PAUSE_S = 3.5
+# Seconds between two songs' store lookups. The API allows roughly twenty
+# requests a minute, and a song may take two (one per storefront).
+STORE_PAUSE_S = 6.0
+# How long to stay away once the store says "too many requests".
+STORE_BUSY_PAUSE_S = 20 * 60
 # How soon the background loop comes back: at once while there is a backlog,
 # otherwise after a pause (a look at an empty queue is one cheap query).
 BACKLOG_PAUSE_S = 5
@@ -63,7 +67,9 @@ class Enricher:
 
     async def run_once(self, limit: int = TAG_BATCH) -> int:
         """Describe up to `limit` pending tracks. Returns how many are now
-        described. Never raises."""
+        described. Never raises — except StoreBusy, when the store asked for
+        fewer requests: then nothing is saved and no attempt is counted, so
+        the same tracks get their dates when it is asked again later."""
         tracks = await self.catalog.pending_enrichment(min(limit, TAG_BATCH))
         if not tracks:
             return 0
@@ -76,6 +82,8 @@ class Enricher:
             if self.facts is not None:
                 try:
                     facts = await self.facts.lookup(track["title"], track["artist"])
+                except StoreBusy:
+                    raise
                 except Exception as exc:  # noqa: BLE001 — optional step
                     log.warning("store lookup failed: %s", type(exc).__name__)
             found.append(facts.as_dict() if facts else None)
@@ -121,7 +129,11 @@ class Enricher:
 
     async def job(self) -> float:
         """One pass, for the background loop (catalog/worker.py)."""
-        done = await self.run_once()
+        try:
+            done = await self.run_once()
+        except StoreBusy:
+            log.warning("the music store asked for fewer requests: pausing descriptions")
+            return STORE_BUSY_PAUSE_S
         if done:
             log.info("described %d catalog tracks", done)
         return BACKLOG_PAUSE_S if done >= TAG_BATCH else IDLE_PAUSE_S

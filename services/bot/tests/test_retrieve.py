@@ -577,6 +577,16 @@ async def test_what_the_catalog_cannot_fill_is_searched_for(
     ]
 
 
+async def test_catalog_songs_that_cannot_be_played_leave_no_claim_on_the_playlist(
+    builder, service, sid, guild_id
+):
+    builder.librarian.answer = _answer([91, 92, 93])       # none has a playable link
+    await builder.build(guild_id, _create(count=3))
+    saved = _saved(service.repo, sid)
+    assert saved["basis"] == ["web"] and len(saved["tracks"]) == 3
+    assert saved["stats"]["skipped"] == 3
+
+
 async def test_songs_a_search_found_join_the_catalog_for_later_requests(
     builder, service, sid, guild_id, catalog
 ):

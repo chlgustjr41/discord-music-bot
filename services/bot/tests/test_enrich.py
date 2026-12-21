@@ -118,6 +118,14 @@ async def test_a_store_that_is_down_is_nothing_known():
     assert await ItunesFacts(_Http(RuntimeError("dns"))).lookup("Blueming", "IU") is None
 
 
+async def test_being_told_to_slow_down_is_not_an_answer_about_the_song():
+    from jacky.api.song_facts import StoreBusy
+
+    for status in (403, 429):
+        with pytest.raises(StoreBusy):
+            await ItunesFacts(_Http(_Resp(status))).lookup("Blueming", "IU")
+
+
 # ── tags from the model ──────────────────────────────────────────────────
 
 
@@ -353,6 +361,24 @@ async def test_tracks_with_a_link_are_described_first(catalog):
          "thumbnail": "", "duration": 200},
     )
     assert [t["title"] for t in await catalog.pending_enrichment(1)] == ["Has Link"]
+
+
+async def test_a_busy_store_pauses_descriptions_and_costs_no_attempt(catalog):
+    from jacky.api.song_facts import StoreBusy
+    from jacky.catalog.enrich import STORE_BUSY_PAUSE_S
+
+    class BusyFacts:
+        async def lookup(self, title, artist):
+            raise StoreBusy
+
+    await catalog.add_songs([("Blueming", "IU")], source="build")
+    tagger = FakeTagger()
+    enricher = _enricher(catalog, BusyFacts(), tagger)
+    assert await enricher.job() == STORE_BUSY_PAUSE_S
+    # Nothing was tagged without its date, and the track is still fully due.
+    assert tagger.seen == []
+    assert catalog._one("SELECT enrich_tries FROM tracks")["enrich_tries"] == 0
+    assert len(await catalog.pending_enrichment(10)) == 1
 
 
 def test_a_card_says_only_what_is_known():

@@ -834,6 +834,11 @@ class AiPlaylistBuilder:
             for p in answer.picks
         ]
         tracks = await self._draw(entries, count, progress, topic=key, ordered=True)
+        if not tracks:
+            # None of its songs could be played: this playlist owes the
+            # catalog nothing, and must not say otherwise.
+            progress.data["basis"].remove("catalog")
+            progress.data["note"] = ""
         return tracks, [f"{e['artist']} - {e['title']}".strip(" -") for e in entries]
 
     async def _draw(
