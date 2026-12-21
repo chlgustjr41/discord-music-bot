@@ -223,5 +223,9 @@ describe("the model's words while it searches", () => {
     expect(
       statusLine({ ...starting, steps: [{ key: "a", title: "Understanding the request", detail: "" }] }, 0),
     ).toBe("Understanding the request…");
+    // A sentence about the playlist is not something being done.
+    expect(
+      statusLine({ ...starting, steps: [{ key: "request", title: "Popular K-pop songs.", detail: "" }] }, 0),
+    ).toBe("Getting started…");
   });
 });

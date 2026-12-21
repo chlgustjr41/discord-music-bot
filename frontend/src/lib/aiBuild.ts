@@ -189,8 +189,11 @@ export function statusLine(build: AiBuild, revealed: number): string {
     default: {
       // Before anything is searched for, the only thing happening is the
       // newest step: reading the request, checking the catalog.
+      // A step titled by a whole sentence is a description of the playlist,
+      // not something being done: it is not a status.
       const steps = buildSteps(build);
-      return steps.length ? `${steps[steps.length - 1].title}…` : "Getting started…";
+      const doing = steps.length ? steps[steps.length - 1].title : "";
+      return doing && !/[.。!?]$/.test(doing) ? `${doing}…` : "Getting started…";
     }
   }
 }
