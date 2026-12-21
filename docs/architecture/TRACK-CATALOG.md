@@ -58,7 +58,8 @@ number of links.
 
 ### 👍 / 👎
 
-Buttons under every "Now Playing" post (`jacky/feedback.py`).
+Buttons under every "Now Playing" post in Discord, and next to the playing
+track on the session dashboard (`jacky/feedback.py`). Both count the same.
 
 | Button | It is about | Effect |
 |---|---|---|
@@ -67,6 +68,21 @@ Buttons under every "Now Playing" post (`jacky/feedback.py`).
 | 🚫 Doesn't fit | the **song, for this request** | Not drawn for that request again. Shown only on tracks an AI playlist chose. |
 
 One person counts once per link and verdict. A 👎 does not skip the track.
+
+**From the dashboard** the vote travels through Firestore, like every other
+dashboard action:
+
+| Field on `servers/{guild}` | Written by | Holds |
+|---|---|---|
+| `trackVote` | the dashboard | `{url, verdict, voter, at}` — a command; the bot places it and clears it. |
+| `trackFeedback` | the bot only | `{url, up, down, rejected, canUnfit, label, last}` — where the playing link stands, and the answer to the last dashboard vote. Rewritten when a track starts and after each vote on it. |
+
+The dashboard shows its buttons only when `trackFeedback.url` is the playing
+track, so a bot without a catalog shows none. Nobody on a dashboard can be
+identified (the session code is the only capability) and a 👎 counts for
+every server, so the bot is strict about what it accepts: a dashboard vote
+counts only for the track **that server is playing right now**, once per
+browser per verdict, and at most 20 per server per ten minutes.
 
 ## 3. Describing it
 
@@ -115,9 +131,35 @@ makes the next one less likely.
 | Job | Cost | What it does |
 |---|---|---|
 | `grow-playlists` | free | Reads each `CATALOG_GROW_PLAYLISTS` link daily. Each new entry → one YouTube Music search → kept only if the result is the song the entry spells out. |
-| `grow-keywords` | 1 web search per keyword per interval | For each `CATALOG_GROW_KEYWORDS` entry, searches for songs released in the last few weeks. Capped by `CATALOG_GROW_DAILY_SEARCHES`. |
+| `grow-keywords` | 1 web search per keyword per interval | Searches the web for each keyword — the operator's (`CATALOG_GROW_KEYWORDS`) and the ones people add on a dashboard. The model first works out what the keyword names: an **artist or group** gets their newest, then best-known songs; a **genre, scene, game or show** gets its recent releases. The keyword that has waited longest goes first. Capped by `CATALOG_GROW_DAILY_SEARCHES`, whatever is added. |
 | `find-links` | free | Looks up songs known by name only, three a minute at most. Unfindable ones are marked so. |
 | `describe` | fractions of a cent | Section 3 above. |
+| `publish-status` | free | Writes what the dashboard shows (below). Only when something changed. |
+
+### On the dashboard
+
+The **Song Catalog** panel of the session dashboard shows the catalog's size,
+what arrived lately, how searches are rationed, and this server's keywords —
+which anyone there can add and remove (`jacky/state/grow_keywords.py`).
+
+| Document | Written by | Holds |
+|---|---|---|
+| `servers/{guild}/growKeywords/{id}` | the dashboard creates and deletes; the bot adds status | `{keyword, addedBy, addedAt}` + `{status, lastRunAt, lastAdded, nextRunAt}` |
+| `catalogStatus/global` | the bot only | songs, playable, added this week, the ten newest, the schedule, the operator's keywords and charts |
+
+A keyword's `status` is `queued` (waiting for a search), `scheduled`
+(searched; next at `nextRunAt`), `failed` (retried in six hours),
+`over-limit`, `invalid` or `off` (this bot cannot search: no model key, or
+a daily limit of 0).
+
+What a keyword cannot do is raise the spend. The interval and the daily
+number of searches are the operator's (`.env`), shown on the dashboard and
+not changeable there. A server may hold **10** keywords; a keyword is a
+name of 2–60 characters and never a link; the same keyword on two servers
+(or spelled "K-pop" and "kpop") is one search; keywords of a server the bot
+is not in are ignored. With the default of 2 searches a day, a newly added
+keyword is usually searched within a day — the job is woken as soon as it
+is added.
 
 ## What the signals are for
 

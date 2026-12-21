@@ -70,7 +70,12 @@ vote) has no reader on the dashboard today.
   Lavalink searches.
 - **New outbound calls:** the iTunes Search API (a title and an artist; no
   key) and OpenAI's embeddings endpoint, both from the bot.
-- **Not done here:** thumbs on the dashboard (they are Discord buttons),
-  rewriting already-saved playlists when a link is later rejected, and any
+- **Added since:** 👍 / 👎 and the grow keywords on the session dashboard,
+  both through Firestore (TRACK-CATALOG.md). The dashboard cannot identify
+  who is pressing, so the bot — not the rules — decides what a vote or a
+  keyword is worth: votes only for the playing track and rate-limited,
+  keywords under the same daily search budget as before.
+- **Not done here:** rewriting already-saved playlists when a link is later
+  rejected, and any
   trained model — the votes are collected with their features so that one
   can be trained later (see TRACK-CATALOG.md, "What the signals are for").
