@@ -30,6 +30,18 @@ It is a report of what the build actually did, never a script for an
 animation — and it is strictly best-effort: a failed progress write is
 logged and the build carries on.
 
+BEFORE anything is searched for, a topic request is READ once
+(api/request_reader.py): a name speech-to-text misheard is corrected from
+what this server is known to play, and the playlist is given a proper title
+and a one-sentence description. The dashboard is told both what was heard
+and what was understood; a reading that fails changes nothing.
+
+What the dashboard shows of a build in progress is its STEPS
+(BuildProgress.step): a short list a person can follow — what was
+understood, where the songs are being looked for, each point of the model's
+reasoning under its own heading, how the lookups are going. The model's raw
+words are kept as each step's detail, to be opened by whoever wants them.
+
 The same build keeps a RECORD of how the playlist was made (BuildProgress.log)
 and saves it with the playlist: the web searches the model ran and the sites
 they read, the model's own note on how it chose, and then every candidate in
@@ -40,6 +52,7 @@ is this module's rules. Nothing in the record is invented after the fact.
 """
 
 import asyncio
+import dataclasses
 import datetime
 import logging
 import random
@@ -47,6 +60,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from jacky.api.catalog_models import ModelError
 from jacky.api.playlist_curator import (
     Candidate,
     CuratorError,
@@ -91,6 +105,17 @@ _PROGRESS_TEXT_CHARS = 120
 # curator already bounds both; these are the document's own limits.
 THINKING_MAX_CHARS = 2000
 QUERIES_MAX = 6
+# The steps a person follows the build by. A step's title is one line; its
+# detail is the raw material behind it, shown on request.
+STEPS_MAX = 18
+MODEL_STEPS_MAX = 8
+_STEP_TITLE_CHARS, _STEP_DETAIL_CHARS = 110, 700
+# While the model is writing, the document is rewritten when a step is added
+# — and otherwise only this often, to bring the newest step's detail up to
+# date. Its words used to be pushed every second, faster than anyone reads.
+LIVE_REFRESH_S = 4.0
+# Names given to the reader as "what this server plays".
+KNOWN_FROM_HISTORY, KNOWN_FROM_CATALOG = 80, 60
 # The saved record: one entry per decision, so bounded by the lookups a build
 # may make plus a handful of step entries.
 LOG_MAX_ENTRIES = 250
@@ -257,6 +282,13 @@ class BuildProgress:
                    it writes them (the newest end of them); `queries` are
                    the searches it has finished. Both stay as they were when
                    the search ended.
+      steps        the build as a short list to follow, oldest first:
+                   {key, title, detail}. The last one is what is happening
+                   now. See `step`.
+      title        the playlist's name-to-be, `summary` a sentence on what
+                   it will hold, `heard` the topic as heard when a misheard
+                   name in it was corrected (`topic` is then the corrected
+                   one) — all from the reading of the request.
       considering  the songs being looked up on YouTube right now
       picked       tracks accepted so far, in playlist order
       skipped      candidates that had no acceptable match
@@ -285,6 +317,10 @@ class BuildProgress:
             "note": "",
             "thinking": "",
             "queries": [],
+            "steps": [],
+            "title": "",
+            "summary": "",
+            "heard": "",
             "basis": [],
             "found": 0,
             "candidates": [],
@@ -315,16 +351,63 @@ class BuildProgress:
             basis.append(origin)
         return list(basis)
 
+    def step(self, key: str, title: str, detail: str = "") -> None:
+        """Add a step, or rewrite the one with this `key` in place. Not
+        published by itself: it rides on the next `update`."""
+        steps: list[dict] = self.data["steps"]
+        entry = {
+            "key": key,
+            "title": " ".join(str(title).split())[:_STEP_TITLE_CHARS],
+            "detail": str(detail).strip()[:_STEP_DETAIL_CHARS],
+        }
+        for index, existing in enumerate(steps):
+            if existing["key"] == key:
+                steps[index] = entry
+                return
+        if len(steps) < STEPS_MAX:
+            steps.append(entry)
+
+    def model_steps(self, points: Any) -> bool:
+        """Replace the steps that are the model's own points (its reasoning
+        and searches, from the curator) with `points`, where they stand in
+        the list. True when the outline — the titles — changed."""
+        steps: list[dict] = self.data["steps"]
+        old = [s for s in steps if s["key"].startswith("m:")]
+        at = next(
+            (i for i, s in enumerate(steps) if s["key"].startswith("m:")), len(steps)
+        )
+        new: list[dict] = []
+        for point in list(points or []):
+            try:
+                title, detail = point
+            except (TypeError, ValueError):
+                continue
+            title = " ".join(str(title).split())[:_STEP_TITLE_CHARS]
+            if title:
+                new.append({
+                    "title": title, "detail": str(detail).strip()[:_STEP_DETAIL_CHARS],
+                })
+        rest = [s for s in steps if not s["key"].startswith("m:")]
+        # The newest ones, and never more than the list has room for.
+        room = min(MODEL_STEPS_MAX, max(0, STEPS_MAX - len(rest)))
+        new = [
+            {"key": f"m:{n}", **step}
+            for n, step in enumerate(new[-room:] if room else [])
+        ]
+        self.data["steps"] = [*rest[:at], *new, *rest[at:]]
+        return [s["title"] for s in old] != [s["title"] for s in new]
+
     async def update(self, **patch: Any) -> None:
         """Merge `patch` and publish. Never raises: the dashboard's view of a
         build must not be able to fail the build."""
         self.data.update(patch)
         try:
-            # `basis` is the one field mutated in place; publish a copy so a
+            # `basis` and `steps` are mutated in place; publish copies so a
             # snapshot of this write never changes after the fact.
-            await self.repo.set_ai_build(
-                self.sid, {**self.data, "basis": list(self.data["basis"])}
-            )
+            await self.repo.set_ai_build(self.sid, {
+                **self.data, "basis": list(self.data["basis"]),
+                "steps": [dict(step) for step in self.data["steps"]],
+            })
         except Exception as exc:  # noqa: BLE001 — best-effort by design
             log.warning("ai playlist progress write failed: %s", type(exc).__name__)
 
@@ -334,9 +417,13 @@ class AiPlaylistBuilder:
         self, service: Any, repo: Any, curator: Any,
         *, daily_search_cap: int = 20, models: dict[str, str] | None = None,
         clock=time.time, rng: random.Random | None = None,
-        librarian: Any = None,
+        librarian: Any = None, reader: Any = None,
     ) -> None:
         self.service, self.repo, self.curator = service, repo, curator
+        # Reads a topic request once before it is built from
+        # (jacky/api/request_reader.py): corrects a misheard name, titles
+        # the playlist. None: the topic is used and named exactly as heard.
+        self.reader = reader
         # Answers a request from the track catalog before a web search is
         # paid for (jacky/catalog/librarian.py). None: every build searches,
         # as before.
@@ -416,21 +503,106 @@ class AiPlaylistBuilder:
         progress = BuildProgress(
             self.repo, str(guild_id), action, self.label(action), self.clock()
         )
+        if self._reads(action):
+            progress.step("request", "Understanding the request")
         await progress.update()
         try:
             outcome = await self._build(guild_id, action, progress)
         except BuildError as exc:
+            progress.step("end", f"Stopped: {exc}")
             await progress.update(status="failed", considering=[], error=str(exc))
             raise
         except Exception:
+            progress.step("end", "Stopped: something went wrong.")
             await progress.update(
                 status="failed", considering=[], error="something went wrong."
             )
             raise
+        progress.step(
+            "end",
+            f"Saved as “{outcome.name}” — {outcome.tracks} songs"
+            + (", added to the queue" if outcome.queued else ""),
+        )
         await progress.update(
             status="done", considering=[], name=outcome.name, queued=outcome.queued
         )
         return outcome
+
+    def _reads(self, action: Action) -> bool:
+        return (
+            self.reader is not None and bool(action.query)
+            and action.source in ("web", "taste")
+        )
+
+    async def _known_names(self, sid: str) -> list[str]:
+        """Artists this server plays, then artists the catalog holds: what
+        a misheard name is most likely to be. Names only — never who asked
+        for a song."""
+        names: list[str] = []
+        for line in (await self._digest(sid))[:2 * KNOWN_FROM_HISTORY]:
+            artist = line.split(" - ", 1)[0].strip() if " - " in line else ""
+            if artist and artist not in names:
+                names.append(artist)
+            if len(names) == KNOWN_FROM_HISTORY:
+                break
+        if self.catalog is not None:
+            for artist in await self.catalog.artist_names(KNOWN_FROM_CATALOG):
+                if artist not in names:
+                    names.append(artist)
+        return names
+
+    async def _understand(
+        self, sid: str, action: Action, progress: BuildProgress,
+    ) -> tuple[Action, str]:
+        """Read the request once: (the action to build from — its topic
+        corrected where a name was misheard — and the playlist's title, ""
+        when there is none). Never raises: a reading that fails leaves the
+        request exactly as heard."""
+        if not self._reads(action):
+            return action, ""
+        try:
+            reading = await self.reader.read(
+                topic=action.query, prompt=action.prompt, language=action.language,
+                known=await self._known_names(sid),
+                today=datetime.datetime.fromtimestamp(
+                    self.clock(), datetime.UTC
+                ).strftime("%Y-%m-%d"),
+            )
+        except ModelError as exc:
+            # Transcript-safe: ModelError carries a status or an exception type.
+            log.warning("ai playlist request not read (%s)", exc)
+            reading = None
+        except Exception as exc:  # noqa: BLE001 — the build does not depend on it
+            log.warning("ai playlist request not read: %s", type(exc).__name__)
+            reading = None
+        if reading is None:
+            progress.step("request", f"Making a playlist of {clean_name(action.query)}")
+            await progress.update()
+            return action, ""
+        title = clean_name(reading.title)
+        heard = action.query if reading.changed else ""
+        progress.record(
+            self.clock(), "understand", heard=action.query, topic=reading.topic,
+            changed=reading.changed, title=title, summary=reading.summary,
+            corrections=[{"heard": h, "meant": m} for h, m in reading.corrections],
+        )
+        detail = [reading.summary] if reading.summary else []
+        if action.prompt:
+            detail.append(f"Heard: “{action.prompt}”")
+        if reading.changed:
+            said = ", ".join(f"“{h}” as {m}" for h, m in reading.corrections)
+            progress.step("request", f"Understood {said}", "\n".join(detail))
+        else:
+            progress.step(
+                "request",
+                reading.summary or f"Making a playlist of {clean_name(action.query)}",
+                "\n".join(detail[1:] if reading.summary else detail),
+            )
+        await progress.update(
+            topic=reading.topic, heard=heard, title=title, summary=reading.summary,
+            label=title or self.label(dataclasses.replace(action, query=reading.topic)),
+        )
+        return dataclasses.replace(action, query=reading.topic), title
 
     async def _build(
         self, guild_id: int, action: Action, progress: BuildProgress
@@ -446,6 +618,13 @@ class AiPlaylistBuilder:
                 which="top" if action.source == "history_top" else "recent",
                 found=len(tracks),
             )
+            progress.step(
+                "history",
+                "Collected this server's "
+                + ("most played songs" if action.source == "history_top"
+                   else "recently played songs"),
+                f"{len(tracks)} songs, straight from the play history.",
+            )
             await progress.update(
                 status="picking", found=len(tracks),
                 basis=progress.based_on("history"),
@@ -455,8 +634,9 @@ class AiPlaylistBuilder:
                 ],
             )
         else:
+            action, title = await self._understand(sid, action, progress)
             tracks = await self._curated_tracks(sid, action, count, progress)
-            base = clean_name(action.query) or "For You"
+            base = title or clean_name(action.query) or "For You"
         if not tracks:
             raise BuildError("no playable songs were found.")
 
@@ -472,6 +652,10 @@ class AiPlaylistBuilder:
             "tracks": tracks,
             "createdBy": CREATED_BY,
             "topic": action.query,
+            # The topic as heard, when a misheard name in it was corrected,
+            # and the sentence the request was read as.
+            "heard": progress.data["heard"],
+            "summary": progress.data["summary"],
             "source": action.source,
             "language": action.language,
             "requestedCount": count,
@@ -570,6 +754,10 @@ class AiPlaylistBuilder:
                 # Said as its own step, before any search: the history was
                 # read, and how much of it will steer the choice.
                 progress.record(self.clock(), "taste", tracks=len(taste))
+                progress.step(
+                    "taste", "Read this server's play history",
+                    f"{len(taste)} songs it plays most and most recently steer the choice.",
+                )
                 await progress.update(basis=progress.based_on("history"))
         key = self._pool_key(sid, action)
         stored = await self.repo.get_topic_pool(key) if key else None
@@ -628,6 +816,7 @@ class AiPlaylistBuilder:
                 # The search failed, but the catalog's songs are in hand: a
                 # shorter playlist beats none.
                 progress.record(self.clock(), "no_search", why="search-failed")
+                progress.step("search", "The web search failed — using the catalog's songs")
             if fresh is not None:
                 merged, result = fresh
                 saturated = len(merged) - before < POOL_SATURATED_BELOW
@@ -663,6 +852,19 @@ class AiPlaylistBuilder:
                     added=len(merged) - before, taste=bool(taste),
                 )
                 entries, refreshed_at, uses = merged, now, 0
+                searches = max(1, result.searches)
+                progress.step(
+                    "search",
+                    f"Searched the web — {searches} "
+                    + ("search" if searches == 1 else "searches"),
+                )
+                progress.step(
+                    "found", f"Found {len(result.candidates)} songs to choose from",
+                    "\n".join(filter(None, [
+                        result.note,
+                        "Read: " + ", ".join(result.sources) if result.sources else "",
+                    ])),
+                )
             elif not entries and not have:
                 raise BuildError("the daily AI search limit has been reached.")
         if fresh is None and not entries:
@@ -670,6 +872,16 @@ class AiPlaylistBuilder:
         if fresh is None:
             # Drawn from songs an earlier search found: say which one.
             progress.based_on("pool")
+            progress.step(
+                "pool", "Using songs found by an earlier web search",
+                "\n".join(filter(None, [
+                    str(last_search.get("note") or ""),
+                    "Searched for: " + ", ".join(
+                        f"“{q}”" for q in last_search.get("queries") or []
+                        if isinstance(q, str)
+                    ) if last_search.get("queries") else "",
+                ])),
+            )
             progress.record(
                 self.clock(), "pool",
                 size=sum(1 for e in entries if not e["dead"]),
@@ -718,9 +930,11 @@ class AiPlaylistBuilder:
         spent = spent if isinstance(spent, int) and spent >= 0 else 0
         if spent >= self.daily_search_cap:
             progress.record(self.clock(), "no_search", why="daily-limit")
+            progress.step("search", "Today's web searches are used up — no new search")
             return None
 
         # Only now, with the search about to run, does the build say so.
+        progress.step("search", "Searching the web")
         await progress.update(
             status="searching", searched=True, basis=progress.based_on("web")
         )
@@ -729,14 +943,23 @@ class AiPlaylistBuilder:
             *(f"{e['artist']} - {e['title']}".strip(" -") for e in entries),
             *(also_avoid or []),
         ][-AVOID_LIST_MAX:]
+        shown_at = [self.clock() - LIVE_REFRESH_S]
+
         async def show(live: Any) -> None:
-            # The model's words as it writes them, so the dashboard has
-            # something truer to show than a spinner. At most one write a
-            # second (the curator paces it); `update` never raises.
-            await progress.update(
-                thinking=str(live.text)[:THINKING_MAX_CHARS],
-                queries=[str(q)[:_PROGRESS_TEXT_CHARS] for q in live.queries][:QUERIES_MAX],
-            )
+            # What the model is doing, as points a person can follow: a new
+            # step is published the moment it appears, and the words behind
+            # the newest one every few seconds — not every second, which
+            # nobody could read. `update` never raises.
+            queries = [str(q)[:_PROGRESS_TEXT_CHARS] for q in live.queries][:QUERIES_MAX]
+            new_outline = progress.model_steps(getattr(live, "points", ()))
+            progress.data["thinking"] = str(live.text)[:THINKING_MAX_CHARS]
+            now = self.clock()
+            if (
+                new_outline or queries != progress.data["queries"]
+                or now - shown_at[0] >= LIVE_REFRESH_S
+            ):
+                shown_at[0] = now
+                await progress.update(queries=queries)
 
         try:
             result = await self.curator.curate(
@@ -811,6 +1034,8 @@ class AiPlaylistBuilder:
     ) -> tuple[list[dict], list[str]]:
         """(tracks chosen from the catalog, their names as "Artist - Title").
         Both empty when the catalog had no answer; the reason is recorded."""
+        progress.step("catalog", "Checking the song catalog")
+        await progress.update()
         # A few more than needed: a link may since have died or been voted
         # down.
         answer = await self.librarian.ask(
@@ -825,7 +1050,16 @@ class AiPlaylistBuilder:
             criteria=list(answer.criteria), filters=answer.filters(),
         )
         if not answer.picks:
+            progress.step(
+                "catalog", "The song catalog does not have enough that fits yet",
+                f"{answer.matched} of its {answer.size} described songs matched.",
+            )
             return [], []
+        progress.step(
+            "catalog",
+            f"Song catalog: chose {len(answer.picks)} of {answer.matched} songs that fit",
+            answer.note,
+        )
         progress.based_on("catalog")
         progress.data["note"] = answer.note
         entries = [
@@ -911,6 +1145,14 @@ class AiPlaylistBuilder:
                 for t in chosen
             ]
 
+        def going() -> None:
+            progress.step(
+                "pick", "Finding each song on YouTube",
+                f"{len(chosen)} of {count} found"
+                + (f", {skipped} had no acceptable match" if skipped else "") + ".",
+            )
+
+        going()
         await progress.update(
             status="picking", found=len(order), basis=list(progress.data["basis"]),
             candidates=[
@@ -972,10 +1214,12 @@ class AiPlaylistBuilder:
                 else:
                     entry["track"], how = result
                     take(entry, how)
+            going()
             if errors_in_a_row >= MAX_CONSECUTIVE_ERRORS:
                 # Lavalink (or YouTube behind it) is failing, not the songs.
                 # Stop asking rather than mark a whole pool dead.
                 break
+        going()
         await progress.update(considering=[], picked=picked(), skipped=skipped)
         return chosen
 

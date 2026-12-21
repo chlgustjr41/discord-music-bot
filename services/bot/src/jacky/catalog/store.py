@@ -895,6 +895,18 @@ class Catalog:
             )]
         return await self._call(pending, default=[]) or []
 
+    async def artist_names(self, limit: int) -> list[str]:
+        """The artists with the most songs here, most first: names a
+        misheard request is likely to have meant."""
+        def names() -> list[str]:
+            return [
+                r["artist"] for r in self._all(
+                    "SELECT artist, COUNT(*) AS n FROM tracks WHERE artist != '' "
+                    "GROUP BY artist ORDER BY n DESC, artist LIMIT ?", limit,
+                )
+            ]
+        return await self._call(names, default=[]) or []
+
     async def recent_names(self, limit: int) -> list[str]:
         """The most recently added songs as "Artist - Title": what a search
         for new releases is told it need not find again."""

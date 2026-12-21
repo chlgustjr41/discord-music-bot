@@ -94,6 +94,32 @@ describe("AiBuildRecord", () => {
     );
   });
 
+  it("says how the request was read, and what was heard when a name was corrected", () => {
+    const read = {
+      t: 0,
+      kind: "understand" as const,
+      heard: "new genes",
+      topic: "NewJeans",
+      changed: true,
+      title: "NewJeans Songs",
+      summary: "Songs by NewJeans.",
+    };
+    const { rerender } = render(<AiBuildRecord playlist={playlist({ log: [read, ...WEB_LOG] })} />);
+    expect(screen.getByText(/Heard/).parentElement).toHaveTextContent(
+      "Heard “new genes” — understood as “NewJeans”",
+    );
+    expect(screen.getByText(/Read as:/).parentElement).toHaveTextContent(
+      "Read as: Songs by NewJeans.",
+    );
+    // Heard right: nothing to correct, so nothing is claimed.
+    rerender(
+      <AiBuildRecord
+        playlist={playlist({ log: [{ ...read, heard: "kpop", topic: "kpop", changed: false }, ...WEB_LOG] })}
+      />,
+    );
+    expect(screen.queryByText(/understood as/)).not.toBeInTheDocument();
+  });
+
   it("shows the effort the search ran at and what each song was checked against", () => {
     render(<AiBuildRecord playlist={playlist()} />);
     expect(

@@ -54,7 +54,7 @@ def _clip(value: object, limit: int = _MAX_TEXT_CHARS) -> str:
 
 async def chat_json(
     http: Any, api_key: str, model: str, system: str, user: str,
-    schema_name: str, schema: dict,
+    schema_name: str, schema: dict, *, timeout: float = TIMEOUT_S,
 ) -> dict:
     """One chat completion constrained to `schema`; the parsed object."""
     body = {
@@ -72,7 +72,7 @@ async def chat_json(
         async with http.post(
             CHAT_URL, json=body,
             headers={"Authorization": f"Bearer {api_key}"},
-            timeout=aiohttp.ClientTimeout(total=TIMEOUT_S),
+            timeout=aiohttp.ClientTimeout(total=timeout),
         ) as resp:
             if resp.status != 200:
                 raise ModelError(f"model call failed: {resp.status}")

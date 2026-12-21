@@ -76,10 +76,20 @@ describe("TrackFeedback", () => {
     const { rerender } = render(
       <TrackFeedback serverId="1" trackUrl={URL} feedback={feedback({ up: 3, down: 1 })} />,
     );
-    const group = screen.getByRole("group", { name: "Is this the right track?" });
+    const group = screen.getByRole("group", { name: "Rate this track" });
     expect(within(group).getAllByRole("button")).toHaveLength(2);
-    expect(screen.getByRole("button", { name: "Right track , 3 votes" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Wrong version , 1 vote" })).toBeInTheDocument();
+    // Icons only: the name is the label, the count a small number beside it.
+    const like = screen.getByRole("button", { name: "Like, 3 votes" });
+    const dislike = screen.getByRole("button", { name: "Dislike, wrong version, 1 vote" });
+    expect(like).toHaveTextContent(/^3$/);
+    expect(dislike).toHaveTextContent(/^1$/);
+    // The same words appear as a tip on hover and on keyboard focus — for
+    // sighted users only, the label already says it to everyone else.
+    const tip = within(group).getByText("Like");
+    expect(tip).toHaveAttribute("aria-hidden", "true");
+    expect(tip.className).toContain("group-hover:opacity-100");
+    expect(tip.className).toContain("group-focus-within:opacity-100");
+    expect(within(group).getByText("Dislike · wrong version")).toBeInTheDocument();
     rerender(
       <TrackFeedback
         serverId="1"
@@ -96,7 +106,7 @@ describe("TrackFeedback", () => {
     const { unmount } = render(
       <TrackFeedback serverId="42" trackUrl={URL} feedback={feedback()} />,
     );
-    const wrong = screen.getByRole("button", { name: "Wrong version" });
+    const wrong = screen.getByRole("button", { name: "Dislike, wrong version" });
     expect(wrong).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(wrong);
     await waitFor(() => expect(store.updateDoc).toHaveBeenCalledTimes(1));
@@ -115,11 +125,11 @@ describe("TrackFeedback", () => {
 
     unmount();
     render(<TrackFeedback serverId="42" trackUrl={URL} feedback={feedback()} />);
-    expect(screen.getByRole("button", { name: "Wrong version" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "Dislike, wrong version" })).toHaveAttribute(
       "aria-pressed",
       "true",
     );
-    expect(screen.getByRole("button", { name: "Right track" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "Like" })).toHaveAttribute(
       "aria-pressed",
       "false",
     );
@@ -150,7 +160,7 @@ describe("TrackFeedback", () => {
     });
     vi.spyOn(console, "warn").mockImplementation(() => {});
     render(<TrackFeedback serverId="1" trackUrl={URL} feedback={feedback()} />);
-    const good = screen.getByRole("button", { name: "Right track" });
+    const good = screen.getByRole("button", { name: "Like" });
     fireEvent.click(good);
     await waitFor(() =>
       expect(screen.getByRole("status")).toHaveTextContent("could not be sent"),

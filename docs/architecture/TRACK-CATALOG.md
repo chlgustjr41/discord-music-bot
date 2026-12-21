@@ -61,6 +61,10 @@ number of links.
 Buttons under every "Now Playing" post in Discord, and next to the playing
 track on the session dashboard (`jacky/feedback.py`). Both count the same.
 
+On the dashboard they are icon buttons: the name ("Like", "Dislike · wrong
+version", "Doesn't fit …") appears on hover and on keyboard focus, and is
+the button's label for a screen reader. Discord shows the names in full.
+
 | Button | It is about | Effect |
 |---|---|---|
 | 👍 Right track | the **link**, for everyone | More 👍 than 👎: preferred over every other link for the song. |
