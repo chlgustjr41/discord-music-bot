@@ -16,6 +16,7 @@ from jacky.commands.embeds import (
     session_embed,
     success_embed,
 )
+from jacky.feedback import view_for
 
 log = logging.getLogger("jacky.commands")
 
@@ -159,7 +160,11 @@ class Playback(commands.Cog):
         else:
             ok = await self.service.start_current_track(guild_id, result.first, td)
             if ok:
-                await ctx.send(embed=now_playing_embed(td))
+                view = await view_for(self.bot, guild_id, td)
+                if view is not None:
+                    await ctx.send(embed=now_playing_embed(td), view=view)
+                else:
+                    await ctx.send(embed=now_playing_embed(td))
             else:
                 await ctx.send(embed=error_embed(
                     "Failed to start the audio stream — try again in a moment."

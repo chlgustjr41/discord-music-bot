@@ -485,8 +485,26 @@ class AiPlaylistBuilder:
                 "seconds": round(max(0.0, self.clock() - progress.started), 1),
             },
         })
+        if action.source not in ("history_top", "history_recent"):
+            # Before queueing: by the time a track plays, the catalog must
+            # know which request it was chosen for ("Doesn't fit").
+            await self._note_served(sid, action, tracks)
         queued = await self._queue(guild_id, sid, tracks)
         return BuildOutcome(name, len(tracks), queued)
+
+    @property
+    def catalog(self) -> Any:
+        """The track catalog, or None. Read off the service each time so a
+        bot (or a test) that has none simply has none."""
+        return getattr(self.service, "catalog", None)
+
+    async def _note_served(self, sid: str, action: Action, tracks: list[dict]) -> None:
+        if self.catalog is not None:
+            await self.catalog.serve(
+                sid, self._pool_key(sid, action) or f"s{sid}_t_",
+                clean_name(action.query) or "For You",
+                [t["url"] for t in tracks],
+            )
 
     async def _history_tracks(self, sid: str, source: str, count: int) -> list[dict]:
         fetch = (
@@ -645,7 +663,7 @@ class AiPlaylistBuilder:
             )
         progress.data["note"] = str(last_search.get("note") or "")
 
-        tracks = await self._draw(entries, count, progress)
+        tracks = await self._draw(entries, count, progress, topic=key)
         if key:
             await self.repo.save_topic_pool(key, {
                 "topic": action.query,
@@ -738,7 +756,8 @@ class AiPlaylistBuilder:
         return merged, result
 
     async def _draw(
-        self, entries: list[dict], count: int, progress: BuildProgress
+        self, entries: list[dict], count: int, progress: BuildProgress,
+        *, topic: str = "",
     ) -> list[dict]:
         """Pick `count` playable tracks from the pool, least-served first.
 
@@ -746,8 +765,24 @@ class AiPlaylistBuilder:
         next draw needs no YouTube search for it, a candidate with no
         acceptable result is marked dead, and each chosen entry's `served`
         goes up so the NEXT playlist on this topic prefers the others.
+
+        What people said with the buttons under "Now Playing" is honoured
+        here: a song voted out of `topic` is not drawn for it, and a
+        remembered link since marked as the wrong version is forgotten, so
+        the song is looked up again (and gets its next-best match).
         """
-        order = [e for e in entries if not e["dead"]]
+        unfit: set[str] = set()
+        if self.catalog is not None:
+            rejected = await self.catalog.rejected()
+            for entry in entries:
+                if entry["track"] and entry["track"]["url"] in rejected:
+                    entry["track"] = None
+            if topic:
+                unfit = await self.catalog.unfit(topic)
+        order = [
+            e for e in entries
+            if not e["dead"] and candidate_key(e["title"], e["artist"]) not in unfit
+        ]
         self.rng.shuffle(order)
         order.sort(key=lambda e: e["served"])   # stable: ties stay shuffled
 

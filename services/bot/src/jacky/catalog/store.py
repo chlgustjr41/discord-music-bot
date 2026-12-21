@@ -88,12 +88,39 @@ CREATE TABLE IF NOT EXISTS urls (
     how          TEXT NOT NULL DEFAULT '',     -- the ground it was matched on
     score        REAL NOT NULL DEFAULT 0,
     features     TEXT NOT NULL DEFAULT '{}',   -- match.Reading.features()
-    status       TEXT NOT NULL DEFAULT 'auto', -- auto | confirmed | rejected
-    up           INTEGER NOT NULL DEFAULT 0,
-    down         INTEGER NOT NULL DEFAULT 0,
     added_at     REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS urls_track ON urls (track_id);
+-- 👍 / 👎 on a link as a VERSION: is this video the song's own recording?
+-- Its own table, not columns of `urls`, because any link that played can be
+-- voted on — also one someone pasted, which is no catalog track. A link
+-- with more 👎 than 👍 is "rejected" and never chosen again; one with more
+-- 👍 is "confirmed" and preferred over every other link for its song.
+CREATE TABLE IF NOT EXISTS votes (
+    url   TEXT PRIMARY KEY,
+    up    INTEGER NOT NULL DEFAULT 0,
+    down  INTEGER NOT NULL DEFAULT 0
+);
+-- Which AI playlist put a link in front of which server, and for what
+-- request: the context a "doesn't fit" vote needs, and what keeps the next
+-- playlist from repeating the last one.
+CREATE TABLE IF NOT EXISTS served (
+    server_id  TEXT NOT NULL,
+    url        TEXT NOT NULL,
+    track_id   INTEGER,
+    topic      TEXT NOT NULL,       -- ai_playlist.topic_key of the request
+    label      TEXT NOT NULL,       -- the topic as it was said, for replies
+    at         REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS served_lookup ON served (server_id, url);
+-- 👍 / 👎 on a song as a FIT for a request: right song, wrong playlist.
+CREATE TABLE IF NOT EXISTS topic_votes (
+    topic     TEXT NOT NULL,
+    track_id  INTEGER NOT NULL,
+    up        INTEGER NOT NULL DEFAULT 0,
+    down      INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (topic, track_id)
+);
 -- Every link that has started playing, whatever it was: what a feedback
 -- button's short id is turned back into.
 CREATE TABLE IF NOT EXISTS seen (
@@ -128,7 +155,7 @@ CREATE INDEX IF NOT EXISTS signals_url ON signals (url);
 
 
 # Every table that points at a track, for when two tracks become one.
-_TRACK_TABLES = ("aliases", "urls", "signals")
+_TRACK_TABLES = ("aliases", "urls", "signals", "served", "topic_votes")
 
 
 class CatalogUnavailable(Exception):
@@ -275,9 +302,11 @@ class Catalog:
         if track_id is None:
             return None
         row = self._one(
-            "SELECT u.*, t.title, t.artist FROM urls u JOIN tracks t ON t.id = u.track_id "
-            "WHERE u.track_id = ? AND u.status != 'rejected' "
-            "ORDER BY (u.status = 'confirmed') DESC, u.score DESC, u.added_at LIMIT 1",
+            "SELECT u.*, t.title, t.artist FROM urls u "
+            "JOIN tracks t ON t.id = u.track_id LEFT JOIN votes v ON v.url = u.url "
+            "WHERE u.track_id = ? AND COALESCE(v.down, 0) <= COALESCE(v.up, 0) "
+            "ORDER BY (COALESCE(v.up, 0) > COALESCE(v.down, 0)) DESC, "
+            "u.score DESC, u.added_at LIMIT 1",
             track_id,
         )
         return _track_data(row) if row else None
@@ -362,11 +391,7 @@ class Catalog:
     def _rejected_urls(self) -> set[str]:
         if self._rejected is None:
             self._rejected = {
-                r["url"] for r in self._all("SELECT url FROM urls WHERE status = 'rejected'")
-            } | {
-                r["url"] for r in self._all(
-                    "SELECT url FROM signals WHERE kind = 'reject'"
-                )
+                r["url"] for r in self._all("SELECT url FROM votes WHERE down > up")
             }
         return set(self._rejected)
 
@@ -382,7 +407,7 @@ class Catalog:
         if row is None or row["url"] in self._rejected_urls():
             return None
         confirmed = self._one(
-            "SELECT 1 FROM urls WHERE url = ? AND status = 'confirmed'", row["url"]
+            "SELECT 1 FROM votes WHERE url = ? AND up > down", row["url"]
         )
         if not confirmed and self.clock() - row["at"] > QUERY_TTL_S:
             return None
@@ -460,6 +485,107 @@ class Catalog:
         """The played link a `url_key` stands for."""
         return await self._call(self._seen, key)
 
+    # ── what people said about it ────────────────────────────────────────
+
+    def _serve(self, server_id: str, topic: str, label: str, urls: list[str]) -> None:
+        now = self.clock()
+        for url in urls:
+            row = self._one("SELECT track_id FROM urls WHERE url = ?", url)
+            self._db.execute(
+                "INSERT INTO served (server_id, url, track_id, topic, label, at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (server_id, url, row["track_id"] if row else None, topic, label, now),
+            )
+
+    async def serve(self, server_id: str, topic: str, label: str,
+                    urls: Iterable[str]) -> None:
+        """An AI playlist for `topic` put these links in front of a server."""
+        if topic:
+            await self._call(self._serve, server_id, topic, label, list(urls))
+
+    def _served_for(self, server_id: str, url: str) -> sqlite3.Row | None:
+        return self._one(
+            "SELECT topic, label, track_id FROM served WHERE server_id = ? AND url = ? "
+            "ORDER BY at DESC, rowid DESC LIMIT 1", server_id, url,
+        )
+
+    def _vote(self, url: str, column: str) -> None:
+        self._db.execute(
+            f"INSERT INTO votes (url, {column}) VALUES (?, 1) "
+            f"ON CONFLICT (url) DO UPDATE SET {column} = {column} + 1", (url,),
+        )
+        self._rejected = None
+
+    def _topic_vote(self, topic: str, track_id: int, column: str) -> None:
+        self._db.execute(
+            f"INSERT INTO topic_votes (topic, track_id, {column}) VALUES (?, ?, 1) "
+            f"ON CONFLICT (topic, track_id) DO UPDATE SET {column} = {column} + 1",
+            (topic, track_id),
+        )
+
+    def _feedback(self, server_id: str, url: str, verdict: str) -> dict:
+        served = self._served_for(server_id, url)
+        topic = served["topic"] if served else ""
+        label = served["label"] if served else ""
+        fit_track = served["track_id"] if served else None
+        if verdict == "good":
+            # The right recording — and, when an AI playlist chose it, the
+            # right song for what was asked.
+            self._vote(url, "up")
+            if fit_track is not None:
+                self._topic_vote(topic, fit_track, "up")
+        elif verdict == "wrong":
+            self._vote(url, "down")
+        elif verdict == "unfit":
+            if fit_track is None:
+                return {"ok": False, "why": "no-context"}
+            self._topic_vote(topic, fit_track, "down")
+        else:
+            return {"ok": False, "why": "unknown"}
+        self._signal(server_id, url, verdict, topic)
+        votes = self._one("SELECT up, down FROM votes WHERE url = ?", url)
+        return {
+            "ok": True, "verdict": verdict, "label": label,
+            "rejected": bool(votes and votes["down"] > votes["up"]),
+            "known": self._one("SELECT 1 FROM urls WHERE url = ?", url) is not None,
+        }
+
+    async def feedback(self, server_id: str, url: str, verdict: str) -> dict:
+        """Record one press of a feedback button on `url`.
+
+        "good"  — the right recording (and a good fit, if an AI playlist
+                  chose it): counts toward confirming the link.
+        "wrong" — a cover, a live cut, the wrong video: counts toward
+                  rejecting the link, which then is never chosen again.
+        "unfit" — the right song in the wrong playlist: counts against the
+                  song for the request it was chosen for, and nowhere else.
+
+        Answers {"ok", "verdict", "label", "rejected", "known"}; "ok" is
+        False (with "why") when the vote could not be placed."""
+        return await self._call(
+            self._feedback, server_id, url, verdict,
+            default={"ok": False, "why": "unavailable"},
+        ) or {"ok": False, "why": "unavailable"}
+
+    def _was_served(self, server_id: str, url: str) -> bool:
+        return self._served_for(server_id, url) is not None
+
+    async def was_served(self, server_id: str, url: str) -> bool:
+        """Did an AI playlist put this link in front of this server? (Only
+        then does "doesn't fit" mean anything.)"""
+        return bool(await self._call(self._was_served, server_id, url, default=False))
+
+    def _unfit(self, topic: str) -> set[str]:
+        rows = self._all(
+            "SELECT a.key FROM topic_votes v JOIN aliases a ON a.track_id = v.track_id "
+            "WHERE v.topic = ? AND v.down > v.up", topic,
+        )
+        return {r["key"] for r in rows}
+
+    async def unfit(self, topic: str) -> set[str]:
+        """Every spelling (alias_key) of the songs voted out of `topic`."""
+        return await self._call(self._unfit, topic, default=set()) or set()
+
     # ── numbers ──────────────────────────────────────────────────────────
 
     def _stats(self) -> dict:
@@ -468,8 +594,8 @@ class Catalog:
         return {
             "tracks": count("SELECT COUNT(*) FROM tracks"),
             "links": count("SELECT COUNT(*) FROM urls"),
-            "confirmed": count("SELECT COUNT(*) FROM urls WHERE status = 'confirmed'"),
-            "rejected": count("SELECT COUNT(*) FROM urls WHERE status = 'rejected'"),
+            "confirmed": count("SELECT COUNT(*) FROM votes WHERE up > down"),
+            "rejected": count("SELECT COUNT(*) FROM votes WHERE down > up"),
             "enriched": count("SELECT COUNT(*) FROM tracks WHERE enriched_at IS NOT NULL"),
         }
 

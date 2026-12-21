@@ -17,6 +17,7 @@ from jacky.catalog import open_catalog
 from jacky.commands.embeds import error_embed, now_playing_embed, success_embed
 from jacky.config import Settings
 from jacky.core.health import build_app, start_health_server
+from jacky.feedback import FeedbackButton, FeedbackHandler, view_for
 from jacky.state.listener import ServerDocListener
 from jacky.state.repository import ServerRepository
 from jacky.state.summon import SummonWatcher
@@ -89,14 +90,21 @@ class ChannelNotifier:
                 channel = voice.channel if voice else None
             if channel is None:
                 return False
+            view = None
             if embed is None:
                 if track is not None:
                     embed = now_playing_embed(track)
+                    # 👍 / 👎 under the track (jacky/feedback.py). None
+                    # without a catalog, and the post is then as it was.
+                    view = await view_for(self.bot, guild_id, track)
                 elif error:
                     embed = error_embed(text or "")
                 else:
                     embed = success_embed(text or "")
-            await channel.send(embed=embed)
+            if view is not None:
+                await channel.send(embed=embed, view=view)
+            else:
+                await channel.send(embed=embed)
             return True
         except Exception as exc:  # noqa: BLE001 — notifications are best-effort
             log.debug("notify failed for guild %s: %s", guild_id, exc)
@@ -118,6 +126,8 @@ class JackyBot(commands.Bot):
         # The track catalog (jacky/catalog). None when no path is set or the
         # file cannot be opened: the bot then looks every song up afresh.
         self.catalog = open_catalog(settings.catalog_path)
+        # What a press of 👍 / 👎 under "Now Playing" is handed to.
+        self.feedback = FeedbackHandler(self.catalog) if self.catalog else None
 
         self.http_session: aiohttp.ClientSession | None = None
         self.node: LavalinkNode | None = None
@@ -157,6 +167,11 @@ class JackyBot(commands.Bot):
         self.node.on_voice_ws_closed = self.service.on_voice_ws_closed
         self.node.on_stats = self.service.on_stats
         self.node.start()
+
+        if getattr(self, "feedback", None) is not None:
+            # Registered once, by pattern: a button under a post from before
+            # a restart still reaches its handler.
+            self.add_dynamic_items(FeedbackButton)
 
         for ext in EXTENSIONS:
             await self.load_extension(ext)
