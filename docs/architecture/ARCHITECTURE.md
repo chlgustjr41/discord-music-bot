@@ -90,6 +90,9 @@ to Firestore and the bot reacts.
   version, answers playlist requests from it and grows it is in
   [TRACK-CATALOG.md](TRACK-CATALOG.md); why it is a file and not a RAG
   stack or Firestore is [ADR-0005](decisions/0005-track-catalog.md).
+- How a spoken playlist request is read before it is built (a misheard
+  name corrected, the playlist titled) and how the build is shown as
+  steps on the dashboard: [AI-PLAYLISTS.md](AI-PLAYLISTS.md).
 - Records the audio server's per-minute frame statistics (frames sent, frames
   with no audio ready, frames not sent on time) and reports them in `/health`
   and `j!status`, so audio-quality problems can be traced to the source or to
