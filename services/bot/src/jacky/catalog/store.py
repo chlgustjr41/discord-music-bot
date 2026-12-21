@@ -27,6 +27,7 @@ The sqlite3 module is synchronous; every public method hops to a worker
 thread, like the Firestore repository does, and one lock serialises them.
 """
 
+import array
 import asyncio
 import hashlib
 import json
@@ -45,6 +46,12 @@ log = logging.getLogger("jacky.catalog")
 # A remembered answer to "play <these words>" is trusted for this long, then
 # searched for again — unless people confirmed it, which makes it permanent.
 QUERY_TTL_S = 30 * 24 * 3600
+# How often a track's enrichment is attempted before it is left as it is.
+ENRICH_MAX_TRIES = 3
+# Rows a single catalog search may read. Far above what one bot will hold
+# for years; it exists so that a query can never grow without bound.
+SEARCH_SCAN_MAX = 50_000
+
 # A song that could not be found is not looked for again for this long. Not
 # forever: a new release may simply not have been uploaded yet.
 DEAD_TTL_S = 14 * 24 * 3600
@@ -91,6 +98,15 @@ CREATE TABLE IF NOT EXISTS urls (
     added_at     REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS urls_track ON urls (track_id);
+-- What a song is like: its genres and moods, from a fixed vocabulary
+-- (catalog/vocabulary.py), so a request can be matched on them exactly.
+CREATE TABLE IF NOT EXISTS tags (
+    track_id  INTEGER NOT NULL,
+    kind      TEXT NOT NULL,        -- genre | mood
+    tag       TEXT NOT NULL,
+    PRIMARY KEY (track_id, kind, tag)
+);
+CREATE INDEX IF NOT EXISTS tags_tag ON tags (kind, tag);
 -- 👍 / 👎 on a link as a VERSION: is this video the song's own recording?
 -- Its own table, not columns of `urls`, because any link that played can be
 -- voted on — also one someone pasted, which is no catalog track. A link
@@ -155,7 +171,7 @@ CREATE INDEX IF NOT EXISTS signals_url ON signals (url);
 
 
 # Every table that points at a track, for when two tracks become one.
-_TRACK_TABLES = ("aliases", "urls", "signals", "served", "topic_votes")
+_TRACK_TABLES = ("aliases", "urls", "signals", "served", "topic_votes", "tags")
 
 
 class CatalogUnavailable(Exception):
@@ -174,6 +190,19 @@ def alias_key(title: str, artist: str) -> str:
 
 def _words(text: str) -> str:
     return " " + " ".join(sorted(tokens(text))) + " " if tokens(text) else " "
+
+
+def pack_vector(vector: Iterable[float]) -> bytes:
+    """An embedding as the bytes kept in the `embedding` column (float32)."""
+    return array.array("f", vector).tobytes()
+
+
+def unpack_vector(blob: bytes | None) -> list[float]:
+    if not blob:
+        return []
+    values = array.array("f")
+    values.frombytes(blob)
+    return values.tolist()
 
 
 def _track_data(row: sqlite3.Row) -> dict:
@@ -585,6 +614,142 @@ class Catalog:
     async def unfit(self, topic: str) -> set[str]:
         """Every spelling (alias_key) of the songs voted out of `topic`."""
         return await self._call(self._unfit, topic, default=set()) or set()
+
+    # ── what a song is like (catalog/enrich.py fills this in) ────────────
+
+    def _pending_enrichment(self, limit: int) -> list[dict]:
+        rows = self._all(
+            "SELECT id, title, artist FROM tracks "
+            "WHERE enriched_at IS NULL AND enrich_tries < ? "
+            # Songs with a playable link first: they are the ones a playlist
+            # can use the moment they are described.
+            "ORDER BY EXISTS (SELECT 1 FROM urls u WHERE u.track_id = tracks.id) DESC, "
+            "enrich_tries, added_at LIMIT ?",
+            ENRICH_MAX_TRIES, limit,
+        )
+        return [dict(r) for r in rows]
+
+    async def pending_enrichment(self, limit: int) -> list[dict]:
+        """Tracks (id, title, artist) not yet described, oldest first."""
+        return await self._call(self._pending_enrichment, limit, default=[]) or []
+
+    def _save_enrichment(self, track_id: int, facts: dict | None,
+                         tags: dict | None, embedding: bytes | None,
+                         embed_model: str) -> None:
+        self._db.execute(
+            "UPDATE tracks SET enrich_tries = enrich_tries + 1 WHERE id = ?", (track_id,)
+        )
+        if facts:
+            # COALESCE the other way round for the year: a release date from
+            # a store beats a model's recollection, never the reverse.
+            self._db.execute(
+                "UPDATE tracks SET year = COALESCE(?, year), "
+                "release_date = COALESCE(?, release_date), genre = COALESCE(?, genre), "
+                "duration = COALESCE(?, duration) WHERE id = ?",
+                (facts.get("year"), facts.get("release_date"), facts.get("genre"),
+                 facts.get("duration"), track_id),
+            )
+        if tags is None:
+            return          # not described yet: it stays pending
+        self._db.execute(
+            "UPDATE tracks SET year = COALESCE(year, ?), language = ?, "
+            "enriched_at = ? WHERE id = ?",
+            (tags.get("year"), tags.get("language") or None, self.clock(), track_id),
+        )
+        self._db.execute("DELETE FROM tags WHERE track_id = ?", (track_id,))
+        for kind in ("genre", "mood"):
+            for tag in tags.get(f"{kind}s") or ():
+                self._db.execute(
+                    "INSERT OR IGNORE INTO tags (track_id, kind, tag) VALUES (?, ?, ?)",
+                    (track_id, kind, tag),
+                )
+        if embedding:
+            self._db.execute(
+                "UPDATE tracks SET embedding = ?, embed_model = ? WHERE id = ?",
+                (embedding, embed_model, track_id),
+            )
+
+    async def save_enrichment(
+        self, track_id: int, *, facts: dict | None = None, tags: dict | None = None,
+        embedding: bytes | None = None, embed_model: str = "",
+    ) -> None:
+        """Store what was learned about a track, and count the attempt.
+
+        `facts` are from a music store (year, release_date, genre, duration);
+        `tags` are the model's description (year, language, genres, moods).
+        A track counts as described once it has `tags`; without them it is
+        tried again, up to ENRICH_MAX_TRIES times."""
+        await self._call(
+            self._save_enrichment, track_id, facts, tags, embedding, embed_model
+        )
+
+    def _describe(self, track_id: int) -> dict | None:
+        row = self._one(
+            "SELECT id, title, artist, year, release_date, genre, duration, language, "
+            "enriched_at FROM tracks WHERE id = ?", track_id,
+        )
+        if row is None:
+            return None
+        tags = self._all("SELECT kind, tag FROM tags WHERE track_id = ? ORDER BY tag", track_id)
+        return {
+            **dict(row),
+            "genres": [t["tag"] for t in tags if t["kind"] == "genre"],
+            "moods": [t["tag"] for t in tags if t["kind"] == "mood"],
+        }
+
+    async def describe(self, title: str, artist: str) -> dict | None:
+        """Everything known about one song, or None."""
+        def find() -> dict | None:
+            track_id = self._track_id_for(title, artist)
+            return self._describe(track_id) if track_id is not None else None
+        return await self._call(find)
+
+    # ── asking the catalog for songs (catalog/retrieve.py ranks them) ────
+
+    def _search(self, year_from: int | None, year_to: int | None,
+                server_id: str, topic: str) -> list[dict]:
+        where, params = ["t.enriched_at IS NOT NULL"], []
+        where.append("(t.dead_at IS NULL OR t.dead_at < ?)")
+        params.append(self.clock() - DEAD_TTL_S)
+        if year_from is not None:
+            where.append("t.year >= ?")
+            params.append(year_from)
+        if year_to is not None:
+            where.append("t.year <= ?")
+            params.append(year_to)
+        rows = self._all(
+            "SELECT t.id, t.title, t.artist, t.artist_words, t.year, t.release_date, "
+            "t.language, t.plays, t.embedding, "
+            "(SELECT group_concat(tag, '|') FROM tags g "
+            "  WHERE g.track_id = t.id AND g.kind = 'genre') AS genres, "
+            "(SELECT group_concat(tag, '|') FROM tags g "
+            "  WHERE g.track_id = t.id AND g.kind = 'mood') AS moods, "
+            "(SELECT MAX(at) FROM served s "
+            "  WHERE s.track_id = t.id AND s.server_id = ?) AS served_at, "
+            "(SELECT up - down FROM topic_votes v "
+            "  WHERE v.track_id = t.id AND v.topic = ?) AS fit "
+            f"FROM tracks t WHERE {' AND '.join(where)} LIMIT ?",
+            server_id, topic, *params, SEARCH_SCAN_MAX,
+        )
+        out = []
+        for row in rows:
+            item = dict(row)
+            item["genres"] = (row["genres"] or "").split("|") if row["genres"] else []
+            item["moods"] = (row["moods"] or "").split("|") if row["moods"] else []
+            item["embedding"] = unpack_vector(row["embedding"])
+            out.append(item)
+        return out
+
+    async def search(
+        self, *, year_from: int | None = None, year_to: int | None = None,
+        server_id: str = "", topic: str = "",
+    ) -> list[dict]:
+        """Every described, findable track — within a span of years, when
+        one is given — with what a ranking needs: tags, the embedding, when
+        `server_id` was last served it, and its net votes for `topic`."""
+        return await self._call(
+            self._search, year_from, year_to, server_id, topic, default=[]
+        ) or []
 
     # ── numbers ──────────────────────────────────────────────────────────
 

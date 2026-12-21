@@ -271,6 +271,29 @@ class JackyBot(commands.Bot):
         self._health_runner = await start_health_server(
             self, self.service, self.settings.health_port, app=health_app
         )
+        self._start_catalog_worker()
+
+    def _start_catalog_worker(self) -> None:
+        """The catalog's background jobs (jacky/catalog/worker.py). They need
+        both a catalog and a model key; with either missing there is nothing
+        to run, and the catalog still remembers links and takes votes."""
+        self.catalog_worker = None
+        catalog = getattr(self, "catalog", None)
+        key = self.settings.openai_api_key
+        if catalog is None or not key:
+            return
+        from jacky.api.catalog_models import Embedder, TrackTagger
+        from jacky.api.song_facts import ItunesFacts
+        from jacky.catalog.enrich import Enricher
+        from jacky.catalog.worker import CatalogWorker
+
+        enricher = Enricher(
+            catalog, ItunesFacts(self.http_session),
+            TrackTagger(self.http_session, key, self.settings.openai_intent_model),
+            Embedder(self.http_session, key, self.settings.openai_embedding_model),
+        )
+        self.catalog_worker = CatalogWorker({"describe": enricher.job})
+        self.catalog_worker.start()
 
     async def on_ready(self) -> None:
         log.info("Jacky Music online as %s (%d guilds)", self.user, len(self.guilds))
@@ -296,6 +319,8 @@ class JackyBot(commands.Bot):
     async def close(self) -> None:
         if getattr(self, "summon_watcher", None):
             self.summon_watcher.stop()
+        if getattr(self, "catalog_worker", None):
+            await self.catalog_worker.stop()
         if self._health_runner:
             await self._health_runner.cleanup()
         if self.node:

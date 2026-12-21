@@ -1,0 +1,127 @@
+"""Describe the catalog's songs: when they came out, what they sound like.
+
+A song enters the catalog as a title and an artist. To answer "upbeat K-pop
+from the last two years" it has to be more than that, so each track is
+described once, in three steps:
+
+1. FACTS from a music store (api/song_facts.py): release date, the store's
+   genre, length. Dates come from here because they have to be right.
+2. TAGS from a model (api/catalog_models.TrackTagger): genres and moods from
+   a fixed vocabulary, the language sung, and — only when the store had no
+   date — a year the model is sure of.
+3. An EMBEDDING of the resulting description (Embedder), for requests whose
+   mood no tag names.
+
+It runs in the background, a small batch at a time, and never in the way of
+anything: a track that is not described yet is simply not offered when the
+catalog is asked for songs, and its lookups and playback are unaffected.
+Each step is optional — with no store answer a track is still tagged; with
+no embedding it is still found by its tags and its dates.
+"""
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from jacky.api.catalog_models import TAG_BATCH, ModelError
+from jacky.catalog.store import pack_vector
+
+log = logging.getLogger("jacky.enrich")
+
+# Seconds between store requests: the API allows roughly twenty a minute.
+STORE_PAUSE_S = 3.5
+# How soon the background loop comes back: at once while there is a backlog,
+# otherwise after a pause (a look at an empty queue is one cheap query).
+BACKLOG_PAUSE_S = 5
+IDLE_PAUSE_S = 2 * 60
+
+
+def card(track: dict) -> str:
+    """A track's description as one line of text — what is embedded, and so
+    what a request's wording is compared with."""
+    parts = [f"{track.get('title', '')} by {track.get('artist', '')}"]
+    if track.get("year"):
+        parts.append(str(track["year"]))
+    if track.get("genres"):
+        parts.append("Genres: " + ", ".join(track["genres"]))
+    if track.get("moods"):
+        parts.append("Mood: " + ", ".join(track["moods"]))
+    if track.get("language"):
+        parts.append(f"Language: {track['language']}")
+    return ". ".join(parts)
+
+
+class Enricher:
+    def __init__(
+        self, catalog: Any, facts: Any, tagger: Any, embedder: Any = None,
+        *, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self.catalog, self.facts = catalog, facts
+        self.tagger, self.embedder = tagger, embedder
+        self.sleep = sleep
+
+    async def run_once(self, limit: int = TAG_BATCH) -> int:
+        """Describe up to `limit` pending tracks. Returns how many are now
+        described. Never raises."""
+        tracks = await self.catalog.pending_enrichment(min(limit, TAG_BATCH))
+        if not tracks:
+            return 0
+
+        found: list[dict | None] = []
+        for position, track in enumerate(tracks):
+            if position:
+                await self.sleep(STORE_PAUSE_S)
+            facts = None
+            if self.facts is not None:
+                try:
+                    facts = await self.facts.lookup(track["title"], track["artist"])
+                except Exception as exc:  # noqa: BLE001 — optional step
+                    log.warning("store lookup failed: %s", type(exc).__name__)
+            found.append(facts.as_dict() if facts else None)
+
+        try:
+            tags = await self.tagger.tag([
+                {**track, **{k: v for k, v in (facts or {}).items() if v}}
+                for track, facts in zip(tracks, found, strict=True)
+            ])
+        except ModelError as exc:
+            # Nothing is described, but each attempt is counted: an outage
+            # must not have the same batch retried forever.
+            log.warning("track tagging failed (%s)", exc)
+            tags = {}
+
+        # Store facts last: where both name a year, the store's is the one
+        # described (and stored — see Catalog.save_enrichment).
+        described = [
+            {**track, **{k: v for k, v in tags[i].items() if v},
+             **{k: v for k, v in (found[i] or {}).items() if v}}
+            for i, track in enumerate(tracks) if i in tags
+        ]
+        vectors: list[list[float]] = []
+        if described and self.embedder is not None:
+            try:
+                vectors = await self.embedder.embed([card(t) for t in described])
+            except ModelError as exc:
+                log.warning("track embedding failed (%s)", exc)
+        vector_for = {
+            t["id"]: v for t, v in zip(described, vectors, strict=False)
+        }
+
+        done = 0
+        for i, track in enumerate(tracks):
+            vector = vector_for.get(track["id"])
+            await self.catalog.save_enrichment(
+                track["id"], facts=found[i], tags=tags.get(i),
+                embedding=pack_vector(vector) if vector else None,
+                embed_model=getattr(self.embedder, "model", "") if vector else "",
+            )
+            done += i in tags
+        return done
+
+    async def job(self) -> float:
+        """One pass, for the background loop (catalog/worker.py)."""
+        done = await self.run_once()
+        if done:
+            log.info("described %d catalog tracks", done)
+        return BACKLOG_PAUSE_S if done >= TAG_BATCH else IDLE_PAUSE_S

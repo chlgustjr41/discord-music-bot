@@ -53,6 +53,8 @@ class Settings:
     ai_playlist_models: dict
     # Where the track catalog's SQLite file lives. "" runs without one.
     catalog_path: str = ""
+    # The embeddings model the catalog describes songs and requests with.
+    openai_embedding_model: str = "text-embedding-3-small"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -108,6 +110,9 @@ class Settings:
             ),
             ai_playlist_models=_tier_models(os.environ),
             catalog_path=(os.environ.get("CATALOG_PATH") or "").strip(),
+            openai_embedding_model=(
+                os.environ.get("OPENAI_EMBEDDING_MODEL") or "text-embedding-3-small"
+            ),
         )
 
     @property
