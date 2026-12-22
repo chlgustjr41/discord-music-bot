@@ -48,6 +48,11 @@ log = logging.getLogger("jacky.catalog")
 QUERY_TTL_S = 30 * 24 * 3600
 # How often a track's enrichment is attempted before it is left as it is.
 ENRICH_MAX_TRIES = 3
+# Which kind of description a track has. Raise it when descriptions get
+# better: every track described before is then described again, in the
+# background, and goes on being offered with its old description meanwhile.
+#   0  tags only    1  tags and `about`, a sentence or two on the sound
+DESCRIPTION_VERSION = 1
 # Rows a single catalog search may read. Far above what one bot will hold
 # for years; it exists so that a query can never grow without bound.
 SEARCH_SCAN_MAX = 30_000
@@ -77,7 +82,9 @@ CREATE TABLE IF NOT EXISTS tracks (
     enriched_at   REAL,
     enrich_tries  INTEGER NOT NULL DEFAULT 0,
     embedding     BLOB,
-    embed_model   TEXT
+    embed_model   TEXT,
+    about         TEXT NOT NULL DEFAULT '',     -- how it sounds, in words
+    described_as  INTEGER NOT NULL DEFAULT 0    -- DESCRIPTION_VERSION it has
 );
 -- Every spelling a song has been asked for under: "blueming|iu" and
 -- "blueming|아이유iu" are one track.
@@ -243,12 +250,27 @@ class Catalog:
                 self._db.execute("PRAGMA journal_mode=WAL")
                 self._db.execute("PRAGMA synchronous=NORMAL")
             self._db.executescript(_SCHEMA)
+            self._upgrade()
             self._db.commit()
         except sqlite3.Error as exc:
             raise CatalogUnavailable(f"{type(exc).__name__}: {exc}") from exc
         # Links people marked as the wrong version. Small, read on every
         # lookup, changed only by feedback — so held in memory.
         self._rejected: set[str] | None = None
+
+    def _upgrade(self) -> None:
+        """Columns a catalog made by an earlier version does not have yet:
+        CREATE TABLE IF NOT EXISTS leaves an existing table as it is."""
+        have = {row["name"] for row in self._db.execute("PRAGMA table_info(tracks)")}
+        if "described_as" in have:
+            return
+        if "about" not in have:
+            self._db.execute("ALTER TABLE tracks ADD COLUMN about TEXT NOT NULL DEFAULT ''")
+        # The attempts counted so far were for the description they have.
+        self._db.execute("UPDATE tracks SET enrich_tries = 0 WHERE enriched_at IS NOT NULL")
+        self._db.execute(
+            "ALTER TABLE tracks ADD COLUMN described_as INTEGER NOT NULL DEFAULT 0"
+        )
 
     def close(self) -> None:
         with self._lock:
@@ -650,23 +672,28 @@ class Catalog:
 
     def _pending_enrichment(self, limit: int) -> list[dict]:
         rows = self._all(
-            "SELECT id, title, artist FROM tracks "
-            "WHERE enriched_at IS NULL AND enrich_tries < ? "
-            # Songs with a playable link first: they are the ones a playlist
+            "SELECT id, title, artist, year, genre, enriched_at IS NOT NULL AS again "
+            "FROM tracks "
+            "WHERE (enriched_at IS NULL OR described_as < ?) AND enrich_tries < ? "
+            # Songs with no description at all before those with an old one;
+            # then songs with a playable link: they are the ones a playlist
             # can use the moment they are described.
-            "ORDER BY EXISTS (SELECT 1 FROM urls u WHERE u.track_id = tracks.id) DESC, "
+            "ORDER BY enriched_at IS NOT NULL, "
+            "EXISTS (SELECT 1 FROM urls u WHERE u.track_id = tracks.id) DESC, "
             "enrich_tries, added_at LIMIT ?",
-            ENRICH_MAX_TRIES, limit,
+            DESCRIPTION_VERSION, ENRICH_MAX_TRIES, limit,
         )
-        return [dict(r) for r in rows]
+        return [{**dict(r), "again": bool(r["again"])} for r in rows]
 
     async def pending_enrichment(self, limit: int) -> list[dict]:
-        """Tracks (id, title, artist) not yet described, oldest first."""
+        """Tracks (id, title, artist, year, genre) to describe, oldest first:
+        those never described, then — `again` — those whose description is
+        of an earlier DESCRIPTION_VERSION."""
         return await self._call(self._pending_enrichment, limit, default=[]) or []
 
     def _save_enrichment(self, track_id: int, facts: dict | None,
                          tags: dict | None, embedding: bytes | None,
-                         embed_model: str) -> None:
+                         embed_model: str, complete: bool) -> None:
         self._db.execute(
             "UPDATE tracks SET enrich_tries = enrich_tries + 1 WHERE id = ?", (track_id,)
         )
@@ -682,10 +709,20 @@ class Catalog:
             )
         if tags is None:
             return          # not described yet: it stays pending
+        if complete:
+            self._db.execute(
+                "UPDATE tracks SET described_as = ?, enrich_tries = 0 WHERE id = ?",
+                (DESCRIPTION_VERSION, track_id),
+            )
+        if tags.get("known") is False and self._one(
+            "SELECT 1 FROM tracks WHERE id = ? AND enriched_at IS NOT NULL", track_id,
+        ):
+            return          # known before, not this time: what it has stands
         self._db.execute(
-            "UPDATE tracks SET year = COALESCE(year, ?), language = ?, "
+            "UPDATE tracks SET year = COALESCE(year, ?), language = ?, about = ?, "
             "enriched_at = ? WHERE id = ?",
-            (tags.get("year"), tags.get("language") or None, self.clock(), track_id),
+            (tags.get("year"), tags.get("language") or None, tags.get("about") or "",
+             self.clock(), track_id),
         )
         self._db.execute("DELETE FROM tags WHERE track_id = ?", (track_id,))
         for kind in ("genre", "mood"):
@@ -702,22 +739,24 @@ class Catalog:
 
     async def save_enrichment(
         self, track_id: int, *, facts: dict | None = None, tags: dict | None = None,
-        embedding: bytes | None = None, embed_model: str = "",
+        embedding: bytes | None = None, embed_model: str = "", complete: bool = True,
     ) -> None:
         """Store what was learned about a track, and count the attempt.
 
         `facts` are from a music store (year, release_date, genre, duration);
-        `tags` are the model's description (year, language, genres, moods).
-        A track counts as described once it has `tags`; without them it is
-        tried again, up to ENRICH_MAX_TRIES times."""
+        `tags` are the model's description (about, year, language, genres,
+        moods). A track counts as described, and is offered, once it has
+        `tags`. Without them, or while not `complete` (its embedding is still
+        missing), it is tried again, up to ENRICH_MAX_TRIES times."""
         await self._call(
-            self._save_enrichment, track_id, facts, tags, embedding, embed_model
+            self._save_enrichment, track_id, facts, tags, embedding, embed_model,
+            complete,
         )
 
     def _describe(self, track_id: int) -> dict | None:
         row = self._one(
             "SELECT id, title, artist, year, release_date, genre, duration, language, "
-            "enriched_at FROM tracks WHERE id = ?", track_id,
+            "about, enriched_at FROM tracks WHERE id = ?", track_id,
         )
         if row is None:
             return None

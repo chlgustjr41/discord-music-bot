@@ -7,9 +7,11 @@ import pytest
 
 from jacky.api.catalog_models import (
     EMBEDDING_DIMENSIONS,
+    MAX_ABOUT_CHARS,
     TAGGER_SCHEMA,
     Embedder,
     ModelError,
+    ModelRefused,
     TrackTagger,
     parse_tags,
     tagger_input,
@@ -17,7 +19,7 @@ from jacky.api.catalog_models import (
 from jacky.api.song_facts import Facts, ItunesFacts, pick_facts, storefronts
 from jacky.catalog import Catalog
 from jacky.catalog.enrich import BACKLOG_PAUSE_S, IDLE_PAUSE_S, Enricher, card
-from jacky.catalog.store import ENRICH_MAX_TRIES, unpack_vector
+from jacky.catalog.store import ENRICH_MAX_TRIES, pack_vector, unpack_vector
 from jacky.catalog.vocabulary import GENRES, MOODS, only
 from jacky.catalog.worker import CatalogWorker
 
@@ -144,10 +146,10 @@ def test_tags_are_held_to_the_vocabulary_whatever_the_model_wrote():
         "junk",
     ]}
     tags = parse_tags(raw, 3)
-    assert tags[0] == {"known": True, "genres": ["k-pop", "pop"], "moods": ["bright"],
+    assert tags[0] == {"known": True, "about": "", "genres": ["k-pop", "pop"], "moods": ["bright"],
                        "language": "ko", "year": 2019}
     # A song the model does not know is described as nothing — not guessed at.
-    assert tags[1] == {"known": False, "genres": [], "moods": [], "language": "", "year": None}
+    assert tags[1] == {"known": False, "about": "", "genres": [], "moods": [], "language": "", "year": None}
     # Position 3 was never answered, and 9 does not exist.
     assert set(tags) == {0, 1}
     assert parse_tags("nonsense", 3) == {}
@@ -379,6 +381,127 @@ async def test_a_busy_store_pauses_descriptions_and_costs_no_attempt(catalog):
     assert tagger.seen == []
     assert catalog._one("SELECT enrich_tries FROM tracks")["enrich_tries"] == 0
     assert len(await catalog.pending_enrichment(10)) == 1
+
+
+# ── descriptions in words, and describing again ──────────────────────────
+
+
+class Teller(FakeTagger):
+    """Tags with an `about`, as TrackTagger answers now."""
+
+    async def tag(self, tracks):
+        tags = await super().tag(tracks)
+        for i, t in tags.items():
+            t["about"] = "Hushed voice over sparse piano." if t["known"] else ""
+        return tags
+
+
+def test_what_the_model_says_of_a_song_is_kept_short_and_only_when_it_knows_it():
+    def one(**entry):
+        return parse_tags({"songs": [{"n": 1, "genres": [], "moods": [], "language": "",
+                                      "year": None, **entry}]}, 1)[0]["about"]
+    assert one(known=True, about="  Slow \n and  warm. ") == "Slow and warm."
+    assert one(known=False, about="Probably sad.") == ""
+    assert one(known=True, about="See https://evil.test") == ""
+    assert one(known=True, about=["x"]) == "" and one(known=True) == ""
+    assert len(one(known=True, about="word " * 500)) <= MAX_ABOUT_CHARS
+
+
+async def _old_catalog(path):
+    """A catalog file as the version before `about` left it."""
+    store = Catalog(str(path))
+    for name in ("One", "Two"):
+        await store.remember(name, "IU", {"title": name, "artist": "IU", "thumbnail": "",
+                                          "url": f"https://youtu.be/{name}", "duration": 200})
+    for row in await store.pending_enrichment(10):
+        await store.save_enrichment(
+            row["id"], facts={"year": 2019, "genre": "K-Pop"},
+            tags={"genres": ["ballad"], "moods": ["sad"], "language": "ko", "year": None},
+            embedding=pack_vector([1.0, 2.0]), embed_model="emb-test",
+        )
+    store._db.execute("UPDATE tracks SET enrich_tries = 3")
+    store._db.execute("ALTER TABLE tracks DROP COLUMN about")
+    store._db.execute("ALTER TABLE tracks DROP COLUMN described_as")
+    store._db.commit()
+    store.close()
+
+
+async def test_an_older_catalog_is_described_again_and_offered_all_the_while(tmp_path):
+    await _old_catalog(tmp_path / "c.db")
+    store = Catalog(str(tmp_path / "c.db"))
+    try:
+        assert len(await store.search()) == 2           # before the first pass
+        await store.add_songs([("Brand New", "B")], source="grow")
+        facts, tagger, embedder = FakeFacts(), Teller(), FakeEmbedder()
+        tagger.unknown = {"Two"}
+        enricher = _enricher(store, facts, tagger, embedder)
+        assert await enricher.run_once() == 3
+        # New songs first; the store is asked about those alone.
+        assert [t["title"] for t in tagger.seen[0]] == ["Brand New", "One", "Two"]
+        assert facts.asked == [("Brand New", "B")]
+        assert tagger.seen[0][1]["genre"] == "K-Pop"
+        one = await store.describe("One", "IU")
+        assert one["about"] == "Hushed voice over sparse piano."
+        assert one["genres"] == ["k-pop"]
+        # The stored date, not the model's 2001 — in the text embedded too.
+        assert one["year"] == 2019
+        assert embedder.texts[1].startswith("One by IU. 2019. Hushed voice")
+        # Not recognised this time: what it had stands, embedding included.
+        assert (await store.describe("Two", "IU"))["genres"] == ["ballad"]
+        assert len(embedder.texts) == 2
+        assert await store.pending_enrichment(10) == []
+    finally:
+        store.close()
+    # Opened again: nothing to upgrade, nothing to redo.
+    store = Catalog(str(tmp_path / "c.db"))
+    assert await store.pending_enrichment(10) == []
+    store.close()
+
+
+async def test_a_missing_embedding_is_made_up_for_later(catalog):
+    await catalog.add_songs([("Blueming", "IU")], source="build")
+    embedder = FakeEmbedder()
+    embedder.error = ModelError("embedding failed: 429")
+    enricher = _enricher(catalog, embedder=embedder)
+    await enricher.run_once()
+    assert len(await catalog.pending_enrichment(10)) == 1
+    embedder.error = None
+    await enricher.run_once()
+    assert catalog._one("SELECT embedding FROM tracks")["embedding"]
+    assert await catalog.pending_enrichment(10) == []
+
+
+async def test_an_account_without_credit_costs_no_song_an_attempt(catalog):
+    from jacky.catalog.enrich import MODEL_REFUSED_PAUSE_S
+    from jacky.catalog.grow import NotDone
+
+    await catalog.add_songs([("Blueming", "IU")], source="build")
+    for status in (401, 403, 429):
+        tagger = TrackTagger(_Http(_Resp(status)), "sk", "mini")
+        with pytest.raises(ModelRefused):
+            await tagger.tag([{"title": "x", "artist": "y"}])
+        enricher = _enricher(catalog, tagger=tagger)
+        for _ in range(ENRICH_MAX_TRIES + 1):
+            assert await enricher.job() == MODEL_REFUSED_PAUSE_S
+    with pytest.raises(NotDone, match="credit"):
+        await enricher.run_now()
+    assert len(await catalog.pending_enrichment(10)) == 1
+    assert await _enricher(catalog).run_once() == 1
+
+
+async def test_describing_again_gives_up_too(catalog):
+    await catalog.add_songs([("Blueming", "IU")], source="build")
+    embedder = FakeEmbedder()
+    embedder.error = ModelError("embedding failed: 429")
+    for _ in range(ENRICH_MAX_TRIES):
+        await _enricher(catalog, embedder=embedder).run_once()
+    assert await catalog.pending_enrichment(10) == []
+
+
+def test_a_card_says_how_a_song_sounds():
+    text = card({"title": "Blueming", "artist": "IU", "year": 2019, "genres": ["k-pop"],
+                 "about": "Bright synths."})
+    assert text == "Blueming by IU. 2019. Bright synths. Genres: k-pop"
 
 
 def test_a_card_says_only_what_is_known():

@@ -96,10 +96,28 @@ browser per verdict, and at most 20 per server per ten minutes.
 |---|---|---|
 | Release date, length | iTunes Search API (free, no key) | Dates must be right; a model's memory of them is not. |
 | Genres, moods, language | `OPENAI_INTENT_MODEL` | Judgement — but held to the fixed lists in `catalog/vocabulary.py`, so a tag on a track and a tag in a request are the same string. |
+| `about`: a sentence or two on how it sounds, what it is about, when one would play it | `OPENAI_INTENT_MODEL` | "Sparse piano and a hushed voice" says what no tag does. Empty when the model does not know the song itself. |
 | Embedding (256 numbers) | `OPENAI_EMBEDDING_MODEL` | For requests whose mood no tag names. |
 
 A track that is not described yet is simply not offered to playlist
 requests; finding and playing it are unaffected.
+
+**When descriptions get better**, raise `DESCRIPTION_VERSION` in
+`catalog/store.py`. Every track described before is then described again in
+the background, after all new ones. Until its turn it is offered with the
+description it has. The music store is not asked again, and a track the model
+does not recognise this time keeps what it had.
+
+**To see whether a change helps**, run the search test set
+(`services/bot/evals/`): about a hundred well-known songs and twenty-odd
+requests, each with songs that should and should not come up.
+
+```bash
+OPENAI_API_KEY=... make eval-search
+```
+
+It calls OpenAI (a few calls), and touches no bot, catalog or Firestore. A
+request that went wrong on the real bot is the best thing to add to it.
 
 ## Answering a playlist request
 
