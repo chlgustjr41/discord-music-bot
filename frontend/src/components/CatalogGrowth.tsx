@@ -29,6 +29,8 @@ interface Props {
   serverId: string;
   /** Where members-only data is served; the list of songs needs it. */
   membersUrl: string | null;
+  /** The link of the song playing now: marked on the map. */
+  playingUrl?: string;
 }
 
 /**
@@ -44,7 +46,7 @@ interface Props {
  * How often and how much the bot searches is set by whoever runs it, and is
  * shown here but not changed here: every search is paid for.
  */
-export function CatalogGrowth({ serverId, membersUrl }: Props) {
+export function CatalogGrowth({ serverId, membersUrl, playingUrl }: Props) {
   const [expanded, setExpanded] = useState(false);
   const status = useCatalogStatus(expanded);
   const keywords = useGrowKeywords(serverId, expanded);
@@ -156,6 +158,7 @@ export function CatalogGrowth({ serverId, membersUrl }: Props) {
                   serverId={serverId}
                   songs={status.songs}
                   now={now}
+                  playingUrl={playingUrl}
                 />
                 <CatalogJobs serverId={serverId} enabled={expanded} schedule={status.schedule} />
               </>

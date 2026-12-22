@@ -47,6 +47,7 @@ export function matchesSearch(track: CatalogTrack, search: string): boolean {
   const text = [
     track.title,
     track.artist,
+    track.about,
     track.language,
     track.released ?? track.year,
     ...(track.genres ?? []),

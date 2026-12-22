@@ -96,10 +96,28 @@ browser per verdict, and at most 20 per server per ten minutes.
 |---|---|---|
 | Release date, length | iTunes Search API (free, no key) | Dates must be right; a model's memory of them is not. |
 | Genres, moods, language | `OPENAI_INTENT_MODEL` | Judgement — but held to the fixed lists in `catalog/vocabulary.py`, so a tag on a track and a tag in a request are the same string. |
-| Embedding (256 numbers) | `OPENAI_EMBEDDING_MODEL` | For requests whose mood no tag names. |
+| `about`: a sentence or two on how it sounds, what it is about, when one would play it | `OPENAI_INTENT_MODEL` | "Sparse piano and a hushed voice" says what no tag does. Empty when the model does not know the song itself. |
+| Two embeddings (256 numbers each): of the facts and tags, and of `about` | `OPENAI_EMBEDDING_MODEL` | For requests whose mood no tag names. Kept apart because in one text the sentences drown the tags. |
 
 A track that is not described yet is simply not offered to playlist
 requests; finding and playing it are unaffected.
+
+**When descriptions get better**, raise `DESCRIPTION_VERSION` in
+`catalog/store.py`. Every track described before is then described again in
+the background, after all new ones. Until its turn it is offered with the
+description it has. The music store is not asked again, and a track the model
+does not recognise this time keeps what it had.
+
+**To see whether a change helps**, run the search test set
+(`services/bot/evals/`): about a hundred well-known songs and twenty-odd
+requests, each with songs that should and should not come up.
+
+```bash
+OPENAI_API_KEY=... make eval-search
+```
+
+It calls OpenAI (a few calls), and touches no bot, catalog or Firestore. A
+request that went wrong on the real bot is the best thing to add to it.
 
 ## Answering a playlist request
 
@@ -110,8 +128,11 @@ requests; finding and playing it are unaffected.
    range (worked out from today's date), languages — and genres, moods and
    a phrase for the sound.
 2. **Filter** the catalog exactly on the first group.
-3. **Rank** what is left: tag overlap + embedding similarity, raised by
-   👍, lowered for what this server was served in the last three weeks.
+3. **Rank** what is left: tag overlap + embedding similarity (the mean of the two), raised by
+   👍, lowered for what this server was served in the last three weeks, and
+   nudged (at most 0.03) toward songs close to what this server plays most
+   (`catalog/taste.py`): enough to choose between songs that fit about
+   equally, not to bring in one that does not.
 4. **Shortlist** the best 150.
 5. **A model picks** the songs that really fit and answers with their
    *numbers in the list* — so it cannot name a song that is not there. It
@@ -139,6 +160,7 @@ makes the next one less likely.
 | `find-links` | free | Looks up songs known by name only, three a minute at most. Unfindable ones are marked so. |
 | `describe` | fractions of a cent | Section 3 above. |
 | `publish-status` | free | Writes what the dashboard shows (below). Only when something changed. |
+| `song-map` | free | Works out the map of songs (below). Only on a bot with the Discord sign-in. |
 
 ### On the dashboard
 
@@ -181,6 +203,30 @@ The catalog is shared, so members of every server see the same list. It never
 says who asked for a song, or on which server. The catalog's size, schedule
 and jobs (the documents above) are still readable by anyone; they name no
 song.
+
+#### The map of songs
+
+`jacky/catalog/songmap.py` works it out; `jacky/state/catalog_map.py` keeps
+it in memory. **For members only**, like the list: `GET /control/members/map`.
+Every song with an embedding (the newest 5,000) is a dot, and
+similar songs lie close together.
+
+- **The closest songs of each song are exact**: from the full embeddings,
+  with the similarity the search uses. The dashboard says why two are close
+  from what they share: performer, genres, moods, language, years, sound.
+- **The places are an approximation** (t-SNE). Neighbours stay together; the
+  distance between two far-apart regions means little.
+- **Regions** are named by the genre and mood that set them apart.
+
+It is worked out when embeddings changed, at most every 30 minutes, in a
+thread, and again after a restart. The embeddings themselves never leave the
+bot.
+
+Searching, "What we play" and "You might like" are the browser's own work,
+from the map and this server's `musicHistory`: no model call, and
+they change the moment a song is played. A song is suggested when it is among
+the closest songs of what the server plays, more so the more often that was
+played (`frontend/src/lib/songMap.ts`).
 
 #### Run now
 
@@ -227,8 +273,8 @@ request it was served for. Nothing is trained today. The data is shaped for:
   recording — to replace the hand-set weights in `match.score`.
 - **A fit ranker** — (request, track) → probability of 👍 — to replace the
   hand-set weights in `retrieve.rank`.
-- **A per-server taste vector** — the mean embedding of what a server
-  finishes and upvotes — as one more ranking term.
+- **A better idea of a server's taste** — what it finishes and upvotes, not
+  only what it starts (`catalog/taste.py` counts starts).
 
 A few hundred votes are needed before any of these beats the hand-set
 weights; until then the votes act directly, as described above.

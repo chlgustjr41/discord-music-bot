@@ -66,6 +66,7 @@ def command_row(row: dict) -> dict:
 def register_member_routes(
     app: web.Application, *, repo: Any, token_store: Any, guild_for_member: Any,
     allowed_origins: frozenset[str], catalog_listing: Any = None,
+    catalog_map: Any = None,
 ) -> None:
     """guild_for_member: async (user_id, raw_guild_id) -> (guild, member,
     error_response), as in control.py."""
@@ -134,14 +135,23 @@ def register_member_routes(
     async def check(_request: web.Request, _server_id: str):
         return {"ok": True}, 200
 
-    async def catalog(request: web.Request, _server_id: str):
-        rendered = await catalog_listing.read() if catalog_listing else None
-        if rendered is None:
-            return {"error": "no-catalog"}, 503
+    def unless_known(request: web.Request, rendered: tuple[str, str]):
         tag, body = rendered
         if request.query.get("known") == tag:
             return {"tag": tag, "unchanged": True}, 200
         return body, 200
+
+    async def catalog(request: web.Request, _server_id: str):
+        rendered = await catalog_listing.read() if catalog_listing else None
+        if rendered is None:
+            return {"error": "no-catalog"}, 503
+        return unless_known(request, rendered)
+
+    async def song_map(request: web.Request, _server_id: str):
+        rendered = await catalog_map.read() if catalog_map else None
+        if rendered is None:        # not worked out yet: nothing is wrong
+            return {"tag": "", "regions": [], "places": []}, 200
+        return unless_known(request, rendered)
 
     async def command_history(_request: web.Request, server_id: str):
         # Read before the rows: a command logged meanwhile is read next time.
@@ -175,6 +185,7 @@ def register_member_routes(
         web.post(f"{base}/sign-out", signed_in(sign_out)),
         web.get(f"{base}/check", member(check)),
         web.get(f"{base}/catalog", member(catalog)),
+        web.get(f"{base}/map", member(song_map)),
         web.get(f"{base}/commands", member(command_history)),
         web.post(f"{base}/commands/delete", member(delete_commands)),
         web.options(base + "/{path:.*}", options),

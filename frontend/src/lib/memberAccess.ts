@@ -12,6 +12,7 @@
 import { useSyncExternalStore } from "react";
 import type { CatalogTrack, CommandHistoryEntry } from "../types";
 import { parseTracks } from "./catalogTracks";
+import { parsePlaces, parseRegions, type MapRegion, type SongPlace } from "./songMap";
 
 export interface MemberLogin {
   token: string;
@@ -174,6 +175,31 @@ export async function fetchCatalog(
     tag: String(body.tag ?? ""),
     total: typeof body.total === "number" ? body.total : tracks.length,
     tracks,
+  };
+}
+
+export interface PublishedMap {
+  regions: MapRegion[];
+  places: SongPlace[];
+}
+
+export type MapAnswer =
+  | { tag: string; map: PublishedMap }
+  | { unchanged: true }
+  | { problem: MemberProblem };
+
+/** The map of the catalog's songs; it has no places until there is one. */
+export async function fetchSongMap(
+  access: MemberAccess, known: string, signal: AbortSignal,
+): Promise<MapAnswer> {
+  const answer = await ask(access, "map", { signal, query: known ? { known } : {} });
+  if ("problem" in answer) return answer;
+  const { body } = answer;
+  if (body.unchanged === true) return { unchanged: true };
+  if (!Array.isArray(body.places)) return { problem: "unreachable" };
+  return {
+    tag: String(body.tag ?? ""),
+    map: { regions: parseRegions(body.regions), places: parsePlaces(body.places) },
   };
 }
 

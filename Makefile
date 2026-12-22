@@ -1,6 +1,6 @@
 COMPOSE := docker compose -f deploy/docker-compose.yml --env-file deploy/.env
 
-.PHONY: help up down restart logs ps test lint build deploy reauth
+.PHONY: help up down restart logs ps test eval-search lint build deploy reauth
 
 help: ## List commands
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -24,6 +24,9 @@ test: ## Run all unit tests
 	cd services/bot && python -m pytest tests/ -q
 	cd services/guardian && python -m pytest tests/ -q
 	cd services/token-minter && python -m pytest tests/ -q
+
+eval-search: ## Score the catalog's search on a fixed test set (calls OpenAI; needs OPENAI_API_KEY)
+	cd services/bot && PYTHONPATH=src python -m evals.search_eval
 
 lint: ## Ruff over all services
 	ruff check services/bot services/guardian services/token-minter

@@ -149,7 +149,7 @@ module each:
 
 ## Web app: members-only sections
 
-A session code opens the dashboard; no account is needed. Three sections ask for more, when they are opened: the **songs of the catalog**, the **Command History** and the **Log**. The visitor signs in with Discord and must be a member of the server.
+A session code opens the dashboard; no account is needed. Three sections ask for more, when they are opened: the **songs of the catalog** (their list, their map, and what is suggested from them), the **Command History** and the **Log**. The visitor signs in with Discord and must be a member of the server.
 
 - **Served by the bot, not Firestore** (`services/bot/src/jacky/api/members.py`, `/control/members/*`). Firestore rules cannot ask Discord who is in a server, so `firestore.rules` gives clients no access to this data at all.
 - **The sign-in is the Stream Deck's** (`auth_routes.py`), but a browser's token has the scope `dashboard`: it opens these sections, cannot control playback, and ends after 30 days. `j!unlink` ends it too.

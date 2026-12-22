@@ -26,6 +26,13 @@ class Listing:
 
 
 @pytest.fixture
+def song_map():
+    listing = Listing()
+    listing.value = ("m1", '{"tag":"m1","regions":[{"name":"Secret region"}],"places":[]}')
+    return listing
+
+
+@pytest.fixture
 def listing():
     return Listing()
 
@@ -36,7 +43,7 @@ def store(service):
 
 
 @pytest.fixture
-async def web(service, guild_id, store, listing):
+async def web(service, guild_id, store, listing, song_map):
     from jacky.api.ratelimit import SlidingWindow
     from jacky.core.health import build_app
 
@@ -47,7 +54,7 @@ async def web(service, guild_id, store, listing):
     control.register_control_routes(
         app, bot=service.bot, service=service, token_store=store,
         limiter=SlidingWindow(limit=1000, window_s=60),
-        web_origins=(ORIGIN,), catalog_listing=listing,
+        web_origins=(ORIGIN,), catalog_listing=listing, catalog_map=song_map,
     )
     tc = TestClient(TestServer(app))
     await tc.start_server()
@@ -71,7 +78,7 @@ async def call(tc, path, token=None, *, guild=None, origin=ORIGIN, method="GET",
     )
 
 
-SECTIONS = ["catalog", "commands", "check"]
+SECTIONS = ["catalog", "map", "commands", "check"]
 
 
 @pytest.mark.parametrize("path", SECTIONS)
@@ -119,7 +126,7 @@ async def test_every_route_wants_a_sign_in(web, guild_id):
                               method=route.method)
             assert resp.status == 401, f"{route.method} {path}"
             seen.add(path)
-    assert len(seen) == 5
+    assert len(seen) == 6
 
 
 async def test_a_dashboard_token_cannot_control_playback(web, token):
@@ -157,6 +164,16 @@ async def test_a_list_already_held_is_not_sent_again(web, token, guild_id, listi
     assert await resp.json() == {"tag": "t1", "unchanged": True}
     listing.value = None
     assert (await call(web, "catalog", token, guild=guild_id)).status == 503
+
+
+async def test_the_map_is_sent_once_and_none_yet_is_no_error(web, token, guild_id, song_map):
+    resp = await call(web, "map", token, guild=guild_id)
+    assert (await resp.json())["regions"] == [{"name": "Secret region"}]
+    resp = await call(web, "map", token, guild=guild_id, params={"known": "m1"})
+    assert await resp.json() == {"tag": "m1", "unchanged": True}
+    song_map.value = None
+    resp = await call(web, "map", token, guild=guild_id)
+    assert (resp.status, await resp.json()) == (200, {"tag": "", "regions": [], "places": []})
 
 
 async def test_commands_are_shown_without_the_person_s_id_and_read_once(

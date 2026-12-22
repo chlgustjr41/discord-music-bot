@@ -1048,6 +1048,7 @@ class AiPlaylistBuilder:
             matched=answer.matched, considered=answer.considered,
             chosen=len(answer.picks), note=answer.note,
             criteria=list(answer.criteria), filters=answer.filters(),
+            taste=answer.taste,
         )
         if not answer.picks:
             progress.step(

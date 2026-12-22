@@ -26,11 +26,13 @@ import datetime
 import logging
 import random
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from jacky.api.catalog_models import ModelError
 from jacky.catalog.retrieve import SHORTLIST, PlaylistQuery, rank
+from jacky.catalog.taste import tastes
 
 log = logging.getLogger("jacky.librarian")
 
@@ -48,6 +50,7 @@ class CatalogAnswer:
     matched: int = 0        # of those, how many met the request's filters
     considered: int = 0     # how many the model was shown
     query: PlaylistQuery | None = None
+    taste: int = 0          # songs this server plays that nudged the order
 
     def filters(self) -> dict:
         """What the request was read as — for the playlist's record."""
@@ -65,8 +68,11 @@ class CatalogAnswer:
 class Librarian:
     def __init__(
         self, catalog: Any, parser: Any, picker: Any, embedder: Any = None,
-        *, clock=time.time, rng: random.Random | None = None,
+        *, plays: Callable[[str], Awaitable[dict[str, int]]] | None = None,
+        clock=time.time, rng: random.Random | None = None,
     ) -> None:
+        # What a server plays most, {link: times}. None = taste is not used.
+        self.plays = plays
         self.catalog, self.parser, self.picker = catalog, parser, picker
         self.embedder = embedder
         self.clock = clock
@@ -105,6 +111,7 @@ class Librarian:
             server_id=server_id, topic=topic_key,
             embed_model=getattr(self.embedder, "model", ""),
         )
+        played = await self._add_taste(server_id, rows)
         # Thousands of small multiplications: off the event loop, which has
         # voice connections to keep alive.
         ranked = await asyncio.to_thread(
@@ -135,5 +142,23 @@ class Librarian:
                 for i, reason in picks
             ],
             note=note, criteria=query.criteria, size=size, matched=matched,
-            considered=len(shortlist), query=query,
+            considered=len(shortlist), query=query, taste=played,
         )
+
+    async def _add_taste(self, server_id: str, rows: list[dict]) -> int:
+        """Puts `taste` on the rows, from what the server plays. Returns how
+        many of its songs that was judged by; 0 when it was not. Optional:
+        whatever goes wrong here costs the nudge, not the playlist."""
+        if self.plays is None or not server_id:
+            return 0
+        try:
+            played = await self.catalog.played(
+                await self.plays(server_id), getattr(self.embedder, "model", ""),
+            )
+            found = await asyncio.to_thread(tastes, rows, played)
+        except Exception as exc:  # noqa: BLE001 — optional step
+            log.warning("server taste not used: %s", type(exc).__name__)
+            return 0
+        for row, taste in zip(rows, found, strict=False):
+            row["taste"] = taste
+        return len(played) if found else 0

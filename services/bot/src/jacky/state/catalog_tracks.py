@@ -45,6 +45,7 @@ def public(track: dict) -> dict:
         "addedAt": int(track["addedAt"]),
         "state": track["state"],
         "described": track["described"],
+        "about": _text(track["about"], 340),
         # A link cut short would lead somewhere else: whole or not at all.
         "url": link if len(link) <= 300 else "",
         "thumbnail": track["thumbnail"] if len(track["thumbnail"] or "") <= 300 else "",

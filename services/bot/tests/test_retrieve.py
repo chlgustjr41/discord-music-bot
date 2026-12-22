@@ -150,6 +150,26 @@ def test_cosine():
     assert cosine([1.0, 0.0], [1.0]) == 0.0 and cosine([], []) == 0.0
 
 
+def test_tags_and_sentences_count_the_same_and_a_missing_one_not_at_all():
+    rows = [
+        _row("Both", embedding=[1.0, 0.0], about_embedding=[1.0, 0.0]),
+        _row("Tags Only", embedding=[0.8, 0.6]),
+        _row("Half", embedding=[1.0, 0.0], about_embedding=[0.0, 1.0]),
+        _row("Other Half", embedding=[0.0, 1.0], about_embedding=[1.0, 0.0]),
+        _row("Neither"),
+    ]
+    ranked = rank(rows, PlaylistQuery(), [1.0, 0.0], now=0.0, rng=_Still())
+    scores = {r["title"]: round(r["score"], 6) for r in ranked}
+    assert scores == {"Both": 1.0, "Tags Only": 0.8, "Half": 0.5, "Other Half": 0.5,
+                      "Neither": 0.0}
+    assert "about_embedding" not in ranked[0]
+
+
+class _Still:
+    def random(self):
+        return 0.0
+
+
 def test_the_request_is_embedded_as_its_sound_not_its_filters():
     query = PlaylistQuery(artists=("IU",), date_from="2020-01-01",
                           genres=("k-pop",), moods=("calm",), vibe="quiet late-night k-pop")
@@ -666,3 +686,69 @@ async def test_a_catalog_playlist_is_filed_for_doesnt_fit_like_any_other(
     assert await catalog.was_served(sid, "https://youtu.be/s1")
     assert builder.librarian.calls[0]["topic_key"] == "t_kpop"
     assert (await catalog.feedback(sid, "https://youtu.be/s1", "unfit"))["label"] == "kpop"
+
+
+# ── what the server plays ────────────────────────────────────────────────
+
+
+def _near(kind, i):
+    """One of three directions, each song a little off it."""
+    vector = [0.0] * 4
+    vector[kind], vector[3] = 1.0, 0.01 * i
+    return vector
+
+
+def test_a_song_close_to_some_of_what_is_played_is_to_taste():
+    from jacky.catalog.taste import MIN_PLAYED, tastes
+
+    rows = [{"id": 10 * k + i, "embedding": _near(k, i), "about_embedding": []}
+            for k in range(3) for i in range(6)]
+    # Two likes, nothing in between; the third kind is never played.
+    played = [{**row, "plays": 3} for row in rows if row["id"] in (0, 1, 2, 3, 10, 11, 12, 13)]
+    taste = dict(zip([r["id"] for r in rows], tastes(rows, played), strict=True))
+    assert min(taste[4], taste[14]) > max(taste[20 + i] for i in range(6))
+    assert all(0 <= t <= 1 for t in taste.values())
+    assert tastes(rows, played[:MIN_PLAYED - 1]) == []
+    assert tastes([], played) == []
+    unknown = {"id": 99, "embedding": [], "about_embedding": []}
+    assert tastes([*rows, unknown], played)[-1] == 0.0
+
+
+async def test_taste_decides_between_equals_and_never_against_the_request(catalog):
+    for i in range(12):
+        await _describe(catalog, f"Loved {i}", "A", genres=["k-pop"], vector=_near(0, i))
+        await _describe(catalog, f"Other {i}", "B", genres=["k-pop"], vector=_near(1, i))
+        await _describe(catalog, f"Loved But Metal {i}", "C", genres=["metal"],
+                        vector=_near(0, i + 20))
+    plays = {}
+    for i in range(6):
+        url = f"https://youtu.be/{i}"
+        await catalog.remember(f"Loved {i}", "A", {
+            "title": f"Loved {i}", "artist": "A", "url": url, "thumbnail": "", "duration": 1})
+        plays[url] = 4
+
+    async def order(source):
+        picker = FakePicker()
+        librarian = Librarian(
+            catalog, FakeParser(PlaylistQuery(genres=("k-pop",))), picker,
+            FakeEmbedder([0.7, 0.7, 0.0, 0.0]), plays=source, clock=lambda: NOW, rng=_Still(),
+        )
+        answer = await librarian.ask(topic="k-pop", want=5, server_id="42")
+        return answer, picker.calls[-1]["shown"]
+
+    async def of_server(server_id):
+        assert server_id == "42"
+        return plays
+
+    async def broken(_server_id):
+        raise RuntimeError("offline")
+
+    answer, titles = await order(of_server)
+    assert answer.taste == 6
+    # Of songs that fit alike, the liked kind first...
+    assert all(t.startswith("Loved ") and "Metal" not in t for t in titles[:12])
+    # ...and those of the wrong genre behind every one that fits.
+    fitting = [i for i, t in enumerate(titles) if "Metal" not in t]
+    assert max(fitting) == 23
+    answer, _ = await order(broken)
+    assert answer.outcome == "picked" and answer.taste == 0

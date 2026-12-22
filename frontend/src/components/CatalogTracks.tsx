@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from "react";
-import { useCatalogTracks } from "../hooks/useCatalog";
+import { useCatalogTracks, type CatalogTracksState } from "../hooks/useCatalog";
 import { safeArtworkUrl } from "../lib/artwork";
 import { sinceTime } from "../lib/catalog";
 import { PROBLEMS, type MemberAccess } from "../lib/memberAccess";
@@ -15,6 +15,7 @@ import {
 } from "../lib/catalogTracks";
 import type { CatalogTrack } from "../types";
 import { MembersOnly, SectionStatus } from "./MembersOnly";
+import { SongMap } from "./SongMap";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -30,10 +31,13 @@ interface Props {
   songs: number;
   /** Epoch seconds, kept fresh by the panel. */
   now: number;
+  /** The link of the song playing now: marked on the map. */
+  playingUrl?: string;
 }
 
-/** Every song in the catalog, with what the bot knows about it. */
-export function CatalogTracks({ membersUrl, serverId, songs, now }: Props) {
+/** Every song in the catalog, with what the bot knows about it, and the map
+ *  of them. */
+export function CatalogTracks({ membersUrl, serverId, songs, now, playingUrl }: Props) {
   const id = useId();
   return (
     <section aria-labelledby={`${id}-songs`} className="space-y-2">
@@ -42,39 +46,57 @@ export function CatalogTracks({ membersUrl, serverId, songs, now }: Props) {
       </p>
       <MembersOnly url={membersUrl} serverId={serverId} what="the songs">
         {(access) => (
-          <SongList access={access} songs={songs} now={now} labelledBy={`${id}-songs`} />
+          <Songs
+            access={access}
+            songs={songs}
+            now={now}
+            playingUrl={playingUrl}
+            labelledBy={`${id}-songs`}
+          />
         )}
       </MembersOnly>
     </section>
   );
 }
 
-interface SongListProps {
+interface SongsProps extends Pick<Props, "songs" | "now" | "playingUrl"> {
   access: MemberAccess;
-  songs: number;
+  labelledBy: string;
+}
+
+function Songs({ access, songs, now, playingUrl, labelledBy }: SongsProps) {
+  const { tracks, total, problem } = useCatalogTracks(access, songs);
+  // Someone who has left the server stops seeing songs from before, too.
+  if (problem === "not-a-member" || tracks === undefined) {
+    return <SectionStatus problem={problem} />;
+  }
+  return (
+    <>
+      <SongList tracks={tracks} total={total} problem={problem} now={now} labelledBy={labelledBy} />
+      <SongMap access={access} tracks={tracks} playingUrl={playingUrl} />
+    </>
+  );
+}
+
+interface SongListProps extends CatalogTracksState {
+  tracks: CatalogTrack[];
   now: number;
   labelledBy: string;
 }
 
-function SongList({ access, songs, now, labelledBy }: SongListProps) {
-  const { tracks, total, problem } = useCatalogTracks(access, songs);
+function SongList({ tracks, total, problem, now, labelledBy }: SongListProps) {
   const [filter, setFilter] = useState<TrackFilter>("all");
   const [search, setSearch] = useState("");
   const [shown, setShown] = useState(PAGE);
 
   const found = useMemo(
-    () => (tracks ?? []).filter((t) => matchesSearch(t, search)),
+    () => tracks.filter((t) => matchesSearch(t, search)),
     [tracks, search],
   );
   const listed = useMemo(
     () => found.filter((t) => inFilter(t, filter, now)),
     [found, filter, now],
   );
-
-  // Someone who has left the server stops seeing songs from before, too.
-  if (problem === "not-a-member" || tracks === undefined) {
-    return <SectionStatus problem={problem} />;
-  }
 
   return (
     <>

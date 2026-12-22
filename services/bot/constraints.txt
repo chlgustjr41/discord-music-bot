@@ -36,6 +36,7 @@ hyperframe==6.2.0
 idna==3.22
 msgpack==1.2.4
 multidict==7.3.0
+numpy==2.4.6
 opentelemetry-api==1.46.2
 packaging==26.4
 propcache==0.5.4

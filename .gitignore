@@ -39,3 +39,6 @@ lavalink/tokens.json
 *.egg-info/
 deploy/firebase-service-account.json
 firebase-service-account*.json
+
+# What the model said in the last search test run
+services/bot/evals/.cache/

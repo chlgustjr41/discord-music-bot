@@ -286,8 +286,12 @@ function DashboardView({ sessionCode }: { sessionCode: string | undefined }) {
         searchPlaylistName={state.searchPlaylistName}
       />
       <AiPlaylists serverId={serverId} />
-      <CatalogGrowth serverId={serverId} membersUrl={membersUrl} />
-      <StatsPanel serverId={serverId} />
+      <CatalogGrowth
+        serverId={serverId}
+        membersUrl={membersUrl}
+        playingUrl={state.currentTrack?.url}
+      />
+      <StatsPanel serverId={serverId} membersUrl={membersUrl} />
       <MusicHistory serverId={serverId} />
       <CommandHistory serverId={serverId} membersUrl={membersUrl} />
       <ActivityLog entries={logEntries} serverId={serverId} membersUrl={membersUrl} />

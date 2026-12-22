@@ -127,6 +127,9 @@ class JackyBot(commands.Bot):
         # The track catalog (jacky/catalog). None when no path is set or the
         # file cannot be opened: the bot then looks every song up afresh.
         self.catalog = open_catalog(settings.catalog_path)
+        # The map of its songs, for members (jacky/state/catalog_map.py): set
+        # with the routes that hand it out, kept up by the catalog's worker.
+        self.catalog_map = None
         # What a press of 👍 / 👎 under "Now Playing" is handed to.
         self.feedback = FeedbackHandler(self.catalog) if self.catalog else None
 
@@ -271,11 +274,15 @@ class JackyBot(commands.Bot):
                 voice_dispatcher = VoiceIntentDispatcher(
                     self.service, self.repo, announcer, playlist_builder
                 )
-            listing = None
+            listing = song_map = None
             if getattr(self, "catalog", None) is not None:
+                from jacky.state.catalog_map import CatalogMap
                 from jacky.state.catalog_tracks import CatalogListing
 
                 listing = CatalogListing(self.catalog)
+                self.catalog_map = song_map = CatalogMap(
+                    self.catalog, self.settings.openai_embedding_model
+                )
             register_control_routes(
                 health_app, bot=self, service=self.service,
                 token_store=self.token_store, limiter=SlidingWindow(),
@@ -283,7 +290,7 @@ class JackyBot(commands.Bot):
                 voice_dispatcher=voice_dispatcher, announcer=announcer,
                 web_origins=dashboard_origins(self.settings),
                 web_voice_daily_limit=self.settings.web_voice_daily_limit,
-                catalog_listing=listing,
+                catalog_listing=listing, catalog_map=song_map,
             )
         self._health_runner = await start_health_server(
             self, self.service, self.settings.health_port, app=health_app
@@ -315,7 +322,16 @@ class JackyBot(commands.Bot):
             RequestParser(self.http_session, key, model),
             PlaylistPicker(self.http_session, key, model),
             Embedder(self.http_session, key, self.settings.openai_embedding_model),
+            plays=self._most_played,
         )
+
+    async def _most_played(self, server_id: str) -> dict[str, int]:
+        """{link: times} of the server's hundred most played songs."""
+        return {
+            row["url"]: row["playCount"]
+            for row in await self.repo.music_history_top(server_id, 100)
+            if isinstance(row.get("url"), str) and isinstance(row.get("playCount"), int)
+        }
 
     def _start_catalog_worker(self) -> None:
         """The catalog's background jobs (jacky/catalog/worker.py): finding
@@ -367,6 +383,9 @@ class JackyBot(commands.Bot):
             interval_hours=settings.catalog_grow_interval_hours,
         )
         jobs["publish-status"] = publisher.job
+        # Only where the dashboard can ask for it: working it out is not free.
+        if getattr(self, "catalog_map", None) is not None:
+            jobs["song-map"] = self.catalog_map.job
         self.catalog_worker = CatalogWorker(jobs)
         self.grow_keywords = GrowKeywordWatcher(
             self, self.repo, grower, self.catalog_worker
