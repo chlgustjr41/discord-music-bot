@@ -423,6 +423,7 @@ async def _old_catalog(path):
         )
     store._db.execute("UPDATE tracks SET enrich_tries = 3")
     store._db.execute("ALTER TABLE tracks DROP COLUMN about")
+    store._db.execute("ALTER TABLE tracks DROP COLUMN about_embedding")
     store._db.execute("ALTER TABLE tracks DROP COLUMN described_as")
     store._db.commit()
     store.close()
@@ -447,10 +448,17 @@ async def test_an_older_catalog_is_described_again_and_offered_all_the_while(tmp
         assert one["genres"] == ["k-pop"]
         # The stored date, not the model's 2001 — in the text embedded too.
         assert one["year"] == 2019
-        assert embedder.texts[1].startswith("One by IU. 2019. Hushed voice")
+        assert embedder.texts[1] == (
+            "One by IU. 2019. Genres: k-pop. Mood: bright. Language: ko")
+        # The sentences are embedded on their own, and kept apart.
+        assert embedder.texts[2:] == ["Hushed voice over sparse piano."] * 2
+        rows = {r["title"]: r for r in await store.search()}
+        assert list(rows["One"]["about_embedding"]) == [31.0, 1.0]
+        assert rows["One"]["embedding"] and rows["Two"]["embedding"]
+        assert not rows["Two"]["about_embedding"]
         # Not recognised this time: what it had stands, embedding included.
         assert (await store.describe("Two", "IU"))["genres"] == ["ballad"]
-        assert len(embedder.texts) == 2
+        assert len(embedder.texts) == 4
         assert await store.pending_enrichment(10) == []
     finally:
         store.close()
@@ -500,10 +508,20 @@ async def test_describing_again_gives_up_too(catalog):
     assert await catalog.pending_enrichment(10) == []
 
 
-def test_a_card_says_how_a_song_sounds():
+async def test_a_song_told_of_no_more_loses_the_old_sentences_vector(catalog):
+    await catalog.add_songs([("Blueming", "IU")], source="build")
+    await _enricher(catalog, tagger=Teller()).run_once()
+    assert catalog._one("SELECT about_embedding FROM tracks")["about_embedding"]
+    catalog._db.execute("UPDATE tracks SET described_as = 0")
+    await _enricher(catalog).run_once()          # known, but nothing to say
+    row = catalog._one("SELECT about, about_embedding FROM tracks")
+    assert (row["about"], row["about_embedding"]) == ("", None)
+
+
+def test_a_card_leaves_the_sentences_to_their_own_embedding():
     text = card({"title": "Blueming", "artist": "IU", "year": 2019, "genres": ["k-pop"],
                  "about": "Bright synths."})
-    assert text == "Blueming by IU. 2019. Bright synths. Genres: k-pop"
+    assert text == "Blueming by IU. 2019. Genres: k-pop"
 
 
 def test_a_card_says_only_what_is_known():

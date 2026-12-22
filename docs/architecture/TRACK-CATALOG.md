@@ -97,7 +97,7 @@ browser per verdict, and at most 20 per server per ten minutes.
 | Release date, length | iTunes Search API (free, no key) | Dates must be right; a model's memory of them is not. |
 | Genres, moods, language | `OPENAI_INTENT_MODEL` | Judgement — but held to the fixed lists in `catalog/vocabulary.py`, so a tag on a track and a tag in a request are the same string. |
 | `about`: a sentence or two on how it sounds, what it is about, when one would play it | `OPENAI_INTENT_MODEL` | "Sparse piano and a hushed voice" says what no tag does. Empty when the model does not know the song itself. |
-| Embedding (256 numbers) | `OPENAI_EMBEDDING_MODEL` | For requests whose mood no tag names. |
+| Two embeddings (256 numbers each): of the facts and tags, and of `about` | `OPENAI_EMBEDDING_MODEL` | For requests whose mood no tag names. Kept apart because in one text the sentences drown the tags. |
 
 A track that is not described yet is simply not offered to playlist
 requests; finding and playing it are unaffected.
@@ -128,7 +128,7 @@ request that went wrong on the real bot is the best thing to add to it.
    range (worked out from today's date), languages — and genres, moods and
    a phrase for the sound.
 2. **Filter** the catalog exactly on the first group.
-3. **Rank** what is left: tag overlap + embedding similarity, raised by
+3. **Rank** what is left: tag overlap + embedding similarity (the mean of the two), raised by
    👍, lowered for what this server was served in the last three weeks.
 4. **Shortlist** the best 150.
 5. **A model picks** the songs that really fit and answers with their

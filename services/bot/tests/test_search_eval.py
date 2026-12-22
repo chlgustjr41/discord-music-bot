@@ -57,6 +57,12 @@ def test_embeddings_that_separate_the_songs_score_better():
     text = report([request], bad, good)
     assert text.splitlines()[2].endswith("+") and "100%" in text.splitlines()[-1]
     assert _NoJitter().random() == 0.0
+    # Sentences that point the right way outweigh tags that do not...
+    tags, abouts = [[0.6, 0.8], [0.8, 0.6]], [[1.0, 0.0], [0.0, 1.0]]
+    assert evaluate(songs, tags, [request], asked)[0][2] == 0.5            # second
+    assert evaluate(songs, tags, [request], asked, abouts)[0][2] == 1.0    # first
+    # ...and songs without any are judged by their tags.
+    assert evaluate(songs, [[1.0, 0.0], [0.0, 1.0]], [request], asked, [[], []]) == good
 
 
 async def test_what_the_model_said_is_asked_for_once(tmp_path, monkeypatch):

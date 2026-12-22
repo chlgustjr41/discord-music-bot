@@ -150,6 +150,26 @@ def test_cosine():
     assert cosine([1.0, 0.0], [1.0]) == 0.0 and cosine([], []) == 0.0
 
 
+def test_tags_and_sentences_count_the_same_and_a_missing_one_not_at_all():
+    rows = [
+        _row("Both", embedding=[1.0, 0.0], about_embedding=[1.0, 0.0]),
+        _row("Tags Only", embedding=[0.8, 0.6]),
+        _row("Half", embedding=[1.0, 0.0], about_embedding=[0.0, 1.0]),
+        _row("Other Half", embedding=[0.0, 1.0], about_embedding=[1.0, 0.0]),
+        _row("Neither"),
+    ]
+    ranked = rank(rows, PlaylistQuery(), [1.0, 0.0], now=0.0, rng=_Still())
+    scores = {r["title"]: round(r["score"], 6) for r in ranked}
+    assert scores == {"Both": 1.0, "Tags Only": 0.8, "Half": 0.5, "Other Half": 0.5,
+                      "Neither": 0.0}
+    assert "about_embedding" not in ranked[0]
+
+
+class _Still:
+    def random(self):
+        return 0.0
+
+
 def test_the_request_is_embedded_as_its_sound_not_its_filters():
     query = PlaylistQuery(artists=("IU",), date_from="2020-01-01",
                           genres=("k-pop",), moods=("calm",), vibe="quiet late-night k-pop")

@@ -82,8 +82,9 @@ CREATE TABLE IF NOT EXISTS tracks (
     enriched_at   REAL,
     enrich_tries  INTEGER NOT NULL DEFAULT 0,
     embedding     BLOB,
-    embed_model   TEXT,
+    embed_model   TEXT,                         -- of both embeddings
     about         TEXT NOT NULL DEFAULT '',     -- how it sounds, in words
+    about_embedding BLOB,                       -- of `about`; `embedding` is of the tags
     described_as  INTEGER NOT NULL DEFAULT 0    -- DESCRIPTION_VERSION it has
 );
 -- Every spelling a song has been asked for under: "blueming|iu" and
@@ -266,6 +267,8 @@ class Catalog:
             return
         if "about" not in have:
             self._db.execute("ALTER TABLE tracks ADD COLUMN about TEXT NOT NULL DEFAULT ''")
+        if "about_embedding" not in have:
+            self._db.execute("ALTER TABLE tracks ADD COLUMN about_embedding BLOB")
         # The attempts counted so far were for the description they have.
         self._db.execute("UPDATE tracks SET enrich_tries = 0 WHERE enriched_at IS NOT NULL")
         self._db.execute(
@@ -693,6 +696,7 @@ class Catalog:
 
     def _save_enrichment(self, track_id: int, facts: dict | None,
                          tags: dict | None, embedding: bytes | None,
+                         about_embedding: bytes | None,
                          embed_model: str, complete: bool) -> None:
         self._db.execute(
             "UPDATE tracks SET enrich_tries = enrich_tries + 1 WHERE id = ?", (track_id,)
@@ -733,13 +737,15 @@ class Catalog:
                 )
         if embedding:
             self._db.execute(
-                "UPDATE tracks SET embedding = ?, embed_model = ? WHERE id = ?",
-                (embedding, embed_model, track_id),
+                "UPDATE tracks SET embedding = ?, about_embedding = ?, embed_model = ? "
+                "WHERE id = ?",
+                (embedding, about_embedding, embed_model, track_id),
             )
 
     async def save_enrichment(
         self, track_id: int, *, facts: dict | None = None, tags: dict | None = None,
-        embedding: bytes | None = None, embed_model: str = "", complete: bool = True,
+        embedding: bytes | None = None, about_embedding: bytes | None = None,
+        embed_model: str = "", complete: bool = True,
     ) -> None:
         """Store what was learned about a track, and count the attempt.
 
@@ -749,7 +755,8 @@ class Catalog:
         `tags`. Without them, or while not `complete` (its embedding is still
         missing), it is tried again, up to ENRICH_MAX_TRIES times."""
         await self._call(
-            self._save_enrichment, track_id, facts, tags, embedding, embed_model,
+            self._save_enrichment, track_id, facts, tags, embedding,
+            about_embedding, embed_model,
             complete,
         )
 
@@ -797,7 +804,7 @@ class Catalog:
             params.append(year_to)
         rows = self._all(
             "SELECT t.id, t.title, t.artist, t.year, t.release_date, "
-            "t.language, t.plays, t.embedding, t.embed_model, "
+            "t.language, t.plays, t.embedding, t.about_embedding, t.embed_model, "
             "(SELECT group_concat(tag, '|') FROM tags g "
             "  WHERE g.track_id = t.id AND g.kind = 'genre') AS genres, "
             "(SELECT group_concat(tag, '|') FROM tags g "
@@ -817,10 +824,12 @@ class Catalog:
             # Kept packed (4 bytes a number, not a Python float each): a
             # few thousand of these are held at once. A vector from another
             # embeddings model is not comparable, so it is left out.
-            vector = array.array("f")
-            if row["embedding"] and (not embed_model or row["embed_model"] == embed_model):
-                vector.frombytes(row["embedding"])
-            item["embedding"] = vector
+            comparable = not embed_model or row["embed_model"] == embed_model
+            for column in ("embedding", "about_embedding"):
+                vector = array.array("f")
+                if row[column] and comparable:
+                    vector.frombytes(row[column])
+                item[column] = vector
             del item["embed_model"]
             out.append(item)
         return out
@@ -830,8 +839,8 @@ class Catalog:
         server_id: str = "", topic: str = "", embed_model: str = "",
     ) -> list[dict]:
         """Every described, findable track — within a span of years, when
-        one is given — with what a ranking needs: tags, the embedding (only
-        one made by `embed_model`, when that is given), when `server_id` was
+        one is given — with what a ranking needs: tags, the embeddings (only
+        those made by `embed_model`, when that is given), when `server_id` was
         last served it, and its net votes for `topic`."""
         return await self._call(
             self._search, year_from, year_to, server_id, topic, embed_model,

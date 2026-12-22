@@ -13,8 +13,9 @@ and, over the whole ranking, `prec`: average precision, 100% when every
 song that should be there comes before every other. It moves when a song
 climbs from 40th to 12th, which `found` cannot see.
 
-twice: with the descriptions as they are ("with about"), and with the same
-tags but without the sentences about how each song sounds ("tags only").
+twice: with the descriptions as they are ("with about": one embedding
+of the tags, one of the sentences on how each song sounds), and with the
+embedding of the tags alone ("tags only").
 Nothing else differs between the two, so a difference is the sentences'.
 
 It measures the ranking alone (catalog/retrieve.py). Requests carry their
@@ -105,9 +106,14 @@ def score(titles: list[str], request: dict, top: int = TOP) -> tuple[float, int,
 
 
 def evaluate(songs: list[dict], vectors: list[list[float]],
-             requests: list[dict], asked: list[list[float]]) -> list[tuple[float, int, float]]:
-    """Each request's score over `songs` with one set of embeddings."""
-    rows = [{**song, "embedding": vector} for song, vector in zip(songs, vectors, strict=True)]
+             requests: list[dict], asked: list[list[float]],
+             abouts: list[list[float]] | None = None) -> list[tuple[float, int, float]]:
+    """Each request's score over `songs` with these embeddings of their tags
+    and, when given, of their sentences ([] for a song without)."""
+    rows = [
+        {**song, "embedding": vector, "about_embedding": about}
+        for song, vector, about in zip(songs, vectors, abouts or [[]] * len(songs), strict=True)
+    ]
     out = []
     for request, vector in zip(requests, asked, strict=True):
         ranked = rank(rows, to_query(request), vector, now=0.0, rng=_NoJitter(), limit=len(rows))
@@ -175,9 +181,9 @@ async def main(argv: list[str] | None = None) -> int:
         )
         try:
             described = await describe(tagger, songs, args.fresh)
-            plain, rich, asked = await asyncio.gather(
-                embedder.embed([card({**song, "about": ""}) for song in described]),
+            vectors, abouts, asked = await asyncio.gather(
                 embedder.embed([card(song) for song in described]),
+                embedder.embed([song["about"] for song in described]),
                 embedder.embed([to_query(r).text(r["topic"]) for r in requests]),
             )
         except ModelRefused as exc:
@@ -187,11 +193,12 @@ async def main(argv: list[str] | None = None) -> int:
         except ModelError as exc:
             print(f"Stopped: {exc}")
             return 1
+    abouts = [v if song["about"] else [] for v, song in zip(abouts, described, strict=True)]
     print(f"{len(songs)} songs ({sum(bool(s['about']) for s in described)} with about), "
           f"{len(requests)} requests, first {TOP}, {tagger.model}, "
           f"{args.dimensions} dimensions\n")
-    print(report(requests, evaluate(described, plain, requests, asked),
-                 evaluate(described, rich, requests, asked)))
+    print(report(requests, evaluate(described, vectors, requests, asked),
+                 evaluate(described, vectors, requests, asked, abouts)))
     return 0
 
 

@@ -48,13 +48,12 @@ IDLE_PAUSE_S = 2 * 60
 
 
 def card(track: dict) -> str:
-    """A track's description as one line of text — what is embedded, and so
-    what a request's wording is compared with."""
+    """A track's facts and tags as one line of text. It is embedded, and so
+    is `about`, SEPARATELY: mixed into one text, the sentences drown the
+    tags, and a request for city pop finds less city pop (evals/)."""
     parts = [f"{track.get('title', '')} by {track.get('artist', '')}"]
     if track.get("year"):
         parts.append(str(track["year"]))
-    if track.get("about"):
-        parts.append(track["about"].rstrip(". "))
     if track.get("genres"):
         parts.append("Genres: " + ", ".join(track["genres"]))
     if track.get("moods"):
@@ -126,9 +125,17 @@ class Enricher:
         ]
         wanted = {t["id"] for t in described} if self.embedder is not None else set()
         vectors: list[list[float]] = []
+        about_for: dict[int, list[float]] = {}
         if described and self.embedder is not None:
             try:
-                vectors = await self.embedder.embed([card(t) for t in described])
+                told = [t for t in described if t.get("about")]
+                vectors = await self.embedder.embed(
+                    [card(t) for t in described] + [t["about"] for t in told]
+                )
+                about_for = {
+                    t["id"]: v
+                    for t, v in zip(told, vectors[len(described):], strict=True)
+                }
             except ModelError as exc:
                 log.warning("track embedding failed (%s)", exc)
         vector_for = {
@@ -137,10 +144,11 @@ class Enricher:
 
         done = 0
         for i, track in enumerate(tracks):
-            vector = vector_for.get(track["id"])
+            vector, about = vector_for.get(track["id"]), about_for.get(track["id"])
             await self.catalog.save_enrichment(
                 track["id"], facts=found[i], tags=tags.get(i),
                 embedding=pack_vector(vector) if vector else None,
+                about_embedding=pack_vector(about) if about else None,
                 embed_model=getattr(self.embedder, "model", "") if vector else "",
                 complete=vector is not None or track["id"] not in wanted,
             )

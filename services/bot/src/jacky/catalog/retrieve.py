@@ -8,8 +8,9 @@ BLACKPINK" has two kinds of content, and they are handled differently:
   similarity. They are applied exactly, on the release date and performer
   the catalog holds.
 - SOFT ones — the sound, the mood, the setting. These are a ranking: tag
-  overlap with the request, plus how close the song's description is to the
-  request's wording (their embeddings), nudged by what people said with the
+  overlap with the request, plus how close the song is to the request's
+  wording (their embeddings: one of the song's tags, one of the sentences on
+  how it sounds, which count the same), nudged by what people said with the
   buttons and by what this server was served recently.
 
 What comes out is a shortlist, best first — not the playlist. A model reads
@@ -133,6 +134,16 @@ def _cosine(left: Sequence[float], left_size: float, right: Sequence[float]) -> 
         if right_size else 0.0
 
 
+def _similarity(vector: Sequence[float], size: float, row: dict) -> float:
+    """How close a song is to the request: the mean of its two embeddings'
+    similarity, or that of the one it has."""
+    both = [
+        _cosine(vector, size, row[key])
+        for key in ("embedding", "about_embedding") if row.get(key)
+    ]
+    return sum(both) / len(both) if both else 0.0
+
+
 def rank(
     rows: Sequence[dict], query: PlaylistQuery, vector: Sequence[float] = (),
     *, now: float, rng: random.Random | None = None, limit: int = SHORTLIST,
@@ -169,7 +180,7 @@ def rank(
             if want_genres else 0.0
         mood = len(want_moods & set(row.get("moods") or ())) / len(want_moods) \
             if want_moods else 0.0
-        similarity = _cosine(vector, size, row.get("embedding") or ())
+        similarity = _similarity(vector, size, row)
         score = similarity + W_GENRE * genre + W_MOOD * mood
         score += W_PLAYS * math.log1p(row.get("plays") or 0)
         score += W_FIT * min(fit, 3)
@@ -179,7 +190,7 @@ def rank(
             if age_days < RECENT_DAYS:
                 score -= W_RECENT * (1 - age_days / RECENT_DAYS)
         score += W_JITTER * rng.random()
-        item = {k: v for k, v in row.items() if k != "embedding"}
+        item = {k: v for k, v in row.items() if not k.endswith("embedding")}
         item["score"] = score
         item["relevant"] = bool(genre or mood or similarity >= SIMILARITY_FLOOR)
         out.append(item)
