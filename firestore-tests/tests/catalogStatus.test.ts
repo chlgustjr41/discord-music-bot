@@ -83,6 +83,8 @@ describe("catalogStatus/jobs and catalogTracks", () => {
     ["catalogTracks", "index"],
     ["catalogTracks", "p0"],
     ["catalogTracks", "p149"],
+    ["catalogTracks", "map"],
+    ["catalogTracks", "m0"],
   ] as const;
 
   beforeEach(async () => {
@@ -106,6 +108,8 @@ describe("catalogStatus/jobs and catalogTracks", () => {
     await assertFails(getDocs(collection(db(), "catalogTracks")));
     await assertFails(getDoc(doc(db(), "catalogTracks", "private")));
     await assertFails(getDoc(doc(db(), "catalogTracks", "p1x")));
+    await assertFails(getDoc(doc(db(), "catalogTracks", "map1")));
+    await assertFails(getDoc(doc(db(), "catalogTracks", "x0")));
     await assertFails(setDoc(doc(db(), "catalogTracks", "p7"), { tracks: "[]" }));
   });
 });

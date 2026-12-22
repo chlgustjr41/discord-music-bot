@@ -3,7 +3,9 @@ import { collection, limit, onSnapshot, orderBy, query } from "firebase/firestor
 import { db } from "../firebase";
 import { safeArtworkUrl } from "../lib/artwork";
 import { addTracksToQueue } from "../lib/social";
+import { topArtists } from "../lib/songMap";
 import type { MusicHistoryEntry, Track } from "../types";
+import { ChannelTaste } from "./ChannelTaste";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -17,6 +19,7 @@ import {
   GripVertical,
   Mic2,
   Plus,
+  Sparkles,
   Trophy,
   UserRound,
   Users,
@@ -44,10 +47,11 @@ interface Props {
   serverId: string;
 }
 
-type Tab = "tracks" | "artists" | "requesters" | "dragged" | "members";
+type Tab = "taste" | "tracks" | "artists" | "requesters" | "dragged" | "members";
 
 const TABS: { id: Tab; label: string; icon: typeof Trophy }[] = [
   { id: "tracks", label: "Top Tracks", icon: Trophy },
+  { id: "taste", label: "Our Taste", icon: Sparkles },
   { id: "artists", label: "Artists", icon: Mic2 },
   { id: "requesters", label: "Requesters", icon: Users },
   { id: "dragged", label: "Most Dragged", icon: GripVertical },
@@ -125,15 +129,7 @@ export function StatsPanel({ serverId }: Props) {
     };
   }, [expanded, serverId]);
 
-  const artists = useMemo(() => {
-    const totals = new Map<string, number>();
-    for (const t of tracks) {
-      const artist = t.artist?.trim();
-      if (!artist) continue;
-      totals.set(artist, (totals.get(artist) ?? 0) + (t.playCount || 1));
-    }
-    return [...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
-  }, [tracks]);
+  const artists = useMemo(() => topArtists(tracks).slice(0, 10), [tracks]);
 
   const requesters = useMemo(() => {
     const totals = new Map<string, number>();
@@ -251,6 +247,9 @@ export function StatsPanel({ serverId }: Props) {
                 </ul>
               ))}
 
+            {tab === "taste" && (
+              <ChannelTaste history={tracks} busy={adding !== null} onAdd={addToQueue} />
+            )}
             {tab === "artists" && nameCountRows(artists, "plays")}
             {tab === "requesters" && nameCountRows(requesters, "plays")}
 

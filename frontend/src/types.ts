@@ -140,6 +140,7 @@ export interface CatalogTrack {
   // marked its only links wrong.
   state: "ready" | "waiting" | "missing" | "rejected";
   described?: boolean;
+  about?: string; // how it sounds and what it is about, in a sentence or two
   url?: string;
   thumbnail?: string;
   duration?: number;
@@ -278,6 +279,7 @@ export type AiLogEntry =
       size: number; // songs the catalog could offer at all
       matched: number; // of those, how many met the request
       considered: number; // how many the model was shown
+      taste?: number; // songs this server plays that nudged their order
       chosen: number; // how many it chose
       note: string;
       criteria?: string[];

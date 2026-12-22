@@ -58,6 +58,9 @@ function CatalogStepBody({ e }: { e: CatalogStep }) {
         The bot’s own song catalog was asked before any web search. Of the {e.size} songs it could
         offer, {e.matched} met the request; the AI was shown the {e.considered} closest and chose{" "}
         {e.chosen}.
+        {e.taste
+          ? ` Among songs that fit about equally, those closest to what this server plays most came first.`
+          : ""}
       </p>
       {lines.length > 0 && (
         <div className="space-y-1">

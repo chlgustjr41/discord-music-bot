@@ -38,6 +38,7 @@ RECENT_DAYS = 21
 
 W_GENRE, W_MOOD = 0.25, 0.25
 W_PLAYS, W_FIT, W_RECENT, W_JITTER = 0.02, 0.10, 0.30, 0.03
+W_TASTE = 0.03          # the most a server's own taste adds (catalog/taste.py)
 
 
 @dataclass(frozen=True)
@@ -184,6 +185,7 @@ def rank(
         score = similarity + W_GENRE * genre + W_MOOD * mood
         score += W_PLAYS * math.log1p(row.get("plays") or 0)
         score += W_FIT * min(fit, 3)
+        score += W_TASTE * (row.get("taste") or 0)
         served_at = row.get("served_at")
         if served_at:
             age_days = (now - served_at) / 86400

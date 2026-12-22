@@ -94,9 +94,10 @@ def test_a_full_page_of_the_longest_values_fits_in_a_document():
         "thumbnail": "https://x.test/" + "a" * 285, "duration": 9999,
         "released": "2019-11-18", "year": 2019, "language": "가" * 99,
         "genres": ["g" * 30] * 20, "moods": ["m" * 30] * 20, "plays": 10**6, "up": 1, "down": 1,
+        "about": "가" * 999,
     }
     pages = paginate([{**track, "id": n} for n in range(PAGE_IDS)])
-    assert list(pages) == ["p0"] and len(pages["p0"].encode()) < 700_000
+    assert list(pages) == ["p0"] and len(pages["p0"].encode()) < 900_000
 
 
 class PageRepo:

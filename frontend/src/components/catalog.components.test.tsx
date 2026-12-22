@@ -7,8 +7,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CatalogGrowth } from "./CatalogGrowth";
+import { ChannelTaste } from "./ChannelTaste";
 import { TrackFeedback } from "./TrackFeedback";
-import type { CatalogJob, CatalogStatus, CatalogTrack, TrackFeedback as Feedback } from "../types";
+import type { CatalogJob, CatalogStatus, CatalogTrack, MusicHistoryEntry, TrackFeedback as Feedback } from "../types";
 
 const store = vi.hoisted(() => ({
   status: null as unknown,
@@ -19,6 +20,7 @@ const store = vi.hoisted(() => ({
   getDoc: vi.fn<(ref: { path: string[] }) => Promise<unknown>>(),
   setDoc: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
   keywords: [] as { id: string; data: () => Record<string, unknown> }[],
+  history: [] as { id: string; data: () => Record<string, unknown> }[],
   updateDoc: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
   addDoc: vi.fn<(...args: unknown[]) => Promise<{ id: string }>>(async () => ({ id: "new" })),
   deleteDoc: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
@@ -33,6 +35,9 @@ vi.mock("firebase/firestore", () => ({
   collection: (_db: unknown, ...path: string[]) => ({ kind: "collection", path }),
   doc: (_db: unknown, ...path: string[]) => ({ kind: "doc", path }),
   serverTimestamp: () => "SERVER_TIME",
+  query: (ref: unknown) => ref,
+  orderBy: () => null,
+  limit: () => null,
   onSnapshot: (ref: { kind: string; path: string[] }, next: (snap: unknown) => void) => {
     const path = ref.path.join("/");
     if (ref.kind === "doc") {
@@ -41,10 +46,10 @@ vi.mock("firebase/firestore", () => ({
           ? store.status
           : path === "catalogStatus/jobs"
             ? store.jobs
-            : (store.tracks.index ?? null);
+            : (store.tracks[ref.path[1]] ?? null);
       next({ exists: () => data !== null, data: () => data });
     } else {
-      next({ docs: store.keywords });
+      next({ docs: ref.path[2] === "musicHistory" ? store.history : store.keywords });
     }
     store.listeners.set(path, next);
     return () => {};
@@ -73,6 +78,7 @@ beforeEach(() => {
   store.setDoc.mockReset();
   store.setDoc.mockImplementation(async () => {});
   store.keywords = [];
+  store.history = [];
   store.updateDoc.mockClear();
   store.addDoc.mockClear();
   store.deleteDoc.mockClear();
@@ -393,6 +399,135 @@ const songs = async () => {
   return within(list).getAllByRole("listitem");
 };
 const titles = async () => (await songs()).map((li) => /(Song \d+)/.exec(li.textContent!)![1]);
+
+/** Songs 1 to 4 on the map: 1 is close to 2 and 3, 4 is on its own. */
+function publishMap() {
+  publish({
+    p0: [
+      song(1, { title: "Ditto", artist: "NewJeans", genres: ["k-pop"], moods: ["dreamy"], year: 2022,
+        about: "Soft drums and a wistful hook." }),
+      song(2, { title: "Super Shy", artist: "NewJeans", genres: ["k-pop"], moods: ["bright"], year: 2023 }),
+      song(3, { title: "Spring Day", artist: "BTS", genres: ["k-pop"], moods: ["dreamy"], year: 2017 }),
+      song(4, { title: "Megalovania", artist: "Toby Fox", genres: ["game soundtrack"], year: 2015 }),
+    ],
+  });
+  const place = (id: number, closest: number[][]) => [id, id * 100, id * 100, 0, closest];
+  store.tracks.map = {
+    songs: 4,
+    regions: JSON.stringify([{ name: "k-pop · dreamy", x: 200, y: 200, songs: 4 }]),
+    pages: [{ id: "m0", hash: "one" }],
+  };
+  store.tracks.m0 = {
+    places: JSON.stringify([
+      place(1, [[2, 80, 0], [3, 60, 1]]), place(2, [[1, 80, 0]]), place(3, [[1, 60, 1]]), place(4, []),
+    ]),
+  };
+}
+
+const played = (n: number, title: string, artist: string, playCount: number) => ({
+  id: `h${n}`,
+  data: () => ({ title, artist, playCount, url: `https://www.youtube.com/watch?v=${n}` }),
+});
+
+describe("SongMap", () => {
+  beforeEach(() => {
+    store.status = status();
+    // No canvas in jsdom: the dots are not drawn, all else is as it is.
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  });
+
+  const list = async (name: string) =>
+    within(await screen.findByRole("list", { name })).getAllByRole("listitem").map((li) => li.textContent);
+
+  it("finds songs by what they are like, and the songs close to those", async () => {
+    publishMap();
+    open();
+    fireEvent.change(await screen.findByRole("searchbox", { name: "Search the map" }), {
+      target: { value: "wistful" },
+    });
+    expect(await list("Found")).toEqual(["Ditto — NewJeans"]);
+    expect(await list("Similar to those")).toEqual([
+      "Super Shy — NewJeanslike Ditto: same artist, both k-pop, from the same years",
+      "Spring Day — BTSlike Ditto: similar sound and theme, both k-pop, both feel dreamy",
+    ]);
+    expect(screen.getByText("1 song found, 2 similar songs nearby.")).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search the map" }), {
+      target: { value: "polka" },
+    });
+    expect(await screen.findByText("Nothing matches “polka”.")).toBeInTheDocument();
+  });
+
+  it("tells about a chosen song in full", async () => {
+    publishMap();
+    store.history = [played(1, "Ditto", "NewJeans", 6)];
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "What we play" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Ditto/ }));
+    const card = screen.getByRole("region", { name: "Chosen song" });
+    expect(card).toHaveTextContent("2022 · 6 plays here · #1 artist here");
+    expect(card).toHaveTextContent("Soft drums and a wistful hook.");
+    expect(card).toHaveTextContent("In the area “k-pop · dreamy”");
+    expect(within(card).getByRole("link", { name: "Ditto" })).toHaveAttribute(
+      "href", "https://www.youtube.com/watch?v=1",
+    );
+  });
+
+  it("follows what is played here as it is played", async () => {
+    publishMap();
+    store.history = [played(4, "Megalovania", "Toby Fox", 2)];
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "What we play" }));
+    expect(await list("Played here")).toEqual(["Megalovania — Toby Fox2 plays"]);
+    expect(screen.queryByRole("list", { name: "You might like" })).not.toBeInTheDocument();
+    act(() => {
+      store.listeners.get("servers/42/musicHistory")!({
+        docs: [played(1, "Ditto", "NewJeans", 3), played(4, "Megalovania", "Toby Fox", 2)],
+      });
+    });
+    expect(await list("Played here")).toHaveLength(2);
+    expect((await list("You might like"))[0]).toMatch(/^Super Shy/);
+  });
+
+  it("says so while there is no map, and never half of one", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    publishMap();
+    store.getDoc.mockImplementation(async (ref) => {
+      if (ref.path[1] === "m0") throw new Error("offline");
+      return { data: () => store.tracks[ref.path[1]] };
+    });
+    open();
+    expect(await screen.findByText(/A map of the songs appears here once/)).toBeInTheDocument();
+  });
+});
+
+describe("ChannelTaste", () => {
+  const history = [
+    { ...played(1, "Ditto", "NewJeans", 6).data(), id: "a" },
+    { ...played(4, "Megalovania", "Toby Fox", 2).data(), id: "b" },
+  ] as MusicHistoryEntry[];
+
+  it("names the favourites and suggests songs close to them, ready to queue", async () => {
+    publishMap();
+    const add = vi.fn();
+    render(<ChannelTaste history={history} busy={false} onAdd={add} />);
+    const list = await screen.findByRole("list", { name: "You might like" });
+    expect(screen.getByText("Favourite artist").parentElement).toHaveTextContent("NewJeans6 plays");
+    expect(screen.getByText("Favourite genre").parentElement).toHaveTextContent("k-pop6 plays");
+    expect(screen.getByText("Favourite mood").parentElement).toHaveTextContent("dreamy6 plays");
+    expect(within(list).getAllByRole("listitem")[0]).toHaveTextContent(
+      "Like Ditto, 6 plays here: same artist, both k-pop, from the same years",
+    );
+    fireEvent.click(within(list).getByRole("button", { name: "Add Super Shy to the queue" }));
+    expect(add.mock.calls[0][1]).toMatchObject({ url: "https://www.youtube.com/watch?v=2" });
+  });
+
+  it("works from plays alone when there is no map", async () => {
+    render(<ChannelTaste history={history} busy={false} onAdd={() => {}} />);
+    expect(await screen.findByText(/No suggestions yet/)).toBeInTheDocument();
+    expect(screen.getByText("Favourite artist")).toBeInTheDocument();
+    expect(screen.queryByText("Favourite genre")).not.toBeInTheDocument();
+  });
+});
 
 describe("CatalogTracks", () => {
   beforeEach(() => {

@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from "react";
-import { useCatalogTracks } from "../hooks/useCatalog";
+import type { CatalogTracksState } from "../hooks/useCatalog";
 import { safeArtworkUrl } from "../lib/artwork";
 import { sinceTime } from "../lib/catalog";
 import {
@@ -21,7 +21,8 @@ import { Music, Sprout, User } from "lucide-react";
 const PAGE = 50;
 
 interface Props {
-  enabled: boolean;
+  /** The songs (useCatalogTracks), shared with the map. */
+  catalog: CatalogTracksState;
   /** Epoch seconds, kept fresh by the panel. */
   now: number;
   /** The newest songs, by name only: shown when the bot publishes no list. */
@@ -29,8 +30,8 @@ interface Props {
 }
 
 /** Every song in the catalog, with what the bot knows about it. */
-export function CatalogTracks({ enabled, now, fallback }: Props) {
-  const { tracks, total, incomplete } = useCatalogTracks(enabled);
+export function CatalogTracks({ catalog, now, fallback }: Props) {
+  const { tracks, total, incomplete } = catalog;
   const [filter, setFilter] = useState<TrackFilter>("all");
   const [search, setSearch] = useState("");
   const [shown, setShown] = useState(PAGE);

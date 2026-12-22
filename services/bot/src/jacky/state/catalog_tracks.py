@@ -5,6 +5,7 @@ copy for the dashboards to list, in catalogTracks:
 
   index    {total, listed, pages: [{id, hash}]}
   p0, p1…  {tracks: "<JSON list>"}, PAGE_IDS track ids to a page
+  (map, m0…: the map of them, state/catalog_map.py)
 
 WHY PAGES. Firestore bills by the document, and a document holds 1 MiB. A
 document per song would be thousands of reads each time someone opens the
@@ -55,6 +56,7 @@ def public(track: dict) -> dict:
         "addedAt": int(track["addedAt"]),
         "state": track["state"],
         "described": track["described"],
+        "about": _text(track["about"], 340),
         # A link cut short would lead somewhere else: whole or not at all.
         "url": link if len(link) <= 300 else "",
         "thumbnail": track["thumbnail"] if len(track["thumbnail"] or "") <= 300 else "",

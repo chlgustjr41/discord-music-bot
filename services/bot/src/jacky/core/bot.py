@@ -308,7 +308,16 @@ class JackyBot(commands.Bot):
             RequestParser(self.http_session, key, model),
             PlaylistPicker(self.http_session, key, model),
             Embedder(self.http_session, key, self.settings.openai_embedding_model),
+            plays=self._most_played,
         )
+
+    async def _most_played(self, server_id: str) -> dict[str, int]:
+        """{link: times} of the server's hundred most played songs."""
+        return {
+            row["url"]: row["playCount"]
+            for row in await self.repo.music_history_top(server_id, 100)
+            if isinstance(row.get("url"), str) and isinstance(row.get("playCount"), int)
+        }
 
     def _start_catalog_worker(self) -> None:
         """The catalog's background jobs (jacky/catalog/worker.py): finding
@@ -342,6 +351,7 @@ class JackyBot(commands.Bot):
             )
             jobs["describe"] = enricher.job
         from jacky.state.catalog_jobs import CatalogRunWatcher, JobRuns
+        from jacky.state.catalog_map import CatalogMapPublisher
         from jacky.state.catalog_tracks import CatalogTracksPublisher
         from jacky.state.grow_keywords import GrowKeywordWatcher, GrowStatusPublisher
 
@@ -362,6 +372,9 @@ class JackyBot(commands.Bot):
         )
         jobs["publish-status"] = publisher.job
         jobs["publish-tracks"] = CatalogTracksPublisher(self.repo, catalog).job
+        jobs["publish-map"] = CatalogMapPublisher(
+            self.repo, catalog, settings.openai_embedding_model
+        ).job
         self.catalog_worker = CatalogWorker(jobs)
         self.grow_keywords = GrowKeywordWatcher(
             self, self.repo, grower, self.catalog_worker

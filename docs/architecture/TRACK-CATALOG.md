@@ -129,7 +129,10 @@ request that went wrong on the real bot is the best thing to add to it.
    a phrase for the sound.
 2. **Filter** the catalog exactly on the first group.
 3. **Rank** what is left: tag overlap + embedding similarity (the mean of the two), raised by
-   👍, lowered for what this server was served in the last three weeks.
+   👍, lowered for what this server was served in the last three weeks, and
+   nudged (at most 0.03) toward songs close to what this server plays most
+   (`catalog/taste.py`): enough to choose between songs that fit about
+   equally, not to bring in one that does not.
 4. **Shortlist** the best 150.
 5. **A model picks** the songs that really fit and answers with their
    *numbers in the list* — so it cannot name a song that is not there. It
@@ -172,6 +175,7 @@ server's keywords — which anyone there can add and remove
 | `catalogStatus/global` | the bot only | songs, playable, added this week, the ten newest, the schedule, the operator's keywords and charts |
 | `catalogStatus/jobs` | the bot only | per job: `{available, state, text, at, readyAt}` — how its last requested run went |
 | `catalogTracks/index`, `catalogTracks/p<n>` | the bot only | the songs, 200 track ids to a page; the index names each page and its hash |
+| `catalogTracks/map`, `catalogTracks/m<n>` | the bot only | the map: each song's place, region and closest songs, 1,000 track ids to a page |
 | `servers/{guild}/catalogRuns/{job}` | the dashboard creates; the bot deletes | `{at}` — "run this job once, now" |
 
 #### The list of songs
@@ -196,6 +200,28 @@ A song keeps the source it first arrived by, however often it is played later.
 The list is the same for every server and readable by anyone who knows the
 project, like the status above. It never says who asked for a song, or on
 which server.
+
+#### The map of songs
+
+`jacky/catalog/songmap.py` works it out, `jacky/state/catalog_map.py`
+publishes it. Every song with an embedding (the newest 5,000) is a dot, and
+similar songs lie close together.
+
+- **The closest songs of each song are exact**: from the full embeddings,
+  with the similarity the search uses. The dashboard says why two are close
+  from what they share: performer, genres, moods, language, years, sound.
+- **The places are an approximation** (t-SNE). Neighbours stay together; the
+  distance between two far-apart regions means little.
+- **Regions** are named by the genre and mood that set them apart.
+
+It is worked out when embeddings changed, at most every 30 minutes, in a
+thread. The embeddings themselves are never published.
+
+Searching, "What we play" and "You might like" are the browser's own work,
+from the published map and this server's `musicHistory`: no model call, and
+they change the moment a song is played. A song is suggested when it is among
+the closest songs of what the server plays, more so the more often that was
+played (`frontend/src/lib/songMap.ts`).
 
 #### Run now
 
@@ -242,8 +268,8 @@ request it was served for. Nothing is trained today. The data is shaped for:
   recording — to replace the hand-set weights in `match.score`.
 - **A fit ranker** — (request, track) → probability of 👍 — to replace the
   hand-set weights in `retrieve.rank`.
-- **A per-server taste vector** — the mean embedding of what a server
-  finishes and upvotes — as one more ranking term.
+- **A better idea of a server's taste** — what it finishes and upvotes, not
+  only what it starts (`catalog/taste.py` counts starts).
 
 A few hundred votes are needed before any of these beats the hand-set
 weights; until then the votes act directly, as described above.

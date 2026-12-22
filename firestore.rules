@@ -393,10 +393,11 @@ service cloud.firestore {
 
     // The catalog's songs, in pages: `index` names the pages, `p<n>` holds
     // them. Songs and what is known about them, never who asked for one or
-    // where (services/bot/src/jacky/state/catalog_tracks.py). Same access as
-    // the status above.
+    // where (services/bot/src/jacky/state/catalog_tracks.py). `map` and
+    // `m<n>` are the map of them (state/catalog_map.py). Same access as the
+    // status above.
     match /catalogTracks/{page} {
-      allow get: if page == 'index' || page.matches('^p[0-9]{1,8}$');
+      allow get: if page in ['index', 'map'] || page.matches('^[pm][0-9]{1,8}$');
       allow list: if false;
       allow write: if false;
     }

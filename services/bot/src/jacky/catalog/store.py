@@ -978,7 +978,7 @@ class Catalog:
     def _listing(self, limit: int) -> list[dict]:
         tracks = self._all(
             "SELECT id, title, artist, source, added_at, dead_at, plays, year, "
-            "release_date, duration, language, enriched_at FROM tracks "
+            "release_date, duration, language, about, enriched_at FROM tracks "
             "ORDER BY id DESC LIMIT ?", limit,
         )
         if not tracks:
@@ -1013,7 +1013,7 @@ class Catalog:
                 "language": t["language"],
                 "genres": tags.get((t["id"], "genre"), []),
                 "moods": tags.get((t["id"], "mood"), []),
-                "described": t["enriched_at"] is not None,
+                "described": t["enriched_at"] is not None, "about": t["about"],
                 "url": link["url"] if usable else "",
                 "thumbnail": link["thumbnail"] if usable else "",
                 "duration": (link["duration"] if usable else 0) or t["duration"] or 0,
@@ -1032,6 +1032,56 @@ class Catalog:
         its only links wrong). None — not [] — when it could not be read:
         the caller must not take a failure for an empty catalog."""
         return await self._call(self._listing, limit, default=None)
+
+    def _embedded(self, limit: int, embed_model: str) -> list[dict]:
+        rows = self._all(
+            "SELECT id, embedding, about_embedding, "
+            "(SELECT group_concat(tag, '|') FROM (SELECT tag FROM tags g "
+            "  WHERE g.track_id = t.id AND g.kind = 'genre' ORDER BY tag)) AS genres, "
+            "(SELECT group_concat(tag, '|') FROM (SELECT tag FROM tags g "
+            "  WHERE g.track_id = t.id AND g.kind = 'mood' ORDER BY tag)) AS moods "
+            "FROM tracks t WHERE embedding IS NOT NULL AND embed_model = ? "
+            "ORDER BY id DESC LIMIT ?", embed_model, limit,
+        )
+        out = []
+        for row in rows:
+            item: dict = {"id": row["id"]}
+            for kind in ("genres", "moods"):
+                item[kind] = row[kind].split("|") if row[kind] else []
+            for column in ("embedding", "about_embedding"):
+                item[column] = array.array("f", row[column] or b"")
+            out.append(item)
+        return out
+
+    async def embedded(self, limit: int, embed_model: str) -> list[dict] | None:
+        """The newest `limit` tracks that have an embedding made by
+        `embed_model`: {id, genres, moods, embedding, about_embedding}, for
+        the map (catalog/songmap.py). None when it could not be read."""
+        return await self._call(self._embedded, limit, embed_model, default=None)
+
+    def _played(self, plays: dict[str, int], embed_model: str) -> list[dict]:
+        out: dict[int, dict] = {}
+        for url, count in plays.items():
+            row = self._one(
+                "SELECT t.id, t.embedding, t.about_embedding FROM urls u "
+                "JOIN tracks t ON t.id = u.track_id WHERE u.url = ? "
+                "AND t.embedding IS NOT NULL AND t.embed_model = ?", url, embed_model,
+            )
+            if row is None:
+                continue
+            song = out.setdefault(row["id"], {
+                "id": row["id"], "plays": 0,
+                "embedding": array.array("f", row["embedding"]),
+                "about_embedding": array.array("f", row["about_embedding"] or b""),
+            })
+            song["plays"] += count
+        return list(out.values())
+
+    async def played(self, plays: dict[str, int], embed_model: str) -> list[dict]:
+        """{link: times played} as the songs behind the links, with their
+        embeddings, for catalog/taste.py. Links the catalog does not know,
+        and songs not described yet, are left out."""
+        return await self._call(self._played, plays, embed_model, default=[]) or []
 
     # ── numbers ──────────────────────────────────────────────────────────
 
