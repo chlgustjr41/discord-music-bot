@@ -67,7 +67,8 @@ repository's own rules passed.
 | `tests/config.test.ts` | the wiring itself; default deny; bot-only collections |
 | `tests/sessionCodes.test.ts` | `sessionCodes` — get yes, list and write no |
 | `tests/servers.test.ts` | `servers/{guildId}` — get, no list / create / delete, field-level update rules |
-| `tests/subcollections.test.ts` | `playlists`, `commandHistory`, `musicHistory`, `dragStats`, `memberStats`, `history`, and that nothing else exists |
+| `tests/subcollections.test.ts` | `playlists`, `commandHistory` (no access), `musicHistory`, `dragStats`, `memberStats`, `history`, and that nothing else exists |
+| `tests/catalogStatus.test.ts` | `catalogStatus` — read by name, never written; `catalogTracks` — no access at all |
 | `tests/serverOwners.test.ts` | `serverOwners` — private reads, activation, takeover and sabotage attempts |
 | `tests/unchanged.test.ts` | regression pins for `presence` and `users/{uid}/pinnedServers` |
 

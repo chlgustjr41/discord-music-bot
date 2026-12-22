@@ -21,7 +21,7 @@ Plugin source: `streamdeck-plugin/` · Bot API: `services/bot/src/jacky/api/cont
      (only `/control/*` is forwarded — `/health` stays private); service
      `http://bot:8080` (HTTP — TLS terminates at Cloudflare).
 3. **Enable the sidecar** — uncomment `COMPOSE_PROFILES=control` in `deploy/.env`.
-4. Redeploy the stack (`make up` on the VM). `docker compose ps` should show
+4. Redeploy the stack (`make up` on the host). `docker compose ps` should show
    `cloudflared` running; its logs print `Registered tunnel connection`.
 
 ### Failure signature: empty/missing tunnel token
@@ -269,8 +269,9 @@ Once signed in, their authentication persists across restarts and key changes.
   opened read as speech nobody understood.
 - Voice commands appear in the dashboard's Command History with a Voice badge,
   showing both what was heard and the action it ran — one row per action, all
-  carrying the same utterance. **Transcripts are stored in Firestore** and
-  readable by anyone with the session dashboard; the audio itself is never
+  carrying the same utterance. **Transcripts are stored in Firestore**, where
+  no client can read them, and are shown to members of the Discord server
+  who sign in on the dashboard; the audio itself is never
   written to disk on either the plugin or the server, and the transcript is
   never written to container logs.
 - **The same voice commands from the dashboard.** The session dashboard has

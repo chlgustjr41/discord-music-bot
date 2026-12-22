@@ -4,13 +4,31 @@ Discord music bot with a companion web dashboard for real-time playlist
 management. Users control playback from Discord (`j!` commands) or the web
 app — both stay in sync through Firestore.
 
-**Status: the v2 stability rewrite is in production** (GCP, since
-2026-07-04). Current operational state: [docs/STATUS.md](docs/STATUS.md).
+**Status: in production** on a home NAS since 2026-11-29 (v2, first released
+2026-07-04 on a cloud VM). Current operational state:
+[docs/STATUS.md](docs/STATUS.md).
+
+## What it does
+
+- **Plays music** in Discord voice from YouTube and SoundCloud, and looks for
+  the song's own recording rather than a cover or a live clip.
+- **Web dashboard** for the running session: queue, controls, search,
+  playlists, leaderboard. No account needed, only the session code.
+- **AI playlists** from a spoken request ("an upbeat K-pop playlist from the
+  last two years"), by voice key or the dashboard's AI Listen button
+  ([how](docs/architecture/AI-PLAYLISTS.md)).
+- **A song catalog** that remembers which link is the right one, describes
+  how songs sound, learns from 👍 / 👎, grows by itself, and draws a map of
+  similar songs ([how](docs/architecture/TRACK-CATALOG.md)).
+- **Hardware keys** for [Stream Deck](docs/streamdeck-control.md) and
+  [Logitech MX Creative Console](docs/creative-console-control.md).
+
+The AI features need an `OPENAI_API_KEY`; everything else works without one.
 
 ## Architecture
 
 Crash-only Docker Compose services on one host, none of which publishes a port. State lives in
-Firestore and a shared token volume — never in containers — so **any
+Firestore and small named volumes — never in containers — so **any
 container can be killed at any instant** and the system converges back:
 the bot rebuilds every live session from Firestore on startup and resumes
 tracks at position.
@@ -33,18 +51,22 @@ tracks at position.
 
 | Service | Role |
 |---------|------|
-| `services/bot` | Discord commands, voice, playback orchestration. Owns its Lavalink client (no wavelink, [ADR-0001](docs/architecture/decisions/0001-owned-lavalink-client.md)); stateless ([ADR-0003](docs/architecture/decisions/0003-crash-only-state.md)); zero watchdog code |
+| `services/bot` | Discord commands, voice, playback orchestration, the control API, AI playlists and the song catalog (one SQLite file, [ADR-0005](docs/architecture/decisions/0005-track-catalog.md)). Owns its Lavalink client (no wavelink, [ADR-0001](docs/architecture/decisions/0001-owned-lavalink-client.md)); stateless ([ADR-0003](docs/architecture/decisions/0003-crash-only-state.md)); zero watchdog code |
 | `services/lavalink` | Audio engine. Plugin version templated from `.env` (drift impossible); layered YouTube auth: client ordering + poToken + OAuth |
 | `services/token-minter` | Refreshes poToken/visitorData every 5.5h via pot-provider, pushes to Lavalink at runtime, persists for cold starts ([ADR-0004](docs/architecture/decisions/0004-bgutil-pot-provider.md)) |
 | `pot-provider` | Stock bgutil sidecar that solves YouTube's BotGuard attestation |
 | `services/guardian` | The supervisor: canary probe every 2 min → classify failures (playbooks F1–F9) → auto-restart through `socket-proxy` → Discord webhook alerts with the exact fix command |
 | `socket-proxy` | Filtering proxy in front of the Docker socket: guardian may list and restart containers, and nothing else |
 | `cipher` | yt-cipher sidecar: runs YouTube's player JavaScript to compute stream signatures, so player updates do not break playback |
-| `cloudflared` | Outbound Cloudflare tunnel carrying the Stream Deck / Creative Console control API (opt-in profile `control`) |
+| `cloudflared` | Outbound Cloudflare tunnel carrying the control API: hardware keys, AI Listen, and the dashboard's members-only sections (opt-in profile `control`) |
 
 **Docs:** [Architecture](docs/architecture/ARCHITECTURE.md) ·
+[Track catalog](docs/architecture/TRACK-CATALOG.md) ·
+[AI playlists](docs/architecture/AI-PLAYLISTS.md) ·
 [Runbook (F1–F9)](docs/operations/RUNBOOK.md) ·
 [Deployment](docs/operations/DEPLOYMENT.md) ·
+[NAS setup](docs/operations/NAS-SETUP.md) ·
+[Dashboard deployment](PRODUCTION.md) ·
 [Status](docs/STATUS.md) ·
 [ADRs](docs/architecture/decisions/) ·
 [Roadmap](docs/roadmap/FUTURE.md)
@@ -62,7 +84,9 @@ make up
 
 Day-2 operations: `make help` lists everything —
 `deploy` (pull + rebuild), `logs s=<svc>`, `restart s=<svc>`,
-`reauth` (YouTube OAuth device flow, playbook F2), `test`, `lint`.
+`reauth` (YouTube OAuth device flow, playbook F2), `test`, `lint`,
+`lock` (re-pin the Python packages), `eval-search` (score the catalog's
+search). The web dashboard is deployed separately: [PRODUCTION.md](PRODUCTION.md).
 
 ## Bot Commands
 
@@ -76,7 +100,8 @@ web app (Google sign-in) before commands work.
 | `j!skip` — next track | `j!move <from> <to>` | `j!history` — recent sessions |
 | `j!stop` — disconnect, end session | `j!shuffle` | `j!session` — show dashboard code |
 | `j!volume <0-100>` · `j!loop` — off→track→queue | | `j!start` — join voice, mint a session code |
-| `j!nowplaying` · `j!reset` — rebuild the voice session, queue preserved | | |
+| `j!nowplaying` · `j!reset` — rebuild the voice session, queue preserved | | `j!status` — bot and audio health |
+| | | `j!unlink` — revoke your Stream Deck and dashboard sign-ins |
 
 Local audio nodes (`j!localnode …`) are not part of v2 yet — see
 [FUTURE.md](docs/roadmap/FUTURE.md); the `NodeProvider` seam for them
@@ -87,14 +112,22 @@ already exists.
 Joining voice generates a 6-character session code (also shown in the
 bot's nickname). Anyone with the code can: see now-playing with live
 progress and seek, control playback, search YouTube and queue tracks,
-drag-to-reorder the queue, manage playlists, and view command/music
-history. The dashboard talks only to Firestore; the bot's snapshot
-listener translates doc changes into player actions.
+drag-to-reorder the queue, manage playlists, rate the playing track, give
+voice commands, and view the music history and leaderboard.
+
+Some sections are **for members of the Discord server only** and ask for a
+Discord sign-in when opened: the catalog's songs, their map and the
+suggestions drawn from them, the Command History, and the Log.
+
+Queue and playback go through Firestore: the bot's snapshot listener
+translates document changes into player actions. Voice commands and the
+members-only sections ask the bot directly, through the tunnel, because
+Firestore cannot check who is in a Discord server.
 
 ## Development
 
 ```bash
-# Unit tests + lint for all three Python services (92 tests)
+# Unit tests + lint for all three Python services
 make test && make lint
 
 # Single service, editable install
@@ -102,10 +135,15 @@ cd services/bot && pip install -e ".[dev]" && pytest
 
 # Frontend (React + Vite)
 cd frontend && npm install && npm run dev
+npx tsc -b && npx vitest run
 
+# Firestore rules, against the local emulator (needs Java)
+cd firestore-tests && npm install && npm test
 ```
 
-CI runs ruff + pytest + image builds per service on every PR, plus a
+CI runs ruff, pytest and image builds on every PR and every push to
+`master`. The dashboard's tests and the rules tests are **not** in CI yet:
+run them before deploying either. PRs that touch the services also get a
 compose-based integration smoke (Lavalink boot, synthetic + real token
 injection, guardian boot). A daily scheduled run doubles as the live
 YouTube mint canary.
@@ -115,18 +153,23 @@ YouTube mint canary.
 ```
 discord-music-bot/
 ├── services/            # v2 production services (see table above)
-│   ├── bot/src/jacky/   #   audio/ (node, player, voice) · state/ (repos, listener)
-│   │                    #   commands/ (cogs) · core/ (bot wiring, health, runtime)
+│   ├── bot/src/jacky/   #   audio/ (node, player, finding the right recording)
+│   │                    #   api/ (control API, sign-in, members-only data, OpenAI)
+│   │                    #   catalog/ (songs: store, describe, search, grow, map)
+│   │                    #   state/ (repos, listeners) · commands/ (cogs) · core/ (wiring)
+│   ├── bot/evals/       #   test set for the catalog's search
 │   ├── guardian/src/guardian/  # probe / classify / act / alert / monitor / watcher
 │   ├── token-minter/src/minter/
 │   └── lavalink/        # application.yml.tmpl + entrypoint (env-templated)
 ├── deploy/              # docker-compose.yml + .env contract (secrets live on the host)
 │   └── nas/             #   host firewall for a home server (docs/operations/NAS-SETUP.md)
+├── streamdeck-plugin/   # Stream Deck keys (TypeScript)
+├── creative-console-plugin/  # Logitech MX Creative Console keys (C#)
 ├── docs/                # architecture, ADRs, runbook, deployment, status, roadmap
 ├── frontend/            # React dashboard (Firebase Hosting)
 ├── firestore.rules      # What the dashboard may read and write
 ├── firestore-tests/     # Emulator tests for those rules
-├── scripts/             # reauth-v2.sh (OAuth device flow)
+├── scripts/             # reauth-v2.sh (OAuth device flow), lock-deps.sh (pins)
 └── bot/                 # LEGACY v1 — reference only; its compose file and deploy scripts are removed
 ```
 
@@ -139,9 +182,19 @@ discord-music-bot (database)
 │   ├── sessionCode, currentTrack, queue[], isPlaying, isPaused
 │   ├── loopMode, volume, voiceChannelId, textChannelId, seekPosition
 │   ├── searchQuery → searchResults[] (dashboard search round-trip)
-│   └── playlists/{name} · musicHistory/ · commandHistory/ (bot only) · history/
+│   ├── trackVote → trackFeedback (👍 / 👎 round-trip)
+│   ├── playlists/{name} · aiPlaylists/{name} · aiBuilds/ · musicHistory/
+│   ├── history/ · dragStats/ · memberStats/ · growKeywords/ · catalogRuns/
+│   └── commandHistory/          # no client access: the bot serves it to members
+├── catalogStatus/{global|jobs}  # the catalog's size and schedule; names no song
+├── presence/{code}/participants # who is looking at a dashboard
+├── users/{uid}/pinnedServers    # "My Servers"
+├── controlTokens/               # sign-ins, hashed; bot only
 └── serverOwners/{serverId}      # activation records (isActive)
 ```
+
+The songs themselves are not in Firestore: they live in the bot's catalog
+file. `firestore.rules` is the authority on who may read and write what.
 
 ## License
 

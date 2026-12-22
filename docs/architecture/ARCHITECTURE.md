@@ -15,8 +15,8 @@ token volume). Recovery is always "restart," never choreography.
 One host running Docker Compose, plus three cloud services that are not ours
 to run: Discord, Firestore/Firebase Hosting, and Cloudflare. Durable state
 lives outside the containers, in Firestore (queues, player state, playlists,
-session codes, control tokens) and one small named volume (the current
-YouTube token).
+session codes, control tokens) and in named volumes: the current YouTube
+token, and the bot's song catalog.
 
 ```
    people                         cloud                              the host (Docker Compose)
@@ -38,8 +38,10 @@ YouTube token).
 ```
 
 Nothing listens for inbound connections. The bot dials Discord, the tunnel
-dials Cloudflare, and the dashboard never talks to the host at all: it writes
-to Firestore and the bot reacts.
+dials Cloudflare, and the dashboard controls playback by writing to Firestore,
+where the bot reacts. For what Firestore cannot do — voice commands, and data
+only members of a server may see — the dashboard calls the bot's control API
+through the same tunnel.
 
 ### What each part is for
 
@@ -53,9 +55,9 @@ to Firestore and the bot reacts.
 | **token-minter** | Every 5.5 hours asks pot-provider for a fresh token, pushes it into the running Lavalink, and saves it to a volume for cold starts. | Tokens expire after about six hours. Without a scheduler, playback would stop a few hours after every start. |
 | **guardian** | A watchdog outside the things it watches. Every two minutes it checks that Lavalink can find a track, that the bot answers, and that a "playing" position is really moving. It classifies failures (playbooks F1 to F9), restarts what a restart can fix, and alerts the operator with the fix when a human is needed. | A hung process cannot report that it is hung, and failures happen when nobody is looking. |
 | **socket-proxy** | Sits between guardian and Docker and permits exactly two requests: list containers, restart a container. | Restart ability normally means full control of Docker, which is root on the host. On a home server the host holds personal files, so guardian gets only the two calls it uses. |
-| **cloudflared** | Keeps an outbound tunnel to Cloudflare, through which `https://control.<domain>/control/*` reaches the bot. | The Stream Deck and Creative Console can reach the bot from anywhere without a forwarded port, and without the host's address being visible. |
-| **Firestore** (cloud) | The single source of truth, shared by the bot and the dashboard. | The dashboard and the bot never need a direct connection, and any container can die without losing the queue. |
-| **Web dashboard** (React on Firebase Hosting) | Shows and controls a session for anyone who has its code. "My Servers" and activation use Google sign-in. | Gives people a queue and controls without Discord commands, with nothing to install and no account for guests. |
+| **cloudflared** | Keeps an outbound tunnel to Cloudflare, through which `https://control.<domain>/control/*` reaches the bot. | The hardware keys and the dashboard's voice and members-only sections can reach the bot from anywhere without a forwarded port, and without the host's address being visible. |
+| **Firestore** (cloud) | The single source of truth, shared by the bot and the dashboard. | Queue and playback need no direct connection between dashboard and bot, and any container can die without losing the queue. |
+| **Web dashboard** (React on Firebase Hosting) | Shows and controls a session for anyone who has its code. "My Servers" and activation use Google sign-in; the members-only sections use Discord sign-in. | Gives people a queue and controls without Discord commands, with nothing to install and no account for guests. |
 | **Hardware plugins** | Physical keys for play/pause, skip, volume, summon, playlists, "post to Discord", and a voice-command key. They sign in with Discord and call the control API. | Control without switching windows. The voice key sends a short recording to the bot, which transcribes it and may only run commands from a fixed list. |
 | **Host firewall rule** (`deploy/nas/egress-firewall.sh`) | Lets the containers reach the internet and each other, and nothing on a private address. | The stack fetches media on behalf of anyone who can queue a track. On a home network that must never include the router or other devices. |
 
@@ -102,7 +104,7 @@ to Firestore and the bot reacts.
 
 - Client order is tuned for hard-to-please addresses (`MUSIC` search-only,
   `TVHTML5_SIMPLY` first for playback, then `WEB`, `WEBEMBEDDED`,
-  `ANDROID_VR`, `TV` carrying OAuth).
+  `TV` carrying OAuth, `ANDROID_VR`).
 - The plugin version is declared in **exactly one place** (`.env`) and
   templated into `application.yml` at container start, and the jar's checksum
   is verified on every boot.
@@ -136,7 +138,7 @@ module each:
 ## Data Flow
 
 **Playback (happy path):**
-1. `/play` (or a dashboard command doc) → bot resolves the request
+1. `j!play` (or a dashboard command doc) → bot resolves the request
 2. Bot asks Lavalink to load the track; youtube-source hits YouTube carrying poToken + OAuth + client ordering
 3. Bot writes queue/player state to **Firestore first**, then instructs Lavalink to play — Firestore is the source of truth; containers hold only caches
 4. Track-end events arrive over the owned WebSocket → bot pops the next track from Firestore
