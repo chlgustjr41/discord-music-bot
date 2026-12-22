@@ -57,6 +57,8 @@ class PlaylistQuery:
     # The request turns on something a list of songs cannot know: today's
     # charts, what is trending. Then the web is asked, not the catalog.
     needs_web: bool = False
+    # "female" or "male" when the request is for one of them ("girl groups").
+    performer: str = ""
     criteria: tuple[str, ...] = field(default=())   # for people and the picker
 
     @property
@@ -69,6 +71,16 @@ class PlaylistQuery:
     @property
     def has_hard_filters(self) -> bool:
         return bool(self.artists or self.date_from or self.date_to or self.languages)
+
+    def filters(self) -> dict:
+        """What the request was read as — for the playlist's record."""
+        return {
+            "artists": list(self.artists), "excludeArtists": list(self.exclude_artists),
+            "dateFrom": self.date_from, "dateTo": self.date_to,
+            "genres": list(self.genres), "moods": list(self.moods),
+            "languages": list(self.languages), "vibe": self.vibe,
+            "performer": self.performer,
+        }
 
     def text(self, topic: str = "") -> str:
         """The request as one line — what is embedded and compared with the

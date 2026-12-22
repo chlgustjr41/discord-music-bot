@@ -191,6 +191,8 @@ export interface AiPlaylist {
   effort?: AiEffort;
   // The model tier chosen for it ("" = the bot's default model).
   model?: string;
+  // Why it holds fewer songs than were asked for; "" or absent when it does not.
+  shortfall?: string;
   // How it was made. Absent on playlists built before the record existed.
   basis?: AiOrigin[];
   log?: AiLogEntry[];
@@ -199,6 +201,7 @@ export interface AiPlaylist {
     found: number;
     picked: number;
     skipped: number;
+    rejected?: number; // candidates that did not meet the request
     seconds: number;
   };
 }
@@ -221,6 +224,7 @@ export interface AiCatalogFilters {
   moods?: string[];
   languages?: string[];
   vibe?: string;
+  performer?: "" | "female" | "male";
 }
 
 // One step of a build, as the bot recorded it (BuildProgress.record in
@@ -239,6 +243,27 @@ export type AiLogEntry =
       title: string;
       summary: string;
       corrections?: { heard: string; meant: string }[];
+    }
+  | {
+      t: number;
+      // The conditions read from everything the user said. `checks` are those
+      // every song is held to in code; the rest is the AI's judgement.
+      kind: "conditions";
+      filters: AiCatalogFilters;
+      criteria?: string[];
+      checks: string[];
+      fresh: boolean; // about time: never answered from an earlier search
+    }
+  | {
+      t: number;
+      // How the checks went, once the songs were chosen.
+      kind: "check";
+      rules: string[];
+      passed: number;
+      rejected: Record<string, number>; // reason -> songs
+      confirmed: number; // release dates confirmed by a music store
+      missing: number; // songs fewer than asked for
+      note: string; // why, "" when none are missing
     }
   | { t: number; kind: "taste"; tracks: number }
   | {
@@ -294,13 +319,26 @@ export type AiLogEntry =
       reason?: string; // the model's few words on why it suggested this song
       track: AiBuildSong;
       how: "title+artist" | "title" | "artist" | "remembered";
+      released?: string; // YYYY[-MM[-DD]], "" when unknown
     }
   | {
       t: number;
       kind: "skip";
       candidate: AiBuildSong;
       reason?: string;
-      why: "no-match" | "lookup-failed" | "duplicate";
+      why:
+        | "no-match"
+        | "lookup-failed"
+        | "duplicate"
+        // It did not meet the request (services/bot/src/jacky/playlist_guard.py).
+        | "date"
+        | "no-date"
+        | "unreleased"
+        | "artist"
+        | "excluded"
+        | "performer"
+        | "language";
+      detail?: string; // what was found instead: "released 2018-06-15"
     };
 
 // Live progress of the AI playlist being built right now
@@ -347,6 +385,8 @@ export interface AiBuild {
   considering: AiBuildSong[]; // being looked up on YouTube at this moment
   picked: (AiBuildSong & { thumbnail: string })[];
   skipped: number; // candidates with no acceptable match
+  rejected?: number; // candidates that did not meet the request
+  shortfall?: string; // why there are fewer songs than asked for
   name: string; // the saved playlist's name, once done
   queued: boolean;
   error: string;

@@ -87,6 +87,46 @@ describe("AiBuildRecord", () => {
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
   });
 
+  it("shows the conditions, how the checks went, and why a song was left out", () => {
+    const log: AiLogEntry[] = [
+      {
+        t: 1,
+        kind: "conditions",
+        filters: { dateFrom: "2026-06-22", dateTo: "2026-12-22", performer: "female" },
+        checks: ["Released from 2026-06-22 to 2026-12-22"],
+        fresh: true,
+      },
+      ...WEB_LOG,
+      {
+        t: 8,
+        kind: "skip",
+        candidate: { title: "DDU-DU DDU-DU", artist: "BLACKPINK" },
+        why: "date",
+        detail: "released 2018-06-15",
+      },
+      {
+        t: 9,
+        kind: "check",
+        rules: ["Released from 2026-06-22 to 2026-12-22"],
+        passed: 12,
+        rejected: { date: 8, artist: 1 },
+        confirmed: 10,
+        missing: 8,
+        note: "Left out: 8 released outside the period asked for.",
+      },
+    ];
+    render(<AiBuildRecord playlist={playlist({ log })} />);
+    expect(screen.getByText("Released: 2026-06-22 to 2026-12-22")).toBeInTheDocument();
+    expect(screen.getByText("Performed by: female artists")).toBeInTheDocument();
+    expect(screen.getByText(/songs from earlier searches were not reused/)).toBeInTheDocument();
+    expect(
+      screen.getByText("outside the period asked for (released 2018-06-15)"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/12 passed, 9 did not fit and were left out/)).toHaveTextContent(
+      "A music store confirmed 10 of the release dates.",
+    );
+  });
+
   it("opens with what the user was heard to say", () => {
     render(<AiBuildRecord playlist={playlist()} />);
     expect(screen.getByText(/You said:/).parentElement).toHaveTextContent(
@@ -347,6 +387,23 @@ describe("AiPlaylists", () => {
     render(<AiPlaylists serverId="1" />);
     fireEvent.click(screen.getByRole("button", { name: /AI Playlists/ }));
   }
+
+  it("says on the row itself when a playlist came out short, and only then", () => {
+    store.docs = [
+      {
+        id: "New",
+        data: () =>
+          playlist({ requestedCount: 20, shortfall: "Left out: 8 without a matching video." }),
+      },
+      { id: "Full", data: () => playlist({ requestedCount: 1, shortfall: "" }) },
+    ];
+    open();
+    expect(screen.getByText(/1 of 20 tracks/)).toBeInTheDocument();
+    expect(
+      screen.getByText("Came out short. Left out: 8 without a matching video."),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText(/came out short/i)).toHaveLength(1);
+  });
 
   it("keeps the origin tag off the row until the record is opened", () => {
     open();

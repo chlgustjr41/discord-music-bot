@@ -631,7 +631,10 @@ async def test_no_answer_from_the_catalog_means_a_search_as_before(
 async def test_a_thorough_request_always_searches(builder, service, sid, guild_id):
     builder.librarian.answer = _answer([1, 2, 3, 4, 5, 6, 7])
     await builder.build(guild_id, _create(effort="thorough"))
-    assert builder.librarian.calls == [] and len(builder.curator.calls) == 1
+    # The catalog may give half of it; the rest is a real search's.
+    assert len(builder.curator.calls) == 1
+    numbers = [int(t["title"].split()[1]) for t in _saved(service.repo, sid)["tracks"]]
+    assert len(numbers) == 5 and sum(n < 200 for n in numbers) == 2
 
 
 async def test_a_topic_with_a_fresh_pool_is_served_from_it_not_the_catalog(

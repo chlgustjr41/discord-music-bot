@@ -435,7 +435,18 @@ export function DreamCloud({
               </p>
               {/* The bubble's last word: the AI's own summary of how it
                   chose. Real text, so it is read out with the rest. */}
-              {build.status === "done" && build.note && (
+              {build.status === "done" && build.shortfall && (
+                <p className="flex max-w-[92%] items-start gap-1 text-xs text-foreground">
+                  <AlertTriangle
+                    aria-hidden="true"
+                    className="mt-0.5 h-3 w-3 shrink-0 text-chart-3"
+                  />
+                  <span className="line-clamp-3">
+                    {build.picked.length} of {build.requestedCount} songs. {build.shortfall}
+                  </span>
+                </p>
+              )}
+              {build.status === "done" && build.note && !build.shortfall && (
                 <p className="line-clamp-4 max-w-[92%] text-xs italic text-muted-foreground">
                   “{build.note}”
                 </p>

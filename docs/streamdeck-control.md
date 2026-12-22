@@ -167,13 +167,16 @@ Once signed in, their authentication persists across restarts and key changes.
   - Works in every Voice-key language. Set the key's language to Korean and
     the request is transcribed in Korean, searched in Korean sources, and the
     playlist is named in Korean.
-  - Songs are pooled per topic, so asking for the same topic again is usually
-    free and draws the songs you have heard least. A pool is topped up with a
-    fresh search when it is a week old, after three playlists, or when it is
-    too small for the size asked for.
+  - Asking again in the same words is usually free and draws the songs you
+    have heard least; that list is topped up with a fresh search when it is a
+    week old, after three playlists, or when it is too small. A request about
+    time ("the last six months", "recent", "2010s") is always searched anew.
+  - Every song is checked against what you said — release date, artists,
+    female or male performers, language — and replaced when it fails. If too
+    few fit, the playlist is still made, and says it came out short and why.
   - **Cost and limits:** about $0.01–0.02 per web search, capped by
     `AI_PLAYLIST_DAILY_SEARCHES` (default 20 per server per day). When the cap
-    is reached, topics that already have a pool still work. One build runs
+    is reached, requests that already have a list still work, and the song catalog is used. One build runs
     per server at a time. `OPENAI_PLAYLIST_MODEL` picks the model (default
     `gpt-4o-mini`).
 
