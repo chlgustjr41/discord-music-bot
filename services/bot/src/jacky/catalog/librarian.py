@@ -52,6 +52,7 @@ class CatalogAnswer:
     considered: int = 0     # how many the model was shown
     query: PlaylistQuery | None = None
     taste: int = 0          # songs this server plays that nudged the order
+    model: str = ""         # the model that chose, "" when none was asked to
 
     def filters(self) -> dict:
         """What the request was read as — for the playlist's record."""
@@ -125,13 +126,16 @@ class Librarian:
         if len(shortlist) < (1 if partial else want):
             return CatalogAnswer(THIN, size=size, matched=matched, query=query)
         try:
-            picks, note = await self.picker.pick(
+            picks, note, answered_by = await self.picker.pick(
                 topic=topic, prompt=prompt, criteria=query.criteria,
                 shortlist=shortlist, want=want, model=model,
             )
         except ModelError as exc:
             log.warning("catalog pick failed (%s)", exc)
-            return CatalogAnswer(FAILED, size=size, matched=matched, query=query)
+            return CatalogAnswer(
+                FAILED, size=size, matched=matched, query=query,
+                model=model or getattr(self.picker, "model", ""),
+            )
         return CatalogAnswer(
             PICKED,
             picks=[
@@ -141,6 +145,7 @@ class Librarian:
             ],
             note=note, criteria=query.criteria, size=size, matched=matched,
             considered=len(shortlist), query=query, taste=played,
+            model=answered_by,
         )
 
     async def _add_taste(self, server_id: str, rows: list[dict]) -> int:

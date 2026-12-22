@@ -485,10 +485,10 @@ class PlaylistPicker:
     async def pick(
         self, *, topic: str, prompt: str, criteria: Sequence[str],
         shortlist: Sequence[dict], want: int, model: str | None = None,
-    ) -> tuple[list[tuple[int, str]], str]:
+    ) -> tuple[list[tuple[int, str]], str, str]:
         """Choose up to `want` songs from `shortlist` (rows with artist,
         title, year, genres, moods, language). Returns ([(position,
-        reason)], note). `model` runs this call on a tier model instead; if
+        reason)], note, the model that answered). `model` runs this call on a tier model instead; if
         the API refuses it, the default model answers."""
         lines = [shortlist_line(n, row) for n, row in enumerate(shortlist, 1)]
         user = f"Request: a playlist of {_clip(topic)}."
@@ -516,5 +516,5 @@ class PlaylistPicker:
                 if refused and attempt + 1 < len(models):
                     continue
                 raise
-            return parse_picks(parsed, len(lines), want)
+            return (*parse_picks(parsed, len(lines), want), model_id)
         raise ModelError("model call failed")

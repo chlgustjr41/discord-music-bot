@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
 import { OriginBadge } from "./AiOrigin";
-import type { AiCatalogFilters, AiLogEntry, AiPlaylist } from "../types";
+import { tookText } from "../lib/aiBuild";
+import type { AiCatalogFilters, AiLogEntry, AiPlaylist, AiStageTiming } from "../types";
 
 type Pick = Extract<AiLogEntry, { kind: "pick" }>;
 type Skip = Extract<AiLogEntry, { kind: "skip" }>;
@@ -207,6 +208,124 @@ function SearchTrail({
   );
 }
 
+const STAGE_LABEL: Record<AiStageTiming["stage"], string> = {
+  history: "Reading the play history",
+  understand: "Understanding the request",
+  conditions: "Reading the conditions",
+  catalog: "Choosing from the song catalog",
+  search: "Searching the web",
+  pick: "Checking songs and finding them on YouTube",
+};
+
+const EFFORT_NAME: Record<string, string> = {
+  quick: "Quick",
+  balanced: "Balanced",
+  thorough: "Thorough",
+};
+
+interface SettingsRow extends Omit<AiStageTiming, "seconds"> {
+  seconds?: number; // absent when it was not measured
+}
+
+/** The table's rows. A playlist made before stages were timed still knows
+ *  which model and effort each of its web searches used. */
+function settingsRows(playlist: AiPlaylist, log: AiLogEntry[]): SettingsRow[] {
+  if (Array.isArray(playlist.timing)) return playlist.timing;
+  return log.flatMap((e) =>
+    e.kind === "search" && (e.model || e.effort)
+      ? [{ stage: "search" as const, model: e.model ?? "", tier: e.tier, effort: e.effort,
+           fellBack: e.fellBack, searches: e.searches }]
+      : [],
+  );
+}
+
+function modelCell(row: SettingsRow): ReactNode {
+  if (!row.model) return row.stage === "pick" || row.stage === "history" ? "No AI" : "—";
+  const tier = row.tier ? TIER_LABEL[row.tier] : undefined;
+  return (
+    <>
+      {tier && !row.fellBack ? `${tier} ` : ""}
+      <span className={tier && !row.fellBack ? "text-muted-foreground" : ""}>{row.model}</span>
+      {tier && row.fellBack && (
+        <span className="block text-muted-foreground">{tier} was not available</span>
+      )}
+    </>
+  );
+}
+
+function effortCell(row: SettingsRow): ReactNode {
+  if (!row.model && !row.effort) return "—";
+  return (
+    <>
+      {(row.effort && EFFORT_NAME[row.effort]) || "Model default"}
+      {row.thinking && (
+        <span className="block text-muted-foreground">thinking: {row.thinking}</span>
+      )}
+    </>
+  );
+}
+
+/** What each step ran on and how long it took, with the total. */
+function SettingsTable({ playlist, log }: { playlist: AiPlaylist; log: AiLogEntry[] }) {
+  const rows = settingsRows(playlist, log);
+  if (rows.length === 0) return null;
+  const total = playlist.stats?.seconds;
+  const measured = Array.isArray(playlist.timing);
+  // Saving, and the small steps between the measured ones: shown, so that
+  // the column adds up to its total.
+  const rest =
+    measured && total !== undefined
+      ? total - rows.reduce((sum, row) => sum + (row.seconds ?? 0), 0)
+      : 0;
+  const cell = "py-1 pr-3 align-top [overflow-wrap:anywhere]";
+  const time = "whitespace-nowrap py-1 text-right align-top tabular-nums";
+  return (
+    <table className="w-full text-left text-xs text-foreground">
+      <caption className="pb-1 text-left font-medium">Settings and time</caption>
+      <thead className="text-muted-foreground">
+        <tr className="border-b border-border">
+          <th scope="col" className={`${cell} font-medium`}>Step</th>
+          <th scope="col" className={`${cell} font-medium`}>Model</th>
+          <th scope="col" className={`${cell} font-medium`}>Effort</th>
+          <th scope="col" className={`${time} font-medium`}>Time</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((row, i) => (
+          <tr key={i} className="border-b border-border/50">
+            <th scope="row" className={`${cell} font-normal`}>
+              {STAGE_LABEL[row.stage] ?? row.stage}
+              {row.searches ? ` (${row.searches} ${row.searches === 1 ? "search" : "searches"})` : ""}
+              {row.failed && <span className="block text-muted-foreground">did not succeed</span>}
+            </th>
+            <td className={cell}>{modelCell(row)}</td>
+            <td className={cell}>{effortCell(row)}</td>
+            <td className={time}>
+              {row.seconds === undefined ? "not measured" : tookText(row.seconds)}
+            </td>
+          </tr>
+        ))}
+        {rest >= 0.1 && (
+          <tr className="border-b border-border/50">
+            <th scope="row" className={`${cell} font-normal`}>Everything else</th>
+            <td className={cell}>No AI</td>
+            <td className={cell}>—</td>
+            <td className={time}>{tookText(rest)}</td>
+          </tr>
+        )}
+      </tbody>
+      {total !== undefined && (
+        <tfoot>
+          <tr className="font-medium">
+            <th scope="row" colSpan={3} className={`${cell} font-medium`}>Total</th>
+            <td className={time}>{tookText(total)}</td>
+          </tr>
+        </tfoot>
+      )}
+    </table>
+  );
+}
+
 function Step({ badge, children }: { badge: ReactNode; children: ReactNode }) {
   return (
     <li className="space-y-1">
@@ -219,7 +338,8 @@ function Step({ badge, children }: { badge: ReactNode; children: ReactNode }) {
 /**
  * How one AI playlist was made, from the record the bot saved with it.
  *
- * It opens with what the user was heard to say. Then two parts. First, WHERE the songs came from — each source under its own
+ * It opens with what the user was heard to say, and a table of the model,
+ * effort and time of each step. Then two parts. First, WHERE the songs came from — each source under its own
  * label (play history, web search, earlier web search), with what was
  * searched, which sites were read and the model's note on how it chose.
  * Then every candidate in the order it was considered, with the YouTube
@@ -249,6 +369,7 @@ export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
           <span className="text-muted-foreground">You said: </span>“{playlist.prompt}”
         </p>
       )}
+      <SettingsTable playlist={playlist} log={log} />
       <ol className="space-y-3">
         {steps.map((e, i) => {
           switch (e.kind) {
@@ -455,7 +576,8 @@ export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
           {stats.picked} picked
           {decisions.length > 0 ? ` of ${decisions.length} considered` : ""}
           {stats.skipped > 0 ? ` · ${stats.skipped} had no match` : ""}
-          {stats.rejected ? ` · ${stats.rejected} did not fit the request` : ""} · took {stats.seconds} s
+          {stats.rejected ? ` · ${stats.rejected} did not fit the request` : ""} · took{" "}
+          {tookText(stats.seconds)}
         </p>
       )}
     </div>

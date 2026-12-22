@@ -215,6 +215,44 @@ describe("AiBuildRecord", () => {
     ]);
   });
 
+  const cells = () =>
+    within(screen.getByRole("table", { name: "Settings and time" }))
+      .getAllByRole("row")
+      .map((row) => Array.from(row.children, (c) => c.textContent));
+
+  it("shows the model, effort and time of every step in one table that adds up", () => {
+    const timing: AiPlaylist["timing"] = [
+      { stage: "understand", seconds: 1.2, model: "gpt-4o-mini" },
+      { stage: "catalog", seconds: 0.3, model: "" },
+      { stage: "search", seconds: 61.5, model: "gpt-6.2-sol", tier: "sol", effort: "thorough",
+        thinking: "high", searches: 3, fellBack: false },
+      { stage: "search", seconds: 9, model: "gpt-4o-mini", tier: "sol", effort: "thorough",
+        thinking: "", searches: 1, fellBack: true },
+      { stage: "pick", seconds: 7, model: "" },
+    ];
+    const stats = { searched: true, found: 64, picked: 2, skipped: 1, seconds: 80 };
+    render(<AiBuildRecord playlist={playlist({ timing, stats })} />);
+    expect(cells()).toEqual([
+      ["Step", "Model", "Effort", "Time"],
+      ["Understanding the request", "gpt-4o-mini", "Model default", "1.2 s"],
+      ["Choosing from the song catalog", "—", "—", "0.3 s"],
+      ["Searching the web (3 searches)", "Sol gpt-6.2-sol", "Thoroughthinking: high", "1 min 2 s"],
+      ["Searching the web (1 search)", "gpt-4o-miniSol was not available", "Thorough", "9 s"],
+      ["Checking songs and finding them on YouTube", "No AI", "—", "7 s"],
+      ["Everything else", "No AI", "—", "1 s"],
+      ["Total", "1 min 20 s"],
+    ]);
+  });
+
+  it("shows what an older playlist recorded, without inventing times", () => {
+    render(<AiBuildRecord playlist={playlist()} />);
+    expect(cells()).toEqual([
+      ["Step", "Model", "Effort", "Time"],
+      ["Searching the web (3 searches)", "Astra gpt-6.3-astra", "Thorough", "not measured"],
+      ["Total", "8.4 s"],
+    ]);
+  });
+
   it("lists every candidate in order with the decision in words", () => {
     render(<AiBuildRecord playlist={playlist()} />);
     const list = screen.getByText("Songs considered, in order (3)").nextElementSibling!;

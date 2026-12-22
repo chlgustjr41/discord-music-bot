@@ -92,6 +92,25 @@ search vouches for are looked up in the music store, and kept in the
 catalog. A store that refuses is not asked again in that build. Songs for a
 period are taken from all of it in turn, not only its newest weeks.
 
+### Time and settings
+
+The saved playlist's `timing` has one entry per stage, in order:
+`history`, `understand`, `conditions`, `catalog`, `search` (one per search
+call), `pick`. Each holds its `seconds`, the `model` that actually answered
+("" when none was used) and, where they apply, the `tier` chosen, whether it
+`fellBack` to the default model, the search `effort`, how hard the model was
+told to think (`thinking`), the web `searches` made, and `failed`.
+
+Stages do not overlap. `pick` is the guard's checks, the music store and
+YouTube, all its turns added up. `stats.seconds` is the whole build, from the
+request being accepted to the playlist being saved; it does not include
+recording and transcribing the voice request, or queueing the songs. The dashboard
+shows all of this as a table at the top of "How it was made", with whatever
+the stages do not cover as "Everything else". Playlists saved before this
+show the model and effort of their web searches, and the total only. The
+bot's own log has one line per build, also for one that failed, without the
+topic.
+
 ### When there are not enough songs
 
 In order: the catalog's other matching songs, then **one** more web search.
