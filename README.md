@@ -139,7 +139,7 @@ discord-music-bot (database)
 │   ├── sessionCode, currentTrack, queue[], isPlaying, isPaused
 │   ├── loopMode, volume, voiceChannelId, textChannelId, seekPosition
 │   ├── searchQuery → searchResults[] (dashboard search round-trip)
-│   └── playlists/{name} · musicHistory/ · commandHistory/ · history/
+│   └── playlists/{name} · musicHistory/ · commandHistory/ (bot only) · history/
 └── serverOwners/{serverId}      # activation records (isActive)
 ```
 

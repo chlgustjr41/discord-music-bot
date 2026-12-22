@@ -415,8 +415,9 @@ async def test_the_dashboard_is_shown_the_catalog_and_its_schedule(catalog):
     assert await publisher.job() == STATUS_EVERY_S
     [status] = repo.status
     assert (status["songs"], status["playable"], status["grown"]) == (3, 1, 2)
-    assert status["addedLately"] == 3 and len(status["recent"]) == 3
-    assert status["recent"][0] == {"title": "Blueming", "artist": "IU"}
+    # Anyone can read this document, so it names no song.
+    assert status["addedLately"] == 3 and status["recent"] == []
+    assert "Blueming" not in str(status)
     assert status["schedule"] == {
         "keywordsEnabled": True, "intervalHours": 168, "dailySearches": 2,
         "searchesToday": 0, "perServerLimit": PER_SERVER,

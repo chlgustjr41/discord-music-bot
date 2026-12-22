@@ -320,3 +320,14 @@ async def test_a_new_session_publishes_the_address(service, sid, guild_id):
     await service.begin_session(guild, channel)
     state = await service.repo.get_state(sid)
     assert state["webVoiceUrl"] == "https://control.test/control/web-voice"
+
+
+def test_the_members_address_needs_a_discord_sign_in(service):
+    service.settings = _Settings()
+    service.settings.discord_client_id = "1"
+    service.settings.discord_client_secret = "s"
+    assert service.members_url() == "https://control.test/control/members"
+    service.settings.discord_client_secret = ""
+    assert service.members_url() is None
+    service.settings = FakeSettings()
+    assert service.members_url() is None

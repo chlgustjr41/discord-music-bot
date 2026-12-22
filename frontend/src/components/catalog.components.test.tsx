@@ -5,18 +5,16 @@
  */
 
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CatalogGrowth } from "./CatalogGrowth";
 import { TrackFeedback } from "./TrackFeedback";
+import { setMemberLogin, signOutMember } from "../lib/memberAccess";
 import type { CatalogJob, CatalogStatus, CatalogTrack, TrackFeedback as Feedback } from "../types";
 
 const store = vi.hoisted(() => ({
   status: null as unknown,
   jobs: null as unknown,
-  // catalogTracks: page id -> document. No "index" = a bot that lists nothing.
-  tracks: {} as Record<string, unknown>,
   listeners: new Map<string, (snap: unknown) => void>(),
-  getDoc: vi.fn<(ref: { path: string[] }) => Promise<unknown>>(),
   setDoc: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
   keywords: [] as { id: string; data: () => Record<string, unknown> }[],
   updateDoc: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
@@ -39,9 +37,7 @@ vi.mock("firebase/firestore", () => ({
       const data =
         path === "catalogStatus/global"
           ? store.status
-          : path === "catalogStatus/jobs"
-            ? store.jobs
-            : (store.tracks.index ?? null);
+          : store.jobs;
       next({ exists: () => data !== null, data: () => data });
     } else {
       next({ docs: store.keywords });
@@ -49,7 +45,6 @@ vi.mock("firebase/firestore", () => ({
     store.listeners.set(path, next);
     return () => {};
   },
-  getDoc: store.getDoc,
   setDoc: store.setDoc,
   updateDoc: store.updateDoc,
   addDoc: store.addDoc,
@@ -66,10 +61,7 @@ beforeEach(() => {
   localStorage.clear();
   store.status = null;
   store.jobs = null;
-  store.tracks = {};
   store.listeners.clear();
-  store.getDoc.mockReset();
-  store.getDoc.mockImplementation(async (ref) => ({ data: () => store.tracks[ref.path[1]] }));
   store.setDoc.mockReset();
   store.setDoc.mockImplementation(async () => {});
   store.keywords = [];
@@ -208,10 +200,6 @@ function status(over: Partial<CatalogStatus> = {}): CatalogStatus {
     confirmed: 30,
     rejected: 4,
     addedLately: 37,
-    recent: [
-      { title: "Ditto", artist: "NewJeans" },
-      { title: "Untitled", artist: "" },
-    ],
     schedule: {
       keywordsEnabled: true,
       intervalHours: 168,
@@ -229,9 +217,9 @@ function status(over: Partial<CatalogStatus> = {}): CatalogStatus {
 
 const row = (id: string, data: Record<string, unknown>) => ({ id, data: () => data });
 
-function open() {
+function open(membersUrl: string | null = null) {
   vi.spyOn(Date, "now").mockReturnValue(NOW * 1000);
-  render(<CatalogGrowth serverId="42" />);
+  render(<CatalogGrowth serverId="42" membersUrl={membersUrl} />);
   fireEvent.click(screen.getByRole("button", { name: /Song Catalog/ }));
 }
 
@@ -252,11 +240,6 @@ describe("CatalogGrowth", () => {
     expect(within(builtin).getByText("Top 100 Songs Global").closest("li")).toHaveTextContent(
       "chart read 1 hour ago, 5 new",
     );
-    const recent = screen.getByRole("list", { name: "Recently added" });
-    expect(within(recent).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
-      "Ditto — NewJeans",
-      "Untitled",
-    ]);
   });
 
   it("lists this server's keywords with where each stands", () => {
@@ -378,14 +361,12 @@ function song(id: number, over: Partial<CatalogTrack> = {}): CatalogTrack {
   };
 }
 
-function publish(pages: Record<string, CatalogTrack[]>, total?: number) {
-  store.tracks = Object.fromEntries(
-    Object.entries(pages).map(([id, tracks]) => [id, { tracks: JSON.stringify(tracks) }]),
-  );
-  store.tracks.index = {
-    total: total ?? Object.values(pages).flat().length,
-    pages: Object.entries(pages).map(([id, tracks]) => ({ id, hash: JSON.stringify(tracks) })),
-  };
+const MEMBERS = "https://control.test/control/members";
+const fetchMock = vi.fn<(url: string) => Promise<Response>>();
+
+function answer(tracks: unknown[], total = tracks.length) {
+  const body = JSON.stringify({ tag: `t${tracks.length}`, total, tracks });
+  fetchMock.mockImplementation(async () => new Response(body));
 }
 
 const songs = async () => {
@@ -397,17 +378,22 @@ const titles = async () => (await songs()).map((li) => /(Song \d+)/.exec(li.text
 describe("CatalogTracks", () => {
   beforeEach(() => {
     store.status = status();
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+    setMemberLogin({ token: "a".repeat(64), name: "ada" });
   });
+  afterEach(() => vi.unstubAllGlobals());
 
   it("lists every song with what is known about it, newest first", async () => {
-    publish({
-      p1: [song(201, {
+    answer([
+      song(1),
+      song(201, {
         origin: "play", addedAt: NOW - 7200, duration: 218, released: "2019-11-18", year: 2019,
         language: "Korean", genres: ["k-pop"], moods: ["upbeat"], plays: 4, up: 2,
-      })],
-      p0: [song(1), song(2, { state: "missing", url: undefined, origin: "playlist" })],
-    });
-    open();
+      }),
+      song(2, { state: "missing", url: undefined, origin: "playlist" }),
+    ]);
+    open(MEMBERS);
     const [first, second, third] = await songs();
     expect(first).toHaveTextContent("Song 201 — Act");
     expect(first).toHaveTextContent("Person · asked for by name");
@@ -421,18 +407,17 @@ describe("CatalogTracks", () => {
     expect(second).toHaveTextContent("Not found on YouTube");
     expect(within(second).queryByRole("link")).not.toBeInTheDocument();
     expect(third).toHaveTextContent("Growth job");
-    // The list says it better than ten bare names do.
-    expect(screen.queryByText("Recently added")).not.toBeInTheDocument();
+    const [url, options] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(`${MEMBERS}/catalog?guildId=42`);
+    expect(options.headers).toEqual({ Authorization: `Bearer ${"a".repeat(64)}` });
   });
 
   it("tells songs people brought from songs the growth jobs found", async () => {
-    publish({
-      p0: [
-        song(1), song(2, { origin: "play" }), song(3, { origin: "playlist", addedAt: NOW - 60 }),
-        song(4, { addedAt: NOW - 86_400 }),
-      ],
-    });
-    open();
+    answer([
+      song(1), song(2, { origin: "play" }), song(3, { origin: "playlist", addedAt: NOW - 60 }),
+      song(4, { addedAt: NOW - 86_400 }),
+    ]);
+    open(MEMBERS);
     expect(await titles()).toHaveLength(4);
     const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
     press("Added by growth jobs (2)");
@@ -447,8 +432,8 @@ describe("CatalogTracks", () => {
   });
 
   it("searches titles, artists and descriptions, and counts what matches", async () => {
-    publish({ p0: [song(1, { moods: ["calm"], year: 2020 }), song(2, { artist: "IU" })] });
-    open();
+    answer([song(1, { moods: ["calm"], year: 2020 }), song(2, { artist: "IU" })]);
+    open(MEMBERS);
     await songs();
     const box = screen.getByRole("searchbox", { name: "Search the catalog's songs" });
     fireEvent.change(box, { target: { value: "CALM 2020" } });
@@ -459,46 +444,35 @@ describe("CatalogTracks", () => {
   });
 
   it("shows a long list fifty at a time", async () => {
-    publish({ p0: Array.from({ length: 120 }, (_, i) => song(i)) }, 500);
-    open();
+    answer(Array.from({ length: 120 }, (_, i) => song(i)), 500);
+    open(MEMBERS);
     expect(await songs()).toHaveLength(50);
     fireEvent.click(screen.getByRole("button", { name: "Show more (70 left)" }));
     expect(await songs()).toHaveLength(100);
     expect(screen.getByText("Only the newest 120 of 500 songs are listed.")).toBeInTheDocument();
   });
 
-  it("fetches again only the page that changed", async () => {
-    publish({ p1: [song(201)], p0: [song(1)] });
-    open();
-    await songs();
-    expect(store.getDoc).toHaveBeenCalledTimes(2);
-    publish({ p1: [song(202, { addedAt: NOW }), song(201)], p0: [song(1)] });
-    await act(async () => {
-      const index = store.tracks.index;
-      store.listeners.get("catalogTracks/index")!({ exists: () => true, data: () => index });
-    });
-    expect(await titles()).toEqual(["Song 202", "Song 201", "Song 1"]);
-    expect(store.getDoc.mock.calls.map(([ref]) => ref.path[1])).toEqual(["p1", "p0", "p1"]);
-  });
-
-  it("never links or loads anything but https, and survives a bad page", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    publish({
-      p1: [song(201, { url: "javascript:alert(1)", thumbnail: "https://evil.test/x.png" })],
-      p0: [song(1)],
-      p2: [song(401)],
-    });
-    store.tracks.p0 = { tracks: "{not json" };
-    store.getDoc.mockImplementation(async (ref) => {
-      if (ref.path[1] === "p2") throw new Error("offline");
-      return { data: () => store.tracks[ref.path[1]] };
-    });
-    open();
+  it("never links or loads anything but https, and drops what is not a song", async () => {
+    answer([
+      song(201, { url: "javascript:alert(1)", thumbnail: "https://evil.test/x.png" }),
+      "junk", { id: "x" }, null,
+    ]);
+    open(MEMBERS);
     const rows = await songs();
     expect(rows).toHaveLength(1);
     expect(within(rows[0]).queryByRole("link")).not.toBeInTheDocument();
     expect(rows[0].querySelector("img")).toBeNull();
-    expect(screen.getByText(/Some songs could not be loaded/)).toBeInTheDocument();
+  });
+
+  it("asks nobody for songs until someone signs in; the rest of the panel stays open", () => {
+    answer([]);
+    signOutMember(MEMBERS);
+    fetchMock.mockClear();
+    open(MEMBERS);
+    expect(screen.getByRole("button", { name: "Sign in with Discord" })).toBeInTheDocument();
+    expect(screen.getByText(/1,204 songs/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Add a keyword")).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

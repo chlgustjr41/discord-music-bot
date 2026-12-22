@@ -217,6 +217,7 @@ class JackyBot(commands.Bot):
             register_auth_routes(
                 health_app, oauth=oauth, token_store=self.token_store,
                 member_gate=member_gate,
+                web_origins=dashboard_origins(self.settings),
             )
             # ONE Announcer, built OUTSIDE the OpenAI guard: a voice-off bot
             # still has a working Post to Discord key. Handed to BOTH the
@@ -270,6 +271,11 @@ class JackyBot(commands.Bot):
                 voice_dispatcher = VoiceIntentDispatcher(
                     self.service, self.repo, announcer, playlist_builder
                 )
+            listing = None
+            if getattr(self, "catalog", None) is not None:
+                from jacky.state.catalog_tracks import CatalogListing
+
+                listing = CatalogListing(self.catalog)
             register_control_routes(
                 health_app, bot=self, service=self.service,
                 token_store=self.token_store, limiter=SlidingWindow(),
@@ -277,6 +283,7 @@ class JackyBot(commands.Bot):
                 voice_dispatcher=voice_dispatcher, announcer=announcer,
                 web_origins=dashboard_origins(self.settings),
                 web_voice_daily_limit=self.settings.web_voice_daily_limit,
+                catalog_listing=listing,
             )
         self._health_runner = await start_health_server(
             self, self.service, self.settings.health_port, app=health_app
@@ -342,7 +349,6 @@ class JackyBot(commands.Bot):
             )
             jobs["describe"] = enricher.job
         from jacky.state.catalog_jobs import CatalogRunWatcher, JobRuns
-        from jacky.state.catalog_tracks import CatalogTracksPublisher
         from jacky.state.grow_keywords import GrowKeywordWatcher, GrowStatusPublisher
 
         grower = Grower(
@@ -361,7 +367,6 @@ class JackyBot(commands.Bot):
             interval_hours=settings.catalog_grow_interval_hours,
         )
         jobs["publish-status"] = publisher.job
-        jobs["publish-tracks"] = CatalogTracksPublisher(self.repo, catalog).job
         self.catalog_worker = CatalogWorker(jobs)
         self.grow_keywords = GrowKeywordWatcher(
             self, self.repo, grower, self.catalog_worker

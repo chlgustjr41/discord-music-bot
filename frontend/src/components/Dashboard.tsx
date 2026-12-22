@@ -15,6 +15,7 @@ import { AiPlaylists } from "./AiPlaylists";
 import { AiPlaylistDream } from "./AiPlaylistDream";
 import { CatalogGrowth } from "./CatalogGrowth";
 import { VoiceListen } from "./VoiceListen";
+import { safeMembersUrl } from "../lib/memberAccess";
 import { safeVoiceUrl } from "../lib/webVoice";
 import { CommandHistory } from "./CommandHistory";
 import { MusicHistory } from "./MusicHistory";
@@ -57,6 +58,7 @@ function DashboardView({ sessionCode }: { sessionCode: string | undefined }) {
 
   const botConnected = !!state?.voiceChannelId;
   const voiceUrl = safeVoiceUrl(state?.webVoiceUrl);
+  const membersUrl = safeMembersUrl(state?.membersUrl);
   // Only ever load the icon from a known host — see lib/artwork.ts. Named
   // `icon`, not `serverIcon`, so the checked value cannot be mistaken for the
   // raw field at the <img> below.
@@ -284,11 +286,11 @@ function DashboardView({ sessionCode }: { sessionCode: string | undefined }) {
         searchPlaylistName={state.searchPlaylistName}
       />
       <AiPlaylists serverId={serverId} />
-      <CatalogGrowth serverId={serverId} />
+      <CatalogGrowth serverId={serverId} membersUrl={membersUrl} />
       <StatsPanel serverId={serverId} />
       <MusicHistory serverId={serverId} />
-      <CommandHistory serverId={serverId} />
-      <ActivityLog entries={logEntries} />
+      <CommandHistory serverId={serverId} membersUrl={membersUrl} />
+      <ActivityLog entries={logEntries} serverId={serverId} membersUrl={membersUrl} />
       <AiPlaylistDream serverId={serverId} />
       </div>
     </>

@@ -95,7 +95,6 @@ class JobRuns:
         if name == "grow-playlists":
             self.worker.wake(name)
         self.worker.wake("publish-status")
-        self.worker.wake("publish-tracks")
 
 
 class CatalogRunWatcher:

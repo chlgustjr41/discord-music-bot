@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { collection, doc, getDoc, onSnapshot } from "firebase/firestore";
+import { collection, doc, onSnapshot } from "firebase/firestore";
 import { db } from "../firebase";
-import { parsePage, parsePages } from "../lib/catalogTracks";
+import { fetchCatalog, type MemberAccess, type MemberProblem } from "../lib/memberAccess";
 import type {
   CatalogJob,
   CatalogJobName,
@@ -87,68 +87,53 @@ export function useCatalogJobs(enabled: boolean): Partial<Record<CatalogJobName,
 }
 
 export interface CatalogTracksState {
-  /** `undefined` while loading; `null` when the bot publishes no list. */
-  tracks: CatalogTrack[] | null | undefined;
+  /** `undefined` until the first answer. */
+  tracks: CatalogTrack[] | undefined;
   /** Songs in the catalog; more than are listed when it is very large. */
   total: number;
-  /** Some pages could not be read: what is shown is not everything. */
-  incomplete: boolean;
+  /** Why the last request brought nothing; songs from before it stay. */
+  problem: MemberProblem | null;
 }
 
+const REFRESH_MS = 2 * 60_000;
+
 /**
- * The catalog's songs, newest first. The bot publishes them in pages with an
- * index naming each page's hash; this listens to the index alone and fetches
- * only the pages that changed, because every page read is billed.
+ * The catalog's songs, newest first, from the bot itself. Asked for again
+ * every two minutes while the panel is open and the tab is in front, and at
+ * once when `songs` (the catalog's size, which the dashboard follows live)
+ * changes. An unchanged list is not downloaded twice.
  */
-export function useCatalogTracks(enabled: boolean): CatalogTracksState {
+export function useCatalogTracks(
+  { url, serverId, token }: MemberAccess,
+  songs: number,
+): CatalogTracksState {
   const [state, setState] = useState<CatalogTracksState>({
-    tracks: undefined, total: 0, incomplete: false,
+    tracks: undefined, total: 0, problem: null,
   });
-  const cache = useRef(new Map<string, { hash: string; tracks: CatalogTrack[] }>());
+  const tag = useRef("");
 
   useEffect(() => {
-    if (!enabled) return;
-    let latest = 0;
-    const unsubscribe = onSnapshot(
-      doc(db, "catalogTracks", "index"),
-      async (snap) => {
-        const turn = ++latest;
-        if (!snap.exists()) {
-          setState({ tracks: null, total: 0, incomplete: false });
-          return;
-        }
-        const index = snap.data();
-        const pages = parsePages(index.pages);
-        let incomplete = false;
-        await Promise.all(
-          pages.map(async ({ id, hash }) => {
-            if (cache.current.get(id)?.hash === hash) return;
-            try {
-              const page = await getDoc(doc(db, "catalogTracks", id));
-              cache.current.set(id, { hash, tracks: parsePage(page.data()?.tracks) });
-            } catch (e) {
-              console.warn("useCatalogTracks: page not read", e);
-              incomplete = true;
-            }
-          }),
-        );
-        // A newer index arrived, or the panel closed, while pages loaded.
-        if (turn !== latest) return;
-        const tracks = pages.flatMap(({ id }) => cache.current.get(id)?.tracks ?? []);
-        tracks.sort((a, b) => b.addedAt - a.addedAt || b.id - a.id);
-        const total = typeof index.total === "number" ? index.total : tracks.length;
-        setState({ tracks, total, incomplete });
-      },
-      (e) => {
-        console.warn("useCatalogTracks: listen failed", e);
-        setState({ tracks: null, total: 0, incomplete: false });
-      },
-    );
-    return () => {
-      latest = -1;
-      unsubscribe();
+    const abort = new AbortController();
+    const load = async () => {
+      if (document.hidden && tag.current) return;
+      const answer = await fetchCatalog({ url, serverId, token }, tag.current, abort.signal);
+      if (abort.signal.aborted) return;
+      if ("problem" in answer) {
+        setState((old) => ({ ...old, problem: answer.problem }));
+      } else if ("unchanged" in answer) {
+        setState((old) => (old.problem ? { ...old, problem: null } : old));
+      } else {
+        tag.current = answer.tag;
+        setState({ tracks: answer.tracks, total: answer.total, problem: null });
+      }
     };
-  }, [enabled]);
+    void load();
+    const timer = setInterval(() => void load(), REFRESH_MS);
+    return () => {
+      abort.abort();
+      clearInterval(timer);
+    };
+  }, [url, serverId, token, songs]);
 
   return state;
 }

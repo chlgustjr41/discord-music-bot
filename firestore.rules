@@ -201,16 +201,13 @@ service cloud.firestore {
         allow delete: if isSnowflake(serverId);
       }
 
-      // Command log (who ran which j! command; voice transcripts). Written
-      // by the bot only. The dashboard lists it and can delete rows
-      // ("Delete" / "Clear All"); it never creates or edits one.
-      match /commandHistory/{entryId} {
-        allow read: if isSnowflake(serverId);
-        allow delete: if isSnowflake(serverId);
-        allow create, update: if false;
-      }
+      // The command log (`commandHistory`: who ran which j! command; voice
+      // transcripts) is deliberately NOT here. It is for members of the
+      // server only, which rules cannot check, so the bot serves it to
+      // people signed in with Discord (services/bot .../api/members.py).
 
-      // Played-track log with play counts. Same shape of access as above.
+      // Played-track log with play counts. Written by the bot
+      // only; the dashboard lists it and can delete rows.
       match /musicHistory/{entryId} {
         allow read: if isSnowflake(serverId);
         allow delete: if isSnowflake(serverId);
@@ -385,18 +382,10 @@ service cloud.firestore {
     // nothing about any one of them (each server's own keywords live under
     // /servers). So they are readable by anyone who asks for them by name,
     // like a session code; they cannot be listed, and no client writes.
+    // The songs themselves are NOT here: the bot gives those to members of a
+    // server who sign in with Discord (services/bot .../api/members.py).
     match /catalogStatus/{docId} {
       allow get: if docId in ['global', 'jobs'];
-      allow list: if false;
-      allow write: if false;
-    }
-
-    // The catalog's songs, in pages: `index` names the pages, `p<n>` holds
-    // them. Songs and what is known about them, never who asked for one or
-    // where (services/bot/src/jacky/state/catalog_tracks.py). Same access as
-    // the status above.
-    match /catalogTracks/{page} {
-      allow get: if page == 'index' || page.matches('^p[0-9]{1,8}$');
       allow list: if false;
       allow write: if false;
     }

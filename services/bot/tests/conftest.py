@@ -162,11 +162,25 @@ class FakeRepo:
     async def is_activated(self, sid):
         return self.activated_overrides.get(sid, self.activated)
 
+    # command history: rows as Firestore would hold them, newest first
+    async def recent_commands(self, sid, limit):
+        self.command_reads = getattr(self, "command_reads", 0) + 1
+        return list(getattr(self, "command_rows", {}).get(sid, []))[:limit]
+
+    def commands_version(self, sid):
+        return getattr(self, "commands_versions", {}).get(sid, 0)
+
+    async def delete_commands(self, sid, ids):
+        self.deleted_commands = [*getattr(self, "deleted_commands", []), (sid, ids)]
+
     async def save_control_token(self, token_hash, data):
         self.control_tokens[token_hash] = data
 
     async def get_control_token(self, token_hash):
         return self.control_tokens.get(token_hash)
+
+    async def delete_control_token(self, token_hash):
+        self.control_tokens.pop(token_hash, None)
 
     async def delete_control_tokens_for_user(self, user_id):
         matches = [

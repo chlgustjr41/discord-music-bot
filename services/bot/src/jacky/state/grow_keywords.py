@@ -36,7 +36,6 @@ log = logging.getLogger("jacky.grow.keywords")
 
 PER_SERVER = 10
 STATUS_EVERY_S = 60
-RECENT_SONGS = 10
 # The four fields the bot writes onto a keyword document.
 _STATUS_FIELDS = ("status", "lastRunAt", "lastAdded", "nextRunAt")
 _PATH = re.compile(r"servers/([0-9]{15,22})/growKeywords/([^/]{1,200})")
@@ -165,7 +164,7 @@ class GrowStatusPublisher:
         self._published: dict | None = None
 
     async def status(self) -> dict:
-        growth = await self.catalog.growth(recent=RECENT_SONGS)
+        growth = await self.catalog.growth()
         states = await self.grower.keyword_states()
         builtin = {keyword_key(k) for k in self.grower.keywords}
         return {
@@ -176,7 +175,10 @@ class GrowStatusPublisher:
             "confirmed": growth.get("confirmed", 0),
             "rejected": growth.get("rejected", 0),
             "addedLately": growth.get("addedLately", 0),
-            "recent": growth.get("recent", []),
+            # Always empty: anyone can read this document, and songs are for
+            # members only (catalog_tracks.py). Still here because dashboards
+            # from before that expect a list.
+            "recent": [],
             "schedule": {
                 "keywordsEnabled": self.grower.keywords_enabled,
                 "intervalHours": self.interval_hours,
