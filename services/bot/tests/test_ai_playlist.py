@@ -272,7 +272,9 @@ async def test_curator_request_shape():
     assert body["include"] == ["web_search_call.action.sources"]
     schema = body["text"]["format"]["schema"]
     assert schema["required"] == ["note", "criteria", "reasoning", "songs"]
-    assert schema["properties"]["songs"]["items"]["required"] == ["title", "artist", "reason"]
+    assert schema["properties"]["songs"]["items"]["required"] == [
+        "title", "artist", "released", "performer", "language", "reason",
+    ]
     # Stable-first ordering: history, then the avoid list, then the request.
     text = body["input"]
     assert text.index("IU - Good Day") < text.index("NewJeans - Ditto") < text.index("케이팝")
@@ -763,11 +765,12 @@ class FakeCurator:
 
     async def curate(self, topic, *, want, language="en", taste=(), avoid=(),
                      effort="balanced", prompt="", max_searches=None, model=None,
-                     on_progress=None):
+                     on_progress=None, today="", requirements=()):
         self.calls.append({"topic": topic, "want": want, "language": language,
                            "taste": list(taste), "avoid": list(avoid),
                            "effort": effort, "prompt": prompt,
-                           "max_searches": max_searches, "model": model})
+                           "max_searches": max_searches, "model": model,
+                           "today": today, "requirements": list(requirements)})
         # What a streamed call says on its way to the answer.
         for live in getattr(self, "says", ()):
             await on_progress(live)
@@ -1288,7 +1291,7 @@ async def test_a_web_playlist_records_its_search_and_every_decision(
 
     assert saved["stats"] == {
         "searched": True, "found": 60, "picked": 10,
-        "skipped": len(skips), "seconds": saved["stats"]["seconds"],
+        "skipped": len(skips), "rejected": 0, "seconds": saved["stats"]["seconds"],
     }
 
 
@@ -1465,7 +1468,8 @@ async def test_the_build_passes_effort_prompt_and_remaining_budget_to_the_search
     assert saved["effort"] == "thorough"
     search = saved["log"][0]
     assert search["effort"] == "thorough" and search["criteria"] == ["is kpop"]
-    assert service.repo.topic_pools["t_kpop"]["lastSearch"]["effort"] == "thorough"
+    [pool] = service.repo.topic_pools.values()
+    assert pool["lastSearch"]["effort"] == "thorough"
     assert _builds(service.repo, sid)[0]["effort"] == "thorough"
 
 

@@ -124,7 +124,8 @@ request that went wrong on the real bot is the best thing to add to it.
 `catalog/librarian.py`, `catalog/retrieve.py`, called from
 `AiPlaylistBuilder._curated_tracks`.
 
-1. **Read the request** into a query: artists, excluded artists, a date
+1. **Take the request** as the builder read it
+   ([AI-PLAYLISTS.md](AI-PLAYLISTS.md), section 2): artists, excluded artists, a date
    range (worked out from today's date), languages — and genres, moods and
    a phrase for the sound.
 2. **Filter** the catalog exactly on the first group.
@@ -140,9 +141,14 @@ request that went wrong on the real bot is the best thing to add to it.
 6. **Whatever is missing is searched for on the web**, as before, with the
    songs already chosen on the avoid list.
 
-The catalog is not asked when the topic's pool is still fresh, for
-"thorough" requests, for taste playlists, or when the request is about what
-is charting right now. The playlist's record on the dashboard shows the
+A request that calls for a real search always gets one: when it is about
+time, "thorough", or asks for more than its pool was found with, the catalog
+fills at most half of the playlist and its other matches are kept in reserve
+for what the search cannot fill.
+
+The catalog is not asked when the request's own pool is still fresh, for
+taste playlists, or when the request is about what is charting right now.
+The playlist's record on the dashboard shows the
 catalog step: what the request was read as, how many songs matched, how
 many the model saw.
 

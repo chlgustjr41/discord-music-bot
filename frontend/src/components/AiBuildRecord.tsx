@@ -37,6 +37,7 @@ function filterLines(f: AiCatalogFilters | undefined): string[] {
   if (f.genres?.length) lines.push(`Genres: ${f.genres.join(", ")}`);
   if (f.moods?.length) lines.push(`Moods: ${f.moods.join(", ")}`);
   if (f.languages?.length) lines.push(`Language: ${f.languages.join(", ")}`);
+  if (f.performer) lines.push(`Performed by: ${f.performer} artists`);
   if (f.vibe) lines.push(`Sound: ${f.vibe}`);
   return lines;
 }
@@ -95,7 +96,14 @@ function CatalogStepBody({ e }: { e: CatalogStep }) {
 const WHY: Record<Skip["why"], string> = {
   "no-match": "no matching video on YouTube",
   "lookup-failed": "the YouTube lookup failed",
-  duplicate: "same video as another pick",
+  duplicate: "same song or video as another pick",
+  date: "outside the period asked for",
+  "no-date": "no release date could be confirmed",
+  unreleased: "not released yet",
+  artist: "not by an artist asked for",
+  excluded: "by an artist asked to be left out",
+  performer: "not the kind of artist asked for",
+  language: "in another language",
 };
 
 const song = (s: { title: string; artist: string }) =>
@@ -262,6 +270,56 @@ export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
                   )}
                 </li>
               );
+            case "conditions": {
+              const lines = filterLines(e.filters);
+              const checks = e.checks ?? [];
+              if (lines.length === 0) return null;
+              return (
+                <li key={i} className="space-y-1 text-xs text-foreground">
+                  <p className="font-medium">Conditions read from your words</p>
+                  <ul className="list-disc space-y-0.5 pl-5 marker:text-muted-foreground">
+                    {lines.map((line, n) => (
+                      <li key={n}>{line}</li>
+                    ))}
+                  </ul>
+                  {e.fresh && (
+                    <p className="text-muted-foreground">
+                      This request is about time, so songs from earlier searches were not reused.
+                    </p>
+                  )}
+                  {checks.length === 0 && (
+                    <p className="text-muted-foreground">
+                      None of these can be checked exactly; whether a song fits was the AI’s
+                      judgement.
+                    </p>
+                  )}
+                </li>
+              );
+            }
+            case "check": {
+              const out = Object.values(e.rejected ?? {}).reduce((sum, n) => sum + n, 0);
+              const rules = e.rules ?? [];
+              return (
+                <li key={i} className="space-y-1 text-xs text-foreground">
+                  {rules.length > 0 && (
+                    <>
+                      <p className="font-medium">The bot checked every song</p>
+                      <ul className="list-disc space-y-0.5 pl-5 marker:text-muted-foreground">
+                        {rules.map((rule, n) => (
+                          <li key={n}>{rule}</li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                  <p>
+                    {e.passed} passed{out > 0 ? `, ${out} did not fit and were left out` : ""}.
+                    {e.confirmed > 0
+                      ? ` A music store confirmed ${e.confirmed} of the release dates.`
+                      : ""}
+                  </p>
+                </li>
+              );
+            }
             case "history":
               return (
                 <Step key={i} badge={<OriginBadge origin="history" />}>
@@ -375,9 +433,15 @@ export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
                     <span className="block text-muted-foreground">
                       {d.how === "remembered" ? "" : `YouTube: ${song(d.track)} — `}
                       {HOW[d.how] ?? d.how}
+                      {d.released ? ` — released ${d.released}` : ""}
                     </span>
                   ) : (
-                    <span className="block text-muted-foreground">{WHY[d.why] ?? d.why}</span>
+                    <span className="block text-muted-foreground">
+                      {WHY[d.why] ?? d.why}
+                      {d.detail && d.why !== "no-date" && d.why !== "duplicate"
+                        ? ` (${d.detail})`
+                        : ""}
+                    </span>
                   )}
                 </span>
               </li>
@@ -390,7 +454,8 @@ export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
         <p className="text-xs text-muted-foreground">
           {stats.picked} picked
           {decisions.length > 0 ? ` of ${decisions.length} considered` : ""}
-          {stats.skipped > 0 ? ` · ${stats.skipped} had no match` : ""} · took {stats.seconds} s
+          {stats.skipped > 0 ? ` · ${stats.skipped} had no match` : ""}
+          {stats.rejected ? ` · ${stats.rejected} did not fit the request` : ""} · took {stats.seconds} s
         </p>
       )}
     </div>

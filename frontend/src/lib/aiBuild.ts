@@ -150,7 +150,9 @@ export function phaseSentence(build: AiBuild): string {
     case "done": {
       const n = build.picked?.length ?? 0;
       const where = build.queued ? "added to the queue" : "saved";
-      return `Playlist ${build.name || what} is ready: ${n} songs, ${where}.`;
+      const songs = build.shortfall ? `${n} of ${build.requestedCount} songs` : `${n} songs`;
+      const short = build.shortfall ? ` It came out short. ${build.shortfall}` : "";
+      return `Playlist ${build.name || what} is ready: ${songs}, ${where}.${short}`;
     }
     case "failed":
       return `Could not create ${what}: ${build.error || "something went wrong."}`;

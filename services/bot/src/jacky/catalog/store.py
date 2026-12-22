@@ -781,6 +781,40 @@ class Catalog:
             return self._describe(track_id) if track_id is not None else None
         return await self._call(find)
 
+    def _facts(self, songs: list[tuple[str, str]]) -> list[dict]:
+        out = []
+        for title, artist in songs:
+            track_id = self._track_id_for(title, artist)
+            row = self._one(
+                "SELECT year, release_date, language FROM tracks WHERE id = ?", track_id,
+            ) if track_id is not None else None
+            out.append({k: v for k, v in dict(row).items() if v} if row else {})
+        return out
+
+    async def facts(self, songs: Iterable[tuple[str, str]]) -> list[dict]:
+        """What is known of each song (title, artist) that a request can be
+        checked against: year, release_date, language. One dict per song, in
+        order, with only the facts there are."""
+        songs = list(songs)
+        found = await self._call(self._facts, songs)
+        return found if found is not None else [{} for _ in songs]
+
+    def _save_facts(self, title: str, artist: str, facts: dict) -> None:
+        track_id = self._track_id_for(title, artist)
+        if track_id is not None:
+            self._db.execute(
+                "UPDATE tracks SET year = COALESCE(?, year), "
+                "release_date = COALESCE(?, release_date), genre = COALESCE(?, genre), "
+                "duration = COALESCE(?, duration) WHERE id = ?",
+                (facts.get("year"), facts.get("release_date"), facts.get("genre"),
+                 facts.get("duration"), track_id),
+            )
+
+    async def save_facts(self, title: str, artist: str, facts: dict) -> None:
+        """Keep what a music store said of a song the catalog knows. Not a
+        description: the song is still described in its turn."""
+        await self._call(self._save_facts, title, artist, facts)
+
     # ── asking the catalog for songs (catalog/retrieve.py ranks them) ────
 
     async def described(self) -> int:

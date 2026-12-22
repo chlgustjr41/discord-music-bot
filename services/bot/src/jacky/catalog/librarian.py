@@ -15,7 +15,8 @@ right place to ask:
 
   small      fewer described songs than were asked for
   needs-web  the request turns on what is on the charts or trending today
-  thin       too few songs meet the request to fill it
+  thin       too few songs meet the request to fill it (or, when the caller
+             will take what there is, none at all)
   failed     a model call failed
 
 and the builder then does what it always did: a web search. Never raises.
@@ -54,15 +55,7 @@ class CatalogAnswer:
 
     def filters(self) -> dict:
         """What the request was read as — for the playlist's record."""
-        q = self.query
-        if q is None:
-            return {}
-        return {
-            "artists": list(q.artists), "excludeArtists": list(q.exclude_artists),
-            "dateFrom": q.date_from, "dateTo": q.date_to,
-            "genres": list(q.genres), "moods": list(q.moods),
-            "languages": list(q.languages), "vibe": q.vibe,
-        }
+        return self.query.filters() if self.query is not None else {}
 
 
 class Librarian:
@@ -81,20 +74,25 @@ class Librarian:
     async def ask(
         self, *, topic: str, prompt: str = "", want: int, server_id: str = "",
         topic_key: str = "", model: str | None = None,
+        query: PlaylistQuery | None = None, partial: bool = False,
     ) -> CatalogAnswer:
         """Up to `want` songs for the request, or the reason there are none.
-        `topic_key` is the request's key for "Doesn't fit" votes."""
+        `topic_key` is the request's key for "Doesn't fit" votes. `query` is
+        the request already read; without it, it is read here. `partial`:
+        fewer songs than `want` are welcome, because the caller searches for
+        the rest."""
         size = await self.catalog.described()
         if size < want:
             return CatalogAnswer(SMALL, size=size)
         today = datetime.datetime.fromtimestamp(
             self.clock(), datetime.UTC
         ).strftime("%Y-%m-%d")
-        try:
-            query = await self.parser.parse(topic=topic, prompt=prompt, today=today)
-        except ModelError as exc:
-            log.warning("catalog request parsing failed (%s)", exc)
-            return CatalogAnswer(FAILED, size=size)
+        if query is None:
+            try:
+                query = await self.parser.parse(topic=topic, prompt=prompt, today=today)
+            except ModelError as exc:
+                log.warning("catalog request parsing failed (%s)", exc)
+                return CatalogAnswer(FAILED, size=size)
         if query.needs_web:
             return CatalogAnswer(NEEDS_WEB, size=size, query=query)
 
@@ -124,7 +122,7 @@ class Librarian:
             ranked = [row for row in ranked if row["relevant"]]
         matched = len(ranked)
         shortlist = ranked[:SHORTLIST]
-        if len(shortlist) < want:
+        if len(shortlist) < (1 if partial else want):
             return CatalogAnswer(THIN, size=size, matched=matched, query=query)
         try:
             picks, note = await self.picker.pick(

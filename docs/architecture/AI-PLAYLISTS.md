@@ -40,12 +40,79 @@ artists in English and Korean, genres, moods, a nonsense phrase, an
 injection attempt): 19–20 as intended over two runs, the unstable one left
 as heard. A real spoken request end to end has not been measured.
 
-The corrected topic is what the catalog, the web search and the topic pool
-see. The saved playlist keeps `topic` (as built), `heard` (as spoken, when
+The corrected topic is what the catalog and the web search see, next to the
+conditions below. The saved playlist keeps `topic` (as built), `heard` (as spoken, when
 corrected) and `summary`; its build record opens with an `understand`
 entry.
 
-## 2. The build as steps
+## 2. The conditions, and holding every song to them
+
+The topic is a short form and can lose a condition: "K-pop idols that have
+been released in the last six months" once became "K-pop idols", was
+answered from an earlier undated search, and brought songs from 1997 to
+2024 under a title that said "Last Six Months". So the build does not rely
+on the topic. A second small call (`RequestParser` in
+`api/catalog_models.py`) reads **all the user's words** into conditions:
+period, artists, artists to leave out, female or male performers, language,
+genres, moods, and a list of plain-language criteria. A period said outright
+("the last N months", also in Korean) is worked out by the calendar in code
+and wins over the model's arithmetic; "recent" is 90 days, unless an artist
+was named, whose latest songs may be older. The reading is then checked
+against the words (`grounded`): "female" or "male" stands only when something
+like it was said. Tried on the real model with twelve typed requests on
+2026-12-22, which is where both rules come from: it had read "idols" as women
+only, and "recent" as since 2023.
+
+The conditions are used three times:
+
+1. **Asking.** The catalog is filtered by them; the web search is given them
+   as requirements, with today's date, and returns each song's release
+   date, performer and language.
+2. **Choosing.** `jacky/playlist_guard.py` checks each candidate as the
+   playlist is filled. One that fails is replaced by the next.
+3. **Reporting.** The record lists what was checked and why each song was
+   left out.
+
+| Checked in code | Rule |
+|---|---|
+| Release date | Every known date (the search's, the catalog's, the music store's) must be inside the period. **No date that can be established means no**, but only when a period was asked for. |
+| Not out yet | Refused. |
+| Artists asked for | Refused when by someone else, unless fewer than half of the candidates match the name: then the name was probably misheard, and the check is dropped. |
+| Artists to leave out | Refused. |
+| Female / male | Refused when known to be the other; unknown passes. |
+| Language | Refused when known to be another; unknown passes. Not applied to K-, J- and C-pop, which are scenes rather than languages. |
+| Repeats | The same song under another title suffix is refused. An artist's third song waits until nothing else is left. |
+
+Genre and mood are **not** checked in code: no source states them reliably
+enough. They are the model's judgement, and the record does not claim
+otherwise.
+
+For a request with a period, up to 12 release dates per build that only the
+search vouches for are looked up in the music store, and kept in the
+catalog. A store that refuses is not asked again in that build. Songs for a
+period are taken from all of it in turn, not only its newest weeks.
+
+### When there are not enough songs
+
+In order: the catalog's other matching songs, then **one** more web search.
+After that the playlist is saved with what there is. `shortfall` on the
+playlist and on the live build says why in one sentence; the channel
+message, the playlist's row and the build panel show it with "12 of 20".
+Only a build with no song at all fails.
+
+### What is reused, and what never is
+
+| Request | Songs come from |
+|---|---|
+| About time: a period, a year or decade, "recent", the charts — or the conditions could not be read | A new search every time, plus dated songs from the catalog. No pool is read or written. |
+| Anything else, asked again in the same words | Its own pool, for up to a week or three playlists. |
+| The same topic in other words | A new search. A pool is keyed by the topic, the conditions **and** the words. |
+
+Pools saved before this (`aiTopicPools/t_<topic>`) are no longer read for
+requests made by voice. "Doesn't fit" votes are kept per topic and
+conditions, not per wording.
+
+## 3. The build as steps
 
 `servers/{guild}/aiBuilds/current` (written by the bot, read-only to
 clients) carries, besides the counters:
@@ -58,8 +125,9 @@ clients) carries, besides the counters:
 | `thinking`, `queries` | The model's newest raw words and its finished searches. |
 
 A step's `title` is one short line; `detail` is the raw material behind it.
-Steps come from the bot's own milestones (`request`, `history`, `taste`,
-`catalog`, `search`, `found`, `pool`, `pick`, `end`) and, while a web
+Steps come from the bot's own milestones (`request`, `conditions`,
+`history`, `taste`, `catalog`, `search`, `found`, `pool`, `pick`, `more`,
+`check`, `end`) and, while a web
 search runs, from the model (`m:0` … up to eight): each section of its
 reasoning summary under that section's own heading, or its first sentence
 when it has none; consecutive web searches as one line. No second model is
@@ -68,7 +136,7 @@ asked to summarise.
 The document is rewritten when a step is added or renamed, and otherwise at
 most every four seconds — not every second as before.
 
-## 3. The panel on the dashboard
+## 4. The panel on the dashboard
 
 `frontend/src/components/AiPlaylistDream.tsx`. One build, three sizes:
 

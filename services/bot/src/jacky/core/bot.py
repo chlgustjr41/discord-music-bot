@@ -250,8 +250,10 @@ class JackyBot(commands.Bot):
                 # curator is the only component that pays for web searches;
                 # the builder is what rations them.
                 from jacky.ai_playlist import AiPlaylistBuilder
+                from jacky.api.catalog_models import RequestParser
                 from jacky.api.playlist_curator import OpenAIPlaylistCurator
                 from jacky.api.request_reader import RequestReader
+                from jacky.api.song_facts import ItunesFacts
 
                 playlist_builder = AiPlaylistBuilder(
                     self.service, self.repo,
@@ -270,6 +272,14 @@ class JackyBot(commands.Bot):
                         self.settings.openai_api_key,
                         self.settings.openai_intent_model,
                     ),
+                    # What the songs must be, read from all the user's words,
+                    # and where their release dates are confirmed.
+                    parser=RequestParser(
+                        self.http_session,
+                        self.settings.openai_api_key,
+                        self.settings.openai_intent_model,
+                    ),
+                    facts=ItunesFacts(self.http_session),
                 )
                 voice_dispatcher = VoiceIntentDispatcher(
                     self.service, self.repo, announcer, playlist_builder
