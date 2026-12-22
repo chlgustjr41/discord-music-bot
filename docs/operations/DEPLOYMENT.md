@@ -18,6 +18,18 @@ containers off the home network: **[NAS-SETUP.md](NAS-SETUP.md)**.
   (172.28.0.0/16) and gives every service public DNS resolvers so name
   resolution keeps working behind it.
 
+## The dashboard and the bot change together
+
+The web dashboard and `firestore.rules` are deployed from a developer
+machine or the NAS, not by `make deploy`: see [PRODUCTION.md](../../PRODUCTION.md).
+When a release touches both sides, the order matters:
+
+1. **the bot**, which publishes what the new dashboard looks for;
+2. **the dashboard**;
+3. **the rules**, last, when they take access away. An old dashboard stops
+   working the moment they close. (Rules that *add* access go before the
+   dashboard that needs it.)
+
 ## Previous host: GCP `personal-project-machine`
 
 Ran the stack from 2026-04 until the NAS cutover. It also hosts an unrelated
@@ -73,7 +85,8 @@ One thing is on the host and not in Firestore: the **track catalog**
 [TRACK-CATALOG.md](../architecture/TRACK-CATALOG.md)). Nothing breaks
 without it — the bot starts an empty one and searches again — but the
 links, descriptions and votes it has gathered are lost. To carry it over,
-or to back it up, copy the file out while the bot is stopped:
+or to back it up, copy the file out while the bot is stopped (a release
+may also upgrade the file in place, so take a copy before one that does):
 
 ```bash
 docker run --rm -v jacky-music_catalog:/data -v "$PWD":/out alpine \

@@ -19,8 +19,12 @@ password, which is not acceptable on any network that has other devices on it.
 ## The web dashboard (Firebase)
 
 The dashboard is a static React app on Firebase Hosting. It reads and writes
-Firestore directly, under the rules in `firestore.rules`. The Firestore
+Firestore directly, under the rules in `firestore.rules`; its members-only
+sections and voice commands ask the bot, at an address the bot publishes. The Firestore
 database is a **named** database, `discord-music-bot`, not `(default)`.
+
+Needs Node 22 and a signed-in Firebase CLI. A machine with only Docker can
+run the build in the `node:22-bookworm-slim` image.
 
 ```bash
 cd frontend
@@ -31,8 +35,9 @@ npx firebase deploy --only hosting            # the app
 npx firebase deploy --only firestore:rules    # the access rules
 ```
 
-Deploy the rules and the app together when a change touches both: the app
-must only attempt what the rules allow. Rule tests live in `firestore-tests/`
+The app must only attempt what the rules allow, so when a change touches
+both, deploy them one right after the other, in the order given in
+[DEPLOYMENT.md](docs/operations/DEPLOYMENT.md#the-dashboard-and-the-bot-change-together). Rule tests live in `firestore-tests/`
 and run against the local emulator.
 
 ### Frontend environment (`frontend/.env`)

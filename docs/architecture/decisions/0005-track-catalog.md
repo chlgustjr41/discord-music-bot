@@ -75,6 +75,10 @@ vote) has no reader on the dashboard today.
   who is pressing, so the bot — not the rules — decides what a vote or a
   keyword is worth: votes only for the playing track and rate-limited,
   keywords under the same daily search budget as before.
+- **Changed since (2026-12-21):** the bot now has one numeric package, numpy,
+  for the dashboard's map of songs; the search itself still needs none. And
+  the catalog has readers on the dashboard, but not through Firestore: the
+  bot serves songs to members of the server itself.
 - **Not done here:** rewriting already-saved playlists when a link is later
   rejected, and any
   trained model — the votes are collected with their features so that one
