@@ -13,6 +13,7 @@ from evals.search_eval import (
     load_requests,
     load_songs,
     main,
+    precision,
     report,
     score,
 )
@@ -38,10 +39,11 @@ def test_a_request_names_listed_songs_and_offered_words(request_):
 
 def test_scoring_counts_the_first_few_only():
     request = {"should": ["a", "b"], "shouldNot": ["x", "y"]}
-    assert score(["a", "x", "c", "b"], request, top=3) == (0.5, 1)
-    assert score([], request) == (0.0, 0)
+    assert score(["a", "x", "c", "b"], request, top=3)[:2] == (0.5, 1)
+    assert score([], request) == (0.0, 0, 0.0)
     # More right answers than places: filling every place is full marks.
-    assert score(["a"], request, top=1) == (1.0, 0)
+    assert score(["a"], request, top=1)[:2] == (1.0, 0)
+    assert precision(["a", "x", "c", "b"], request) == (1 + 2 / 4) / 2
 
 
 def test_embeddings_that_separate_the_songs_score_better():
@@ -51,7 +53,7 @@ def test_embeddings_that_separate_the_songs_score_better():
     asked = [[1.0, 0.0]]
     good = evaluate(songs, [[1.0, 0.0], [0.0, 1.0]], [request], asked)
     bad = evaluate(songs, [[0.0, 1.0], [1.0, 0.0]], [request], asked)
-    assert (good, bad) == ([(1.0, 0)], [(0.0, 1)])
+    assert (good, bad) == ([(1.0, 0, 1.0)], [(0.0, 1, 0.0)])
     text = report([request], bad, good)
     assert text.splitlines()[2].endswith("+") and "100%" in text.splitlines()[-1]
     assert _NoJitter().random() == 0.0

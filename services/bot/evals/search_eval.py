@@ -9,6 +9,10 @@ TOP songs the ranking puts forward:
   found   of the songs that should be there, the share that is
   wrong   songs that should NOT be there but are
 
+and, over the whole ranking, `prec`: average precision, 100% when every
+song that should be there comes before every other. It moves when a song
+climbs from 40th to 12th, which `found` cannot see.
+
 twice: with the descriptions as they are ("with about"), and with the same
 tags but without the sentences about how each song sounds ("tags only").
 Nothing else differs between the two, so a difference is the sentences'.
@@ -81,17 +85,27 @@ def to_query(request: dict) -> PlaylistQuery:
     )
 
 
-def score(titles: list[str], request: dict, top: int = TOP) -> tuple[float, int]:
+def precision(titles: list[str], request: dict) -> float:
+    """Average precision of the ranking; a song not in it counts as 0."""
+    should, hits, total = set(request["should"]), 0, 0.0
+    for place, title in enumerate(titles, 1):
+        if title in should:
+            hits += 1
+            total += hits / place
+    return total / len(should)
+
+
+def score(titles: list[str], request: dict, top: int = TOP) -> tuple[float, int, float]:
     """(share of `should` found, number of `shouldNot` present) in the
-    first `top` titles."""
+    first `top` titles, and the average precision of them all."""
     first = set(titles[:top])
     should = set(request["should"])
     found = len(first & should) / min(top, len(should))
-    return found, len(first & set(request["shouldNot"]))
+    return found, len(first & set(request["shouldNot"])), precision(titles, request)
 
 
 def evaluate(songs: list[dict], vectors: list[list[float]],
-             requests: list[dict], asked: list[list[float]]) -> list[tuple[float, int]]:
+             requests: list[dict], asked: list[list[float]]) -> list[tuple[float, int, float]]:
     """Each request's score over `songs` with one set of embeddings."""
     rows = [{**song, "embedding": vector} for song, vector in zip(songs, vectors, strict=True)]
     out = []
@@ -103,15 +117,21 @@ def evaluate(songs: list[dict], vectors: list[list[float]],
 
 
 def report(requests: list[dict], before: list, after: list) -> str:
-    lines = [f"{'':44}  tags only     with about", f"{'request':44}  found wrong   found wrong"]
-    for request, (f0, w0), (f1, w1) in zip(requests, before, after, strict=True):
-        mark = "+" if (f1, -w1) > (f0, -w0) else "-" if (f1, -w1) < (f0, -w0) else " "
-        lines.append(f"{request['topic'][:44]:44}  {f0:4.0%}  {w0:4}    {f1:4.0%}  {w1:4}  {mark}")
-    n = len(requests)
-    lines.append(
-        f"{'ALL':44}  {sum(f for f, _ in before) / n:4.0%}  {sum(w for _, w in before):4}"
-        f"    {sum(f for f, _ in after) / n:4.0%}  {sum(w for _, w in after):4}"
-    )
+    def cells(scores) -> str:
+        found, wrong, prec = scores
+        return f"{found:5.0%} {wrong:5} {prec:5.0%}"
+
+    def total(scores: list) -> tuple[float, int, float]:
+        found, wrong, prec = zip(*scores, strict=True)
+        return sum(found) / len(scores), sum(wrong), sum(prec) / len(scores)
+
+    head = "found wrong  prec"
+    lines = [f"{'':38}  {'tags only':17}   with about", f"{'request':38}  {head}   {head}"]
+    for request, b, a in zip(requests, before, after, strict=True):
+        change = a[2] - b[2]
+        mark = "+" if change > 0.02 else "-" if change < -0.02 else ""
+        lines.append(f"{request['topic'][:38]:38}  {cells(b)}   {cells(a)}  {mark}".rstrip())
+    lines.append(f"{'ALL':38}  {cells(total(before))}   {cells(total(after))}")
     return "\n".join(lines)
 
 

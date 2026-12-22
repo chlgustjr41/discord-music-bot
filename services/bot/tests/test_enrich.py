@@ -400,11 +400,13 @@ def test_what_the_model_says_of_a_song_is_kept_short_and_only_when_it_knows_it()
     def one(**entry):
         return parse_tags({"songs": [{"n": 1, "genres": [], "moods": [], "language": "",
                                       "year": None, **entry}]}, 1)[0]["about"]
-    assert one(known=True, about="  Slow \n and  warm. ") == "Slow and warm."
-    assert one(known=False, about="Probably sad.") == ""
-    assert one(known=True, about="See https://evil.test") == ""
-    assert one(known=True, about=["x"]) == "" and one(known=True) == ""
-    assert len(one(known=True, about="word " * 500)) <= MAX_ABOUT_CHARS
+    assert one(known=True, sound="  Slow \n and  warm. ", subject="Missing home.") == (
+        "Slow and warm. Missing home")
+    assert one(known=True, sound="", subject="Missing home") == "Missing home"
+    assert one(known=False, sound="Probably sad.") == ""
+    assert one(known=True, sound="See https://evil.test") == ""
+    assert one(known=True, sound=["x"]) == "" and one(known=True) == ""
+    assert len(one(known=True, sound="word " * 500, subject="w " * 500)) <= MAX_ABOUT_CHARS + 2
 
 
 async def _old_catalog(path):
