@@ -54,6 +54,13 @@ function originPhrase(basis: AiOrigin[]): string {
   return parts.length ? ` from ${parts.join(" and ")}` : "";
 }
 
+/** "8.4 s", or "1 min 12 s" from a minute up. */
+export function tookText(seconds: number): string {
+  if (seconds < 59.95) return `${Number(seconds.toFixed(1))} s`;
+  const whole = Math.round(seconds);
+  return `${Math.floor(whole / 60)} min ${whole % 60} s`;
+}
+
 export const isFinished = (b: AiBuild) => b.status === "done" || b.status === "failed";
 
 // A new step appears no sooner than this after the one before it, however

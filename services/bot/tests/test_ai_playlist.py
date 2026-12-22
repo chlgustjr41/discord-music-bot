@@ -1295,6 +1295,71 @@ async def test_a_web_playlist_records_its_search_and_every_decision(
     }
 
 
+def _takes(clock, seconds, call):
+    """`call`, on a clock that moves on by `seconds` while it runs."""
+    async def slow(*args, **kwargs):
+        clock.now += seconds
+        return await call(*args, **kwargs)
+    return slow
+
+
+async def test_the_record_says_how_long_each_stage_took_and_what_it_ran_on(
+    builder, service, sid, guild_id, curator, clock, caplog
+):
+    curator.curate = _takes(clock, 30, curator.curate)
+    service.find_song = _takes(clock, 0.5, service.find_song)
+    with caplog.at_level("INFO"):
+        await builder.build(guild_id, _web(10, effort="thorough", model="sol"))
+    saved = service.repo.ai_playlists[sid]["kpop"]
+    search, pick = saved["timing"]
+    assert search == {
+        "stage": "search", "seconds": 30.0, "model": "gpt-6.2-sol", "tier": "sol",
+        "effort": "thorough", "thinking": "", "searches": 1, "fellBack": False,
+    }
+    assert pick == {"stage": "pick", "seconds": 5.0, "model": ""}
+    assert saved["stats"]["seconds"] == 35.0
+    [line] = [r.getMessage() for r in caplog.records if "built in" in r.getMessage()]
+    assert line == "ai playlist built in 35.0s (search 30.0s, pick 5.0s): 10 of 10 tracks"
+
+
+async def test_a_second_search_has_its_own_row_and_picking_stays_one(
+    builder, service, sid, guild_id, clock
+):
+    curator = builder.curator = FakeCurator(per_call=4)
+    curator.curate = _takes(clock, 10, curator.curate)
+    service.find_song = _takes(clock, 1, service.find_song)
+    curator.answers_as = "gpt-4o-mini"
+    await builder.build(guild_id, _web(8, model="sol"))
+    saved = service.repo.ai_playlists[sid]["kpop"]
+    assert [(e["stage"], e["seconds"]) for e in saved["timing"]] == [
+        ("search", 10.0), ("search", 10.0), ("pick", 8.0),
+    ]
+    # The model that answered, not the one that was asked for.
+    assert saved["timing"][0]["model"] == "gpt-4o-mini" and saved["timing"][0]["fellBack"]
+
+
+async def test_a_failed_build_still_logs_its_time_and_not_its_topic(
+    builder, guild_id, curator, clock, caplog
+):
+    curator.error = CuratorError("curation failed: 500")
+    curator.curate = _takes(clock, 90, curator.curate)
+    with caplog.at_level("INFO"), pytest.raises(BuildError):
+        await builder.build(guild_id, _web(5, topic="secret topic"))
+    assert "ai playlist stopped after 90.0s (search 90.0s)" in caplog.text
+    assert "secret topic" not in caplog.text
+
+
+async def test_a_history_playlist_has_a_time_and_no_model(
+    builder, service, sid, guild_id, clock
+):
+    service.repo.music_history_top = _takes(
+        clock, 2, lambda *_: asyncio.sleep(0, [
+            {"title": "A", "artist": "X", "url": "https://youtu.be/a"}]))
+    await builder.build(guild_id, Action("create_playlist", source="history_top", count=1))
+    [saved] = service.repo.ai_playlists[sid].values()
+    assert saved["timing"] == [{"stage": "history", "seconds": 2.0, "model": ""}]
+
+
 async def test_a_playlist_from_the_pool_says_so_and_cites_the_earlier_search(
     builder, service, sid, guild_id, clock
 ):
@@ -1557,7 +1622,7 @@ async def test_a_chosen_tier_model_is_used_and_told_how_hard_to_think(effort, th
     assert body["model"] == "gpt-6.3-astra"
     assert body["reasoning"] == {"effort": thinking}
     assert body["max_output_tokens"] == 12000
-    assert got.model == "gpt-6.3-astra"
+    assert got.model == "gpt-6.3-astra" and got.thinking
 
 
 async def test_the_default_model_is_never_sent_a_reasoning_setting():
@@ -1585,6 +1650,7 @@ async def test_a_refused_tier_model_falls_back_to_the_default_model(refusal):
     # The search effort itself survives the fallback.
     assert bodies[2]["max_tool_calls"] == 4
     assert got.model == "gpt-4o-mini" and got.candidates
+    assert got.thinking == ""       # the default model is not told how hard
 
 
 async def test_a_tier_model_failure_that_is_not_a_refusal_is_not_retried():

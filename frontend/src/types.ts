@@ -196,6 +196,8 @@ export interface AiPlaylist {
   // How it was made. Absent on playlists built before the record existed.
   basis?: AiOrigin[];
   log?: AiLogEntry[];
+  // How long each stage took and what it ran on. Absent on older playlists.
+  timing?: AiStageTiming[];
   stats?: {
     searched: boolean;
     found: number;
@@ -204,6 +206,20 @@ export interface AiPlaylist {
     rejected?: number; // candidates that did not meet the request
     seconds: number;
   };
+}
+
+// One stage of a build. `seconds` never overlap between stages, so they add
+// up to no more than `stats.seconds`.
+export interface AiStageTiming {
+  stage: "history" | "understand" | "conditions" | "catalog" | "search" | "pick";
+  seconds: number;
+  model: string; // the model id that answered; "" when none was used
+  tier?: string; // the tier it was chosen as; "" = the bot's own default
+  fellBack?: boolean; // the tier's model was refused; the default answered
+  effort?: AiEffort; // the search effort: how many searches, how strict
+  thinking?: string; // how hard the model was told to think, "" = not told
+  searches?: number; // web searches made
+  failed?: boolean;
 }
 
 export type AiEffort = "quick" | "balanced" | "thorough";

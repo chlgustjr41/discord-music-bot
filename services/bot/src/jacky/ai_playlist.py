@@ -61,6 +61,7 @@ is this module's rules. Nothing in the record is invented after the fact.
 """
 
 import asyncio
+import contextlib
 import dataclasses
 import datetime
 import logging
@@ -410,6 +411,39 @@ class BuildProgress:
         # part of the live document: it is written once, at the end.
         self.started = now
         self.log: list[dict] = []
+        # How long each stage took and what it ran on; saved with the log.
+        self.timing: list[dict] = []
+
+    @contextlib.contextmanager
+    def timed(self, clock: Any, stage: str, **settings: Any) -> Any:
+        """Measure one stage of the build. `settings` say what it ran on —
+        `model`, `tier`, `effort`, … — and the caller may add to the entry
+        it is handed while the stage runs. Stages never overlap, so their
+        seconds add up to no more than the build's. Finding the songs
+        happens in turns, between searches; its turns are one entry."""
+        entry = {"stage": stage, "seconds": 0.0, "model": "", **settings}
+        began = clock()
+        try:
+            yield entry
+        except BaseException:
+            entry["failed"] = True
+            raise
+        finally:
+            seconds = max(0.0, clock() - began)
+            if stage == "pick":
+                for earlier in [e for e in self.timing if e["stage"] == stage]:
+                    seconds += earlier["seconds"]
+                    self.timing.remove(earlier)
+            entry["seconds"] = seconds
+            self.timing.append(entry)
+
+    def timings(self) -> list[dict]:
+        return [{**e, "seconds": round(e["seconds"], 1)} for e in self.timing]
+
+    def took(self, now: float) -> str:
+        """The build's time for the bot's own log. No topic, no song names."""
+        parts = ", ".join(f"{e['stage']} {e['seconds']:.1f}s" for e in self.timing)
+        return f"{max(0.0, now - self.started):.1f}s" + (f" ({parts})" if parts else "")
 
     def record(self, now: float, kind: str, **fields: Any) -> None:
         """Append one step to the playlist's build record. `t` is seconds
@@ -590,15 +624,21 @@ class AiPlaylistBuilder:
         try:
             outcome = await self._build(guild_id, action, progress)
         except BuildError as exc:
+            log.info("ai playlist stopped after %s", progress.took(self.clock()))
             progress.step("end", f"Stopped: {exc}")
             await progress.update(status="failed", considering=[], error=str(exc))
             raise
         except Exception:
+            log.info("ai playlist stopped after %s", progress.took(self.clock()))
             progress.step("end", "Stopped: something went wrong.")
             await progress.update(
                 status="failed", considering=[], error="something went wrong."
             )
             raise
+        log.info(
+            "ai playlist built in %s: %d of %d tracks",
+            progress.took(self.clock()), outcome.tracks, outcome.requested,
+        )
         progress.step(
             "end",
             f"Saved as “{outcome.name}” — {_counted(outcome, 'songs')}"
@@ -645,13 +685,16 @@ class AiPlaylistBuilder:
         if not self._reads(action):
             return action, "", action.prompt
         try:
-            reading = await self.reader.read(
-                topic=action.query, prompt=action.prompt, language=action.language,
-                known=await self._known_names(sid),
-                today=datetime.datetime.fromtimestamp(
-                    self.clock(), datetime.UTC
-                ).strftime("%Y-%m-%d"),
-            )
+            with progress.timed(
+                self.clock, "understand", model=getattr(self.reader, "model", ""),
+            ):
+                reading = await self.reader.read(
+                    topic=action.query, prompt=action.prompt, language=action.language,
+                    known=await self._known_names(sid),
+                    today=datetime.datetime.fromtimestamp(
+                        self.clock(), datetime.UTC
+                    ).strftime("%Y-%m-%d"),
+                )
         except ModelError as exc:
             # Transcript-safe: ModelError carries a status or an exception type.
             log.warning("ai playlist request not read (%s)", exc)
@@ -703,9 +746,12 @@ class AiPlaylistBuilder:
         query: PlaylistQuery | None = None
         if self.parser is not None and (action.query or words):
             try:
-                query = await self.parser.parse(
-                    topic=action.query, prompt=words, today=today
-                )
+                with progress.timed(
+                    self.clock, "conditions", model=getattr(self.parser, "model", ""),
+                ):
+                    query = await self.parser.parse(
+                        topic=action.query, prompt=words, today=today
+                    )
             except Exception as exc:  # noqa: BLE001 — the build does not depend on it
                 # Type only: the request is transcribed speech.
                 log.warning("ai playlist conditions not read: %s", type(exc).__name__)
@@ -756,7 +802,8 @@ class AiPlaylistBuilder:
         count = action.count
         brief: _Brief | None = None
         if action.source in ("history_top", "history_recent"):
-            tracks = await self._history_tracks(sid, action.source, count)
+            with progress.timed(self.clock, "history"):
+                tracks = await self._history_tracks(sid, action.source, count)
             base = "Most Played" if action.source == "history_top" else "Recently Played"
             # Nothing was weighed or looked up: the history IS the playlist.
             progress.record(
@@ -820,6 +867,8 @@ class AiPlaylistBuilder:
             "shortfall": shortfall,
             # How it was made: every step, and the totals.
             "log": progress.log,
+            # Each stage's seconds, with the model and effort it ran on.
+            "timing": progress.timings(),
             "basis": list(progress.data["basis"]),
             "stats": {
                 "searched": bool(progress.data["searched"]),
@@ -1206,18 +1255,28 @@ class AiPlaylistBuilder:
                 shown_at[0] = now
                 await progress.update(queries=queries)
 
+        tier = action.model if action.model in self.models else ""
         try:
-            result = await self.curator.curate(
-                action.query, want=want, language=action.language,
-                taste=taste, avoid=avoid,
-                effort=action.effort, prompt=action.prompt,
-                # A thorough search may run several; never more than today
-                # has left.
-                max_searches=self.daily_search_cap - spent,
-                model=self.models.get(action.model),
-                on_progress=show,
-                today=brief.today, requirements=brief.requirements(),
-            )
+            with progress.timed(
+                self.clock, "search", effort=_effort_name(action.effort), tier=tier,
+                model=self.models.get(tier) or getattr(self.curator, "model", ""),
+            ) as timed:
+                result = await self.curator.curate(
+                    action.query, want=want, language=action.language,
+                    taste=taste, avoid=avoid,
+                    effort=action.effort, prompt=action.prompt,
+                    # A thorough search may run several; never more than today
+                    # has left.
+                    max_searches=self.daily_search_cap - spent,
+                    model=self.models.get(action.model),
+                    on_progress=show,
+                    today=brief.today, requirements=brief.requirements(),
+                )
+                timed.update(
+                    model=result.model, thinking=result.thinking,
+                    searches=max(1, result.searches),
+                    fellBack=bool(tier) and result.model != self.models.get(tier),
+                )
         except CuratorSpentError as exc:
             # Billed, though nothing usable came back.
             await self.repo.set_ai_usage(sid, day, spent + max(1, exc.searches))
@@ -1283,12 +1342,21 @@ class AiPlaylistBuilder:
         await progress.update()
         # A few more than needed: a link may since have died or been voted
         # down.
-        answer = await self.librarian.ask(
-            topic=action.query, prompt=action.prompt,
-            want=count + max(2, count // 5), server_id=sid,
-            topic_key=brief.fit_key, model=self.models.get(action.model),
-            query=brief.query if self.parser is not None else None, partial=True,
-        )
+        tier = action.model if action.model in self.models else ""
+        with progress.timed(self.clock, "catalog") as timed:
+            answer = await self.librarian.ask(
+                topic=action.query, prompt=action.prompt,
+                want=count + max(2, count // 5), server_id=sid,
+                topic_key=brief.fit_key, model=self.models.get(action.model),
+                query=brief.query if self.parser is not None else None, partial=True,
+            )
+            if answer.model:
+                timed.update(
+                    model=answer.model, tier=tier,
+                    fellBack=bool(tier) and answer.model != self.models.get(tier),
+                )
+            if answer.outcome == "failed":
+                timed["failed"] = True
         progress.record(
             self.clock(), "catalog", outcome=answer.outcome, size=answer.size,
             matched=answer.matched, considered=answer.considered,
@@ -1332,6 +1400,16 @@ class AiPlaylistBuilder:
     async def _draw(
         self, entries: list[dict], count: int, progress: BuildProgress,
         brief: _Brief, *, chosen: list[dict] | None = None, ordered: bool = False,
+    ) -> list[dict]:
+        """Pick the songs (see _pick), and measure how long it takes."""
+        with progress.timed(self.clock, "pick"):
+            return await self._pick(
+                entries, count, progress, brief, chosen=chosen, ordered=ordered,
+            )
+
+    async def _pick(
+        self, entries: list[dict], count: int, progress: BuildProgress,
+        brief: _Brief, *, chosen: list[dict] | None, ordered: bool,
     ) -> list[dict]:
         """Pick `count` playable tracks that meet the request from the pool,
         least-served first.

@@ -267,6 +267,9 @@ class CuratorResult:
     # The model that actually answered — which is not the one asked for when
     # that one was refused and the default stood in.
     model: str = ""
+    # How hard that model was told to think ("low" … "high"); "" when it was
+    # not told, as the default model never is.
+    thinking: str = ""
 
 
 @dataclass(frozen=True)
@@ -859,7 +862,7 @@ class OpenAIPlaylistCurator:
             body = plain or body
             attempts.append({k: v for k, v in body.items() if k != "include"})
         payload = None
-        answered_by = ""
+        answered_by = thinking = ""
         try:
             for attempt in attempts:
                 async with self.http.post(
@@ -880,6 +883,7 @@ class OpenAIPlaylistCurator:
                     else:
                         payload = await resp.json()
                     answered_by = attempt["model"]
+                    thinking = (attempt.get("reasoning") or {}).get("effort", "")
                     break
         except CuratorError:
             raise
@@ -906,7 +910,7 @@ class OpenAIPlaylistCurator:
             queries=queries, sources=sources, note=note_from_text(text),
             reasoning=reasoning_from_text(text),
             criteria=criteria_from_text(text),
-            model=answered_by,
+            model=answered_by, thinking=thinking,
         )
 
 
