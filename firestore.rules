@@ -271,6 +271,24 @@ service cloud.firestore {
         allow update: if false;
       }
 
+      // "Run now" for one of the song catalog's jobs. The document id IS the
+      // job, so a server has at most these four however often someone
+      // presses, and there is nothing in one but the time. Pressing again
+      // before the bot has read it only renews that time. The bot deletes it
+      // once read, and reports on catalogStatus/jobs.
+      //
+      // What a press may cause is bounded by the bot, not here: one run at a
+      // time, a rest between runs, and the operator's daily number of paid
+      // searches (services/bot/src/jacky/state/catalog_jobs.py).
+      match /catalogRuns/{job} {
+        allow create, update: if isSnowflake(serverId)
+          && job in ['grow-playlists', 'grow-keywords', 'find-links', 'describe']
+          && exists(/databases/$(database)/documents/servers/$(serverId))
+          && request.resource.data.keys().hasOnly(['at'])
+          && request.resource.data.at == request.time;
+        allow read, delete: if false;
+      }
+
       // "Most dragged" leaderboard. Written only by the dashboard, one
       // increment per drag. The id is derived from the track URL by the
       // client (see logDrag in frontend/src/components/Queue.tsx).
@@ -360,14 +378,25 @@ service cloud.firestore {
     }
 
     // ── The song catalog's status ────────────────────────────────────────
-    // One document, `global`, written by the bot: how many songs the
+    // Two documents, written by the bot. `global`: how many songs the
     // catalog holds, what arrived lately, and how its web searches are
-    // rationed. It is the same for every server — the catalog is shared —
-    // and holds nothing about any one of them (each server's own keywords
-    // live under /servers). So it is readable by anyone who asks for it by
-    // name, like a session code; it cannot be listed, and no client writes.
+    // rationed. `jobs`: how the last requested run of each job went. They
+    // are the same for every server — the catalog is shared — and hold
+    // nothing about any one of them (each server's own keywords live under
+    // /servers). So they are readable by anyone who asks for them by name,
+    // like a session code; they cannot be listed, and no client writes.
     match /catalogStatus/{docId} {
-      allow get: if docId == 'global';
+      allow get: if docId in ['global', 'jobs'];
+      allow list: if false;
+      allow write: if false;
+    }
+
+    // The catalog's songs, in pages: `index` names the pages, `p<n>` holds
+    // them. Songs and what is known about them, never who asked for one or
+    // where (services/bot/src/jacky/state/catalog_tracks.py). Same access as
+    // the status above.
+    match /catalogTracks/{page} {
+      allow get: if page == 'index' || page.matches('^p[0-9]{1,8}$');
       allow list: if false;
       allow write: if false;
     }

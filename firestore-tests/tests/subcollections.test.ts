@@ -8,6 +8,7 @@
  *   aiPlaylists     bot writes        dashboard reads + deletes playlists
  *   aiBuilds        bot writes        dashboard reads only (live progress)
  *   growKeywords    dashboard adds    read, create (bounded), delete; never update
+ *   catalogRuns     dashboard asks    create / renew only, four fixed ids; bot deletes
  *   dragStats       dashboard only    read; +1 per write; no delete
  *   memberStats     dashboard only    read; keyed by uid / browser id
  *   history         bot only          nothing for clients
@@ -97,6 +98,7 @@ describe("subcollections — only the named ones exist for clients", () => {
     "aiPlaylists",
     "aiBuilds",
     "growKeywords",
+    "catalogRuns",
     "playlists",
     "memberStats",
     "dragStats",
@@ -438,6 +440,54 @@ describe("aiBuilds", () => {
     await assertFails(updateDoc(ref, { picked: [{ title: "x", artist: "y", thumbnail: "" }] }));
     await assertFails(deleteDoc(ref));
     await assertFails(setDoc(doc(sub(db(), "aiBuilds"), "other"), progress));
+  });
+});
+
+// ── catalogRuns ───────────────────────────────────────────────────────────
+
+describe("catalogRuns", () => {
+  const JOBS = ["grow-playlists", "grow-keywords", "find-links", "describe"];
+  const run = (db: Firestore, job: string, guild = GUILD) => doc(sub(db, "catalogRuns", guild), job);
+
+  it.each([
+    ["signed out", () => anon()],
+    ["signed in", () => asUser("alice")],
+  ])("CatalogJobs.tsx: ask for each job, and ask again (%s)", async (_who, db) => {
+    for (const job of JOBS) {
+      await assertSucceeds(setDoc(run(db(), job), { at: serverTimestamp() }));
+      await assertSucceeds(setDoc(run(db(), job), { at: serverTimestamp() }));
+    }
+  });
+
+  it.each(["publish-status", "publish-tracks", "describe2", "x"])(
+    "%s is not a job anyone can ask for",
+    async (job) => {
+      await assertFails(setDoc(run(anon(), job), { at: serverTimestamp() }));
+    },
+  );
+
+  it.each([
+    ["a time of the client's choosing", { at: Timestamp.fromMillis(0) }],
+    ["no time", {}],
+    ["anything besides the time", { at: serverTimestamp(), force: true }],
+  ])("rejects %s", async (_label, data) => {
+    await assertFails(setDoc(run(anon(), "describe"), data));
+  });
+
+  it("not for a server the bot never made, or an id that is no server", async () => {
+    await assertFails(
+      setDoc(run(anon(), "describe", "999999999999999999"), { at: serverTimestamp() }),
+    );
+    await assertFails(setDoc(run(anon(), "describe", "not-a-guild"), { at: serverTimestamp() }));
+  });
+
+  it("a request cannot be read or withdrawn by a client", async () => {
+    await setDoc(run(admin(), "describe"), { at: serverTimestamp() });
+    for (const db of [anon(), asUser("mallory")]) {
+      await assertFails(getDoc(run(db, "describe")));
+      await assertFails(getDocs(sub(db, "catalogRuns")));
+      await assertFails(deleteDoc(run(db, "describe")));
+    }
   });
 });
 

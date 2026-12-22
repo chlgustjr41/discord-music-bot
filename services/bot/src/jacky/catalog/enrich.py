@@ -26,6 +26,7 @@ from typing import Any
 
 from jacky.api.catalog_models import TAG_BATCH, ModelError
 from jacky.api.song_facts import StoreBusy
+from jacky.catalog.grow import NotDone, counted
 from jacky.catalog.store import pack_vector
 
 log = logging.getLogger("jacky.enrich")
@@ -126,6 +127,20 @@ class Enricher:
             )
             done += i in tags
         return done
+
+    async def run_now(self) -> str:
+        """One batch, because someone asked for it."""
+        if not await self.catalog.pending_enrichment(1):
+            return "Every song that can be described already is."
+        try:
+            done = await self.run_once()
+        except StoreBusy as exc:
+            raise NotDone(
+                "The music store asked for fewer requests. Try again in 20 minutes."
+            ) from exc
+        if not done:
+            raise NotDone("No song could be described this time. Try again later.")
+        return f"Described {counted(done, 'song')}."
 
     async def job(self) -> float:
         """One pass, for the background loop (catalog/worker.py)."""

@@ -139,17 +139,64 @@ makes the next one less likely.
 | `find-links` | free | Looks up songs known by name only, three a minute at most. Unfindable ones are marked so. |
 | `describe` | fractions of a cent | Section 3 above. |
 | `publish-status` | free | Writes what the dashboard shows (below). Only when something changed. |
+| `publish-tracks` | free | Publishes the list of songs (below), every two minutes at most. Only the pages that changed. |
 
 ### On the dashboard
 
 The **Song Catalog** panel of the session dashboard shows the catalog's size,
-what arrived lately, how searches are rationed, and this server's keywords —
-which anyone there can add and remove (`jacky/state/grow_keywords.py`).
+every song in it, the growth jobs, how searches are rationed, and this
+server's keywords — which anyone there can add and remove
+(`jacky/state/grow_keywords.py`).
 
 | Document | Written by | Holds |
 |---|---|---|
 | `servers/{guild}/growKeywords/{id}` | the dashboard creates and deletes; the bot adds status | `{keyword, addedBy, addedAt}` + `{status, lastRunAt, lastAdded, nextRunAt}` |
 | `catalogStatus/global` | the bot only | songs, playable, added this week, the ten newest, the schedule, the operator's keywords and charts |
+| `catalogStatus/jobs` | the bot only | per job: `{available, state, text, at, readyAt}` — how its last requested run went |
+| `catalogTracks/index`, `catalogTracks/p<n>` | the bot only | the songs, 200 track ids to a page; the index names each page and its hash |
+| `servers/{guild}/catalogRuns/{job}` | the dashboard creates; the bot deletes | `{at}` — "run this job once, now" |
+
+#### The list of songs
+
+`jacky/state/catalog_tracks.py`. The catalog is a file only the bot can read,
+so the bot publishes a copy. The dashboard listens to the index alone and
+fetches a page only when its hash changed. The newest 30,000 songs are listed.
+
+Each song shows its link, length, release date, language, genres, moods,
+plays, votes, when it was added, what is still missing (no link yet, not
+found, not described), and **who it is here because of** — the `source` its
+row was created with:
+
+| `source` | Shown as | Counts as |
+|---|---|---|
+| `play` | Person · asked for by name | added by people |
+| `build` | Person · AI playlist request — also a candidate the search returned and the playlist did not use | added by people |
+| `grow` | Growth job | added by growth jobs |
+
+A song keeps the source it first arrived by, however often it is played later.
+
+The list is the same for every server and readable by anyone who knows the
+project, like the status above. It never says who asked for a song, or on
+which server.
+
+#### Run now
+
+`jacky/state/catalog_jobs.py`. One button per job; a job this bot does not
+have is shown, disabled, with the reason.
+
+| Button | One press |
+|---|---|
+| Read chart playlists | Reads every playlist, though read today already. New entries are then looked up at the usual pace. |
+| Search for a keyword | One web search, for the keyword that has waited longest, though not due. **Refused once `CATALOG_GROW_DAILY_SEARCHES` is reached.** |
+| Find missing links | Looks up 15 songs. |
+| Describe songs | Describes up to 25 songs. |
+
+Anyone with the session code can press these, so the bot bounds them: a run
+waits for the job running now, one run of a job at a time, and five minutes'
+rest after it — for all servers together. A request made while the bot was
+away for more than ten minutes is dropped.
+
+#### Keywords
 
 A keyword's `status` is `queued` (waiting for a search), `scheduled`
 (searched; next at `nextRunAt`), `failed` (retried in six hours),

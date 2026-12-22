@@ -6,8 +6,18 @@ import {
   keywordStatusText,
   relativeTime,
   rememberVote,
+  sinceTime,
   votesFor,
 } from "./catalog";
+
+describe("sinceTime", () => {
+  it("something that happened is never still to come", () => {
+    // The bot's clock ahead of the browser's, or the page's "now" a minute old.
+    expect(sinceTime(1000 + 60, 1000)).toBe("just now");
+    expect(sinceTime(1000, 1000)).toBe("just now");
+    expect(sinceTime(0, 7200)).toBe("2 hours ago");
+  });
+});
 
 describe("checkKeyword", () => {
   it("tidies what was typed", () => {

@@ -919,6 +919,72 @@ class Catalog:
             ]
         return await self._call(names, default=[]) or []
 
+    # ── the whole catalog, for the dashboard (state/catalog_tracks.py) ───
+
+    @property
+    def revision(self) -> int:
+        """Goes up whenever anything in the file is written (the bot is its
+        only writer): the same number twice means nothing to read again."""
+        return self._db.total_changes
+
+    def _listing(self, limit: int) -> list[dict]:
+        tracks = self._all(
+            "SELECT id, title, artist, source, added_at, dead_at, plays, year, "
+            "release_date, duration, language, enriched_at FROM tracks "
+            "ORDER BY id DESC LIMIT ?", limit,
+        )
+        if not tracks:
+            return []
+        oldest = tracks[-1]["id"]
+        # Each track's links, the one that would be played first — the same
+        # order as _known_track, so the list never shows another link.
+        best: dict[int, sqlite3.Row] = {}
+        for row in self._all(
+            "SELECT u.track_id, u.url, u.thumbnail, u.duration, "
+            "COALESCE(v.up, 0) AS up, COALESCE(v.down, 0) AS down "
+            "FROM urls u LEFT JOIN votes v ON v.url = u.url WHERE u.track_id >= ? "
+            "ORDER BY COALESCE(v.down, 0) > COALESCE(v.up, 0), "
+            "COALESCE(v.up, 0) > COALESCE(v.down, 0) DESC, u.score DESC, u.added_at",
+            oldest,
+        ):
+            best.setdefault(row["track_id"], row)
+        tags: dict[tuple[int, str], list[str]] = {}
+        for row in self._all(
+            "SELECT track_id, kind, tag FROM tags WHERE track_id >= ? ORDER BY tag", oldest,
+        ):
+            tags.setdefault((row["track_id"], row["kind"]), []).append(row["tag"])
+        out = []
+        for t in tracks:
+            link = best.get(t["id"])
+            rejected = link is not None and link["down"] > link["up"]
+            usable = link is not None and not rejected
+            out.append({
+                "id": t["id"], "title": t["title"], "artist": t["artist"],
+                "source": t["source"], "addedAt": t["added_at"], "plays": t["plays"],
+                "year": t["year"], "released": t["release_date"],
+                "language": t["language"],
+                "genres": tags.get((t["id"], "genre"), []),
+                "moods": tags.get((t["id"], "mood"), []),
+                "described": t["enriched_at"] is not None,
+                "url": link["url"] if usable else "",
+                "thumbnail": link["thumbnail"] if usable else "",
+                "duration": (link["duration"] if usable else 0) or t["duration"] or 0,
+                "up": link["up"] if link else 0, "down": link["down"] if link else 0,
+                "state": (
+                    "ready" if usable else "rejected" if rejected
+                    else "missing" if t["dead_at"] else "waiting"
+                ),
+            })
+        return out
+
+    async def listing(self, limit: int) -> list[dict] | None:
+        """The newest `limit` tracks with everything known about each, newest
+        first. "state" is "ready" (has a link to play), "waiting" (not looked
+        up yet), "missing" (looked for in vain) or "rejected" (people marked
+        its only links wrong). None — not [] — when it could not be read:
+        the caller must not take a failure for an empty catalog."""
+        return await self._call(self._listing, limit, default=None)
+
     # ── numbers ──────────────────────────────────────────────────────────
 
     def _stats(self) -> dict:

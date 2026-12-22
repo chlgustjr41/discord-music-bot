@@ -9,6 +9,7 @@ later, and never takes the loop or another job down with it.
 
 import asyncio
 import logging
+from collections import deque
 from collections.abc import Awaitable, Callable
 
 log = logging.getLogger("jacky.catalog.worker")
@@ -37,6 +38,7 @@ class CatalogWorker:
         self._due: dict[str, float] = {}
         self._woken: asyncio.Event | None = None
         self._woken_jobs: set[str] = set()
+        self._once: deque[Callable[[], Awaitable[None]]] = deque()
 
     def start(self) -> None:
         if self._task is None and self.jobs:
@@ -56,6 +58,7 @@ class CatalogWorker:
         updated in place. Returns seconds until the next one is due."""
         now = self.clock()
         for name, job in self.jobs.items():
+            await self._run_once()
             if due.get(name, 0.0) > now:
                 continue
             self._woken_jobs.discard(name)
@@ -71,6 +74,7 @@ class CatalogWorker:
             if name in self._woken_jobs:
                 wait = 1.0
             due[name] = self.clock() + max(1.0, wait)
+        await self._run_once()
         return max(1.0, min(due.values()) - self.clock())
 
     def wake(self, name: str) -> None:
@@ -82,6 +86,25 @@ class CatalogWorker:
             self._woken_jobs.add(name)
             if self._woken is not None:
                 self._woken.set()
+
+    def once(self, run: Callable[[], Awaitable[None]]) -> None:
+        """Run `run` one time, as soon as the job running now (if any) is
+        done: something a person asked for. In this same task, because the
+        jobs share state and none of them expects another beside it. Call
+        from the bot's event loop."""
+        self._once.append(run)
+        if self._woken is not None:
+            self._woken.set()
+
+    async def _run_once(self) -> None:
+        while self._once:
+            run = self._once.popleft()
+            try:
+                await run()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — contained, like a job
+                log.warning("one-off catalog run failed: %s", type(exc).__name__)
 
     async def _wait(self, seconds: float) -> None:
         """Sleep, or until woken — whichever comes first."""
