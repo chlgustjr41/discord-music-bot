@@ -1,7 +1,14 @@
-import { useEffect, useState } from "react";
-import { collection, doc, onSnapshot } from "firebase/firestore";
+import { useEffect, useRef, useState } from "react";
+import { collection, doc, getDoc, onSnapshot } from "firebase/firestore";
 import { db } from "../firebase";
-import type { CatalogStatus, GrowKeyword } from "../types";
+import { parsePage, parsePages } from "../lib/catalogTracks";
+import type {
+  CatalogJob,
+  CatalogJobName,
+  CatalogStatus,
+  CatalogTrack,
+  GrowKeyword,
+} from "../types";
 
 /**
  * catalogStatus/global — what the bot's song catalog holds and how its web
@@ -55,4 +62,93 @@ export function useGrowKeywords(serverId: string, enabled: boolean): GrowKeyword
   }, [serverId, enabled]);
 
   return keywords;
+}
+
+/**
+ * catalogStatus/jobs — which of the catalog's jobs this bot has, and how the
+ * last requested run of each went. `null` when the bot has not written it.
+ */
+export function useCatalogJobs(enabled: boolean): Partial<Record<CatalogJobName, CatalogJob>> | null {
+  const [jobs, setJobs] = useState<Partial<Record<CatalogJobName, CatalogJob>> | null>(null);
+
+  useEffect(() => {
+    if (!enabled) return;
+    return onSnapshot(
+      doc(db, "catalogStatus", "jobs"),
+      (snap) => setJobs(snap.exists() ? (snap.data().jobs ?? null) : null),
+      (e) => {
+        console.warn("useCatalogJobs: listen failed", e);
+        setJobs(null);
+      },
+    );
+  }, [enabled]);
+
+  return jobs;
+}
+
+export interface CatalogTracksState {
+  /** `undefined` while loading; `null` when the bot publishes no list. */
+  tracks: CatalogTrack[] | null | undefined;
+  /** Songs in the catalog; more than are listed when it is very large. */
+  total: number;
+  /** Some pages could not be read: what is shown is not everything. */
+  incomplete: boolean;
+}
+
+/**
+ * The catalog's songs, newest first. The bot publishes them in pages with an
+ * index naming each page's hash; this listens to the index alone and fetches
+ * only the pages that changed, because every page read is billed.
+ */
+export function useCatalogTracks(enabled: boolean): CatalogTracksState {
+  const [state, setState] = useState<CatalogTracksState>({
+    tracks: undefined, total: 0, incomplete: false,
+  });
+  const cache = useRef(new Map<string, { hash: string; tracks: CatalogTrack[] }>());
+
+  useEffect(() => {
+    if (!enabled) return;
+    let latest = 0;
+    const unsubscribe = onSnapshot(
+      doc(db, "catalogTracks", "index"),
+      async (snap) => {
+        const turn = ++latest;
+        if (!snap.exists()) {
+          setState({ tracks: null, total: 0, incomplete: false });
+          return;
+        }
+        const index = snap.data();
+        const pages = parsePages(index.pages);
+        let incomplete = false;
+        await Promise.all(
+          pages.map(async ({ id, hash }) => {
+            if (cache.current.get(id)?.hash === hash) return;
+            try {
+              const page = await getDoc(doc(db, "catalogTracks", id));
+              cache.current.set(id, { hash, tracks: parsePage(page.data()?.tracks) });
+            } catch (e) {
+              console.warn("useCatalogTracks: page not read", e);
+              incomplete = true;
+            }
+          }),
+        );
+        // A newer index arrived, or the panel closed, while pages loaded.
+        if (turn !== latest) return;
+        const tracks = pages.flatMap(({ id }) => cache.current.get(id)?.tracks ?? []);
+        tracks.sort((a, b) => b.addedAt - a.addedAt || b.id - a.id);
+        const total = typeof index.total === "number" ? index.total : tracks.length;
+        setState({ tracks, total, incomplete });
+      },
+      (e) => {
+        console.warn("useCatalogTracks: listen failed", e);
+        setState({ tracks: null, total: 0, incomplete: false });
+      },
+    );
+    return () => {
+      latest = -1;
+      unsubscribe();
+    };
+  }, [enabled]);
+
+  return state;
 }

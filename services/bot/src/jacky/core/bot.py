@@ -325,6 +325,7 @@ class JackyBot(commands.Bot):
 
         settings, key, curator = self.settings, self.settings.openai_api_key, None
         jobs: dict = {}
+        enricher = None
         if key:
             from jacky.api.catalog_models import Embedder, TrackTagger
             from jacky.api.playlist_curator import OpenAIPlaylistCurator
@@ -334,11 +335,14 @@ class JackyBot(commands.Bot):
             curator = OpenAIPlaylistCurator(
                 self.http_session, key, settings.openai_playlist_model
             )
-            jobs["describe"] = Enricher(
+            enricher = Enricher(
                 catalog, ItunesFacts(self.http_session),
                 TrackTagger(self.http_session, key, settings.openai_intent_model),
                 Embedder(self.http_session, key, settings.openai_embedding_model),
-            ).job
+            )
+            jobs["describe"] = enricher.job
+        from jacky.state.catalog_jobs import CatalogRunWatcher, JobRuns
+        from jacky.state.catalog_tracks import CatalogTracksPublisher
         from jacky.state.grow_keywords import GrowKeywordWatcher, GrowStatusPublisher
 
         grower = Grower(
@@ -357,11 +361,25 @@ class JackyBot(commands.Bot):
             interval_hours=settings.catalog_grow_interval_hours,
         )
         jobs["publish-status"] = publisher.job
+        jobs["publish-tracks"] = CatalogTracksPublisher(self.repo, catalog).job
         self.catalog_worker = CatalogWorker(jobs)
         self.grow_keywords = GrowKeywordWatcher(
             self, self.repo, grower, self.catalog_worker
         )
         publisher.watcher = self.grow_keywords
+        # "Run now" on the dashboards: one button per job this bot has.
+        runs = {
+            name: run for name, run in {
+                "grow-playlists": grower.playlists_now,
+                "grow-keywords": grower.keywords_now,
+                "find-links": grower.links_now,
+                "describe": enricher.run_now if enricher else None,
+            }.items() if name in jobs
+        }
+        self.catalog_runs = CatalogRunWatcher(
+            self, self.repo, JobRuns(self.repo, self.catalog_worker, runs)
+        )
+        self.catalog_runs.start()
         self.grow_keywords.start()
         self.catalog_worker.start()
 
@@ -391,6 +409,8 @@ class JackyBot(commands.Bot):
             self.summon_watcher.stop()
         if getattr(self, "grow_keywords", None):
             self.grow_keywords.stop()
+        if getattr(self, "catalog_runs", None):
+            self.catalog_runs.stop()
         if getattr(self, "catalog_worker", None):
             await self.catalog_worker.stop()
         if self._health_runner:

@@ -4,14 +4,20 @@
  * exactly as the bot writes them.
  */
 
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CatalogGrowth } from "./CatalogGrowth";
 import { TrackFeedback } from "./TrackFeedback";
-import type { CatalogStatus, TrackFeedback as Feedback } from "../types";
+import type { CatalogJob, CatalogStatus, CatalogTrack, TrackFeedback as Feedback } from "../types";
 
 const store = vi.hoisted(() => ({
   status: null as unknown,
+  jobs: null as unknown,
+  // catalogTracks: page id -> document. No "index" = a bot that lists nothing.
+  tracks: {} as Record<string, unknown>,
+  listeners: new Map<string, (snap: unknown) => void>(),
+  getDoc: vi.fn<(ref: { path: string[] }) => Promise<unknown>>(),
+  setDoc: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
   keywords: [] as { id: string; data: () => Record<string, unknown> }[],
   updateDoc: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
   addDoc: vi.fn<(...args: unknown[]) => Promise<{ id: string }>>(async () => ({ id: "new" })),
@@ -27,14 +33,24 @@ vi.mock("firebase/firestore", () => ({
   collection: (_db: unknown, ...path: string[]) => ({ kind: "collection", path }),
   doc: (_db: unknown, ...path: string[]) => ({ kind: "doc", path }),
   serverTimestamp: () => "SERVER_TIME",
-  onSnapshot: (ref: { kind: string }, next: (snap: unknown) => void) => {
+  onSnapshot: (ref: { kind: string; path: string[] }, next: (snap: unknown) => void) => {
+    const path = ref.path.join("/");
     if (ref.kind === "doc") {
-      next({ exists: () => store.status !== null, data: () => store.status });
+      const data =
+        path === "catalogStatus/global"
+          ? store.status
+          : path === "catalogStatus/jobs"
+            ? store.jobs
+            : (store.tracks.index ?? null);
+      next({ exists: () => data !== null, data: () => data });
     } else {
       next({ docs: store.keywords });
     }
+    store.listeners.set(path, next);
     return () => {};
   },
+  getDoc: store.getDoc,
+  setDoc: store.setDoc,
   updateDoc: store.updateDoc,
   addDoc: store.addDoc,
   deleteDoc: store.deleteDoc,
@@ -49,6 +65,13 @@ function feedback(over: Partial<Feedback> = {}): Feedback {
 beforeEach(() => {
   localStorage.clear();
   store.status = null;
+  store.jobs = null;
+  store.tracks = {};
+  store.listeners.clear();
+  store.getDoc.mockReset();
+  store.getDoc.mockImplementation(async (ref) => ({ data: () => store.tracks[ref.path[1]] }));
+  store.setDoc.mockReset();
+  store.setDoc.mockImplementation(async () => {});
   store.keywords = [];
   store.updateDoc.mockClear();
   store.addDoc.mockClear();
@@ -343,5 +366,237 @@ describe("CatalogGrowth", () => {
     expect(screen.getByText(/Keyword searches are switched off on this bot, so/)).toBeInTheDocument();
     expect(screen.getByText(/Saved, but keyword searches are switched off/)).toBeInTheDocument();
     expect(screen.queryByText("Always searched on this bot")).not.toBeInTheDocument();
+  });
+});
+
+// ── the songs ────────────────────────────────────────────────────────────
+
+function song(id: number, over: Partial<CatalogTrack> = {}): CatalogTrack {
+  return {
+    id, title: `Song ${id}`, artist: "Act", origin: "growth", state: "ready", described: true,
+    addedAt: NOW - 86_400 * 30, url: `https://www.youtube.com/watch?v=${id}`, ...over,
+  };
+}
+
+function publish(pages: Record<string, CatalogTrack[]>, total?: number) {
+  store.tracks = Object.fromEntries(
+    Object.entries(pages).map(([id, tracks]) => [id, { tracks: JSON.stringify(tracks) }]),
+  );
+  store.tracks.index = {
+    total: total ?? Object.values(pages).flat().length,
+    pages: Object.entries(pages).map(([id, tracks]) => ({ id, hash: JSON.stringify(tracks) })),
+  };
+}
+
+const songs = async () => {
+  const list = await screen.findByRole("list", { name: "Songs in the catalog" });
+  return within(list).getAllByRole("listitem");
+};
+const titles = async () => (await songs()).map((li) => /(Song \d+)/.exec(li.textContent!)![1]);
+
+describe("CatalogTracks", () => {
+  beforeEach(() => {
+    store.status = status();
+  });
+
+  it("lists every song with what is known about it, newest first", async () => {
+    publish({
+      p1: [song(201, {
+        origin: "play", addedAt: NOW - 7200, duration: 218, released: "2019-11-18", year: 2019,
+        language: "Korean", genres: ["k-pop"], moods: ["upbeat"], plays: 4, up: 2,
+      })],
+      p0: [song(1), song(2, { state: "missing", url: undefined, origin: "playlist" })],
+    });
+    open();
+    const [first, second, third] = await songs();
+    expect(first).toHaveTextContent("Song 201 — Act");
+    expect(first).toHaveTextContent("Person · asked for by name");
+    expect(first).toHaveTextContent("added 2 hours ago");
+    expect(first).toHaveTextContent("3:38 · 2019-11-18 · Korean · 4 plays · 2 👍");
+    expect(first).toHaveTextContent("k-pop, upbeat");
+    expect(within(first).getByRole("link", { name: "Song 201" })).toHaveAttribute(
+      "href", "https://www.youtube.com/watch?v=201",
+    );
+    expect(second).toHaveTextContent("Person · AI playlist request");
+    expect(second).toHaveTextContent("Not found on YouTube");
+    expect(within(second).queryByRole("link")).not.toBeInTheDocument();
+    expect(third).toHaveTextContent("Growth job");
+    // The list says it better than ten bare names do.
+    expect(screen.queryByText("Recently added")).not.toBeInTheDocument();
+  });
+
+  it("tells songs people brought from songs the growth jobs found", async () => {
+    publish({
+      p0: [
+        song(1), song(2, { origin: "play" }), song(3, { origin: "playlist", addedAt: NOW - 60 }),
+        song(4, { addedAt: NOW - 86_400 }),
+      ],
+    });
+    open();
+    expect(await titles()).toHaveLength(4);
+    const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+    press("Added by growth jobs (2)");
+    expect(await titles()).toEqual(["Song 4", "Song 1"]);
+    press("Added by people (2)");
+    expect(await titles()).toEqual(["Song 3", "Song 2"]);
+    press("Added this week (2)");
+    expect(await titles()).toEqual(["Song 3", "Song 4"]);
+    expect(screen.getByRole("button", { name: "Added this week (2)" })).toHaveAttribute(
+      "aria-pressed", "true",
+    );
+  });
+
+  it("searches titles, artists and descriptions, and counts what matches", async () => {
+    publish({ p0: [song(1, { moods: ["calm"], year: 2020 }), song(2, { artist: "IU" })] });
+    open();
+    await songs();
+    const box = screen.getByRole("searchbox", { name: "Search the catalog's songs" });
+    fireEvent.change(box, { target: { value: "CALM 2020" } });
+    expect(await titles()).toEqual(["Song 1"]);
+    expect(screen.getByRole("button", { name: "All songs (1)" })).toBeInTheDocument();
+    fireEvent.change(box, { target: { value: "polka" } });
+    expect(screen.getByText("No songs match.")).toBeInTheDocument();
+  });
+
+  it("shows a long list fifty at a time", async () => {
+    publish({ p0: Array.from({ length: 120 }, (_, i) => song(i)) }, 500);
+    open();
+    expect(await songs()).toHaveLength(50);
+    fireEvent.click(screen.getByRole("button", { name: "Show more (70 left)" }));
+    expect(await songs()).toHaveLength(100);
+    expect(screen.getByText("Only the newest 120 of 500 songs are listed.")).toBeInTheDocument();
+  });
+
+  it("fetches again only the page that changed", async () => {
+    publish({ p1: [song(201)], p0: [song(1)] });
+    open();
+    await songs();
+    expect(store.getDoc).toHaveBeenCalledTimes(2);
+    publish({ p1: [song(202, { addedAt: NOW }), song(201)], p0: [song(1)] });
+    await act(async () => {
+      const index = store.tracks.index;
+      store.listeners.get("catalogTracks/index")!({ exists: () => true, data: () => index });
+    });
+    expect(await titles()).toEqual(["Song 202", "Song 201", "Song 1"]);
+    expect(store.getDoc.mock.calls.map(([ref]) => ref.path[1])).toEqual(["p1", "p0", "p1"]);
+  });
+
+  it("never links or loads anything but https, and survives a bad page", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    publish({
+      p1: [song(201, { url: "javascript:alert(1)", thumbnail: "https://evil.test/x.png" })],
+      p0: [song(1)],
+      p2: [song(401)],
+    });
+    store.tracks.p0 = { tracks: "{not json" };
+    store.getDoc.mockImplementation(async (ref) => {
+      if (ref.path[1] === "p2") throw new Error("offline");
+      return { data: () => store.tracks[ref.path[1]] };
+    });
+    open();
+    const rows = await songs();
+    expect(rows).toHaveLength(1);
+    expect(within(rows[0]).queryByRole("link")).not.toBeInTheDocument();
+    expect(rows[0].querySelector("img")).toBeNull();
+    expect(screen.getByText(/Some songs could not be loaded/)).toBeInTheDocument();
+  });
+});
+
+// ── the jobs ─────────────────────────────────────────────────────────────
+
+describe("CatalogJobs", () => {
+  const job = (over: Partial<CatalogJob> = {}): CatalogJob => ({
+    available: true, state: "idle", text: "", at: 0, readyAt: 0, ...over,
+  });
+  const jobs = (over: Record<string, CatalogJob> = {}) => ({
+    jobs: {
+      "grow-playlists": job(), "grow-keywords": job(), "find-links": job(), describe: job(),
+      ...over,
+    },
+  });
+  const button = (label: string) => screen.getByRole("button", { name: `Run now: ${label}` });
+  const answer = (data: unknown) =>
+    act(async () => {
+      store.listeners.get("catalogStatus/jobs")!({ exists: () => true, data: () => data });
+    });
+
+  beforeEach(() => {
+    store.status = status();
+    store.jobs = jobs();
+  });
+
+  it("has a button for each job, and none for a bot that offers no runs", () => {
+    open();
+    const list = screen.getByRole("list", { name: "Growth jobs" });
+    expect(within(list).getAllByRole("button")).toHaveLength(4);
+    expect(list).toHaveTextContent("Uses one of the day's 2 searches (1 left)");
+  });
+
+  it("no jobs published: no section", () => {
+    store.jobs = null;
+    open();
+    expect(screen.queryByText("Growth jobs")).not.toBeInTheDocument();
+  });
+
+  it("a press asks the bot once, follows the run, and rests after it", async () => {
+    open();
+    const run = button("Find missing links");
+    fireEvent.click(run);
+    fireEvent.click(run);
+    expect(store.setDoc).toHaveBeenCalledTimes(1);
+    const [ref, data] = store.setDoc.mock.calls[0] as [{ path: string[] }, unknown];
+    expect(ref.path).toEqual(["servers", "42", "catalogRuns", "find-links"]);
+    expect(data).toEqual({ at: "SERVER_TIME" });
+    expect(screen.getByText("Asking the bot…")).toBeInTheDocument();
+    // Another job can still be asked for, and focus was not thrown away.
+    expect(button("Describe songs")).not.toHaveAttribute("aria-disabled", "true");
+    expect(run).not.toHaveAttribute("disabled");
+
+    await answer(jobs({ "find-links": job({ state: "running", at: NOW }) }));
+    expect(screen.getByText("Running now…")).toBeInTheDocument();
+    await answer(jobs({
+      "find-links": job({ state: "done", at: NOW + 9, readyAt: NOW + 309, text: "Looked up 3 songs: 2 found." }),
+    }));
+    expect(screen.getByText("Looked up 3 songs: 2 found.")).toBeInTheDocument();
+    expect(run).toHaveTextContent("Resting");
+    fireEvent.click(run);
+    expect(store.setDoc).toHaveBeenCalledTimes(1);
+  });
+
+  it("says why a job cannot run, or did not", () => {
+    store.jobs = jobs({
+      "grow-playlists": job({ available: false }),
+      "grow-keywords": job({ state: "failed", at: NOW - 600, text: "Today's 2 web searches are used up." }),
+    });
+    open();
+    expect(screen.getByText("No chart playlists are set up on this bot.")).toBeInTheDocument();
+    fireEvent.click(button("Read chart playlists"));
+    expect(store.setDoc).not.toHaveBeenCalled();
+    expect(screen.getByText("Today's 2 web searches are used up.")).toBeInTheDocument();
+    expect(button("Search for a keyword")).toHaveTextContent("Run now");
+  });
+
+  it("a request that could not be sent, or is never answered, is said so", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      store.setDoc.mockRejectedValueOnce(new Error("offline"));
+      open();
+      await act(async () => {
+        fireEvent.click(button("Describe songs"));
+      });
+      expect(screen.getByText(/could not be sent/)).toBeInTheDocument();
+      await act(async () => {
+        fireEvent.click(button("Describe songs"));
+      });
+      expect(screen.getByText("Asking the bot…")).toBeInTheDocument();
+      await act(async () => {
+        vi.advanceTimersByTime(30_000);
+      });
+      expect(screen.getByText(/The bot has not answered/)).toBeInTheDocument();
+      expect(button("Describe songs")).toHaveTextContent("Run now");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -126,6 +126,44 @@ export interface CatalogStatus {
   playlists: { name: string; lastReadAt: number; newEntries: number }[];
 }
 
+// One song of the catalog, as the bot publishes it (catalogTracks/p<n>).
+// The bot leaves empty values out, so nearly everything is optional.
+export interface CatalogTrack {
+  id: number;
+  title: string;
+  artist?: string;
+  // Why it is here: found by one of the catalog's own jobs; a candidate of a
+  // person's AI playlist request; or asked for by name.
+  origin: "growth" | "playlist" | "play";
+  addedAt: number;
+  // Has a link to play; not looked up yet; looked for in vain; or people
+  // marked its only links wrong.
+  state: "ready" | "waiting" | "missing" | "rejected";
+  described?: boolean;
+  url?: string;
+  thumbnail?: string;
+  duration?: number;
+  released?: string;
+  year?: number;
+  language?: string;
+  genres?: string[];
+  moods?: string[];
+  plays?: number;
+  up?: number;
+  down?: number;
+}
+
+export type CatalogJobName = "grow-playlists" | "grow-keywords" | "find-links" | "describe";
+
+// How a job's last requested run went (catalogStatus/jobs, bot-written).
+export interface CatalogJob {
+  available: boolean;
+  state: "idle" | "queued" | "running" | "done" | "failed";
+  text: string;
+  at: number;
+  readyAt: number;
+}
+
 export interface Playlist {
   name: string;
   tracks: Track[];

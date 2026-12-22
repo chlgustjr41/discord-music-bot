@@ -9,10 +9,12 @@ import {
   catalogSummary,
   checkKeyword,
   keywordStatusText,
-  relativeTime,
   scheduleText,
+  sinceTime,
 } from "../lib/catalog";
 import type { GrowKeyword } from "../types";
+import { CatalogJobs } from "./CatalogJobs";
+import { CatalogTracks } from "./CatalogTracks";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -33,8 +35,9 @@ interface Props {
  * The catalog is the bot's own list of songs it knows a good link for; AI
  * playlists are answered from it first. It grows on a schedule: the bot
  * searches the web for each KEYWORD — a genre, an artist, a game or a show —
- * and adds what it finds. This panel shows that growth and lets anyone on
- * the dashboard add and remove this server's keywords.
+ * and adds what it finds. This panel lists the songs, shows that growth,
+ * and lets anyone on the dashboard add and remove this server's keywords and
+ * have one of the bot's jobs run now.
  *
  * How often and how much the bot searches is set by whoever runs it, and is
  * shown here but not changed here: every search is paid for.
@@ -144,6 +147,13 @@ export function CatalogGrowth({ serverId }: Props) {
               </div>
             )}
 
+            {status && (
+              <>
+                <CatalogTracks enabled={expanded} now={now} fallback={status.recent} />
+                <CatalogJobs serverId={serverId} enabled={expanded} schedule={status.schedule} />
+              </>
+            )}
+
             <section aria-labelledby={`${id}-mine`} className="space-y-2">
               <p id={`${id}-mine`} className="font-medium">
                 This server's keywords ({keywords.length} of {limit})
@@ -243,27 +253,9 @@ export function CatalogGrowth({ serverId }: Props) {
                       <span className="text-muted-foreground">
                         {" — "}
                         {playlist.lastReadAt > 0
-                          ? `chart read ${relativeTime(playlist.lastReadAt, now)}, ${playlist.newEntries} new`
+                          ? `chart read ${sinceTime(playlist.lastReadAt, now)}, ${playlist.newEntries} new`
                           : "chart not read yet"}
                       </span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-
-            {status && status.recent.length > 0 && (
-              <section aria-labelledby={`${id}-recent`} className="space-y-1">
-                <p id={`${id}-recent`} className="font-medium">
-                  Recently added
-                </p>
-                <ul aria-labelledby={`${id}-recent`} className="space-y-0.5 text-xs">
-                  {status.recent.map((song, i) => (
-                    <li key={i} className="truncate">
-                      {song.title}
-                      {song.artist && (
-                        <span className="text-muted-foreground"> — {song.artist}</span>
-                      )}
                     </li>
                   ))}
                 </ul>

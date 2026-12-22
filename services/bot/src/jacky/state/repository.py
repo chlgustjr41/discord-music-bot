@@ -306,6 +306,44 @@ class ServerRepository:
     async def set_catalog_status(self, data: dict) -> None:
         await self._run(self._set_catalog_status, data)
 
+    # catalogStatus/jobs: how the catalog's jobs stand (catalog_jobs.py).
+
+    def _set_catalog_jobs(self, data: dict) -> None:
+        self.db.collection("catalogStatus").document("jobs").set({
+            **data, "updatedAt": firestore.SERVER_TIMESTAMP,
+        })
+
+    async def set_catalog_jobs(self, data: dict) -> None:
+        await self._run(self._set_catalog_jobs, data)
+
+    def _delete_catalog_run(self, server_id: str, job: str) -> None:
+        (self.db.collection("servers").document(server_id)
+         .collection("catalogRuns").document(job).delete())
+
+    async def delete_catalog_run(self, server_id: str, job: str) -> None:
+        await self._run(self._delete_catalog_run, server_id, job)
+
+    # catalogTracks: the catalog's songs, in pages (catalog_tracks.py).
+
+    def _get_catalog_page(self, page: str) -> dict | None:
+        doc = self.db.collection("catalogTracks").document(page).get()
+        return doc.to_dict() if doc.exists else None
+
+    async def get_catalog_page(self, page: str) -> dict | None:
+        return await self._run(self._get_catalog_page, page)
+
+    def _set_catalog_page(self, page: str, data: dict) -> None:
+        self.db.collection("catalogTracks").document(page).set(data)
+
+    async def set_catalog_page(self, page: str, data: dict) -> None:
+        await self._run(self._set_catalog_page, page, data)
+
+    def _delete_catalog_page(self, page: str) -> None:
+        self.db.collection("catalogTracks").document(page).delete()
+
+    async def delete_catalog_page(self, page: str) -> None:
+        await self._run(self._delete_catalog_page, page)
+
     def _update_grow_keyword(self, server_id: str, doc_id: str, data: dict) -> None:
         ref = (self.db.collection("servers").document(server_id)
                .collection("growKeywords").document(doc_id))

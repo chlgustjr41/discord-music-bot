@@ -57,6 +57,16 @@ KEYWORD_RETRY_S = 6 * 3600      # after a keyword's search failed
 KEYWORD_WANT = 60               # songs asked for per keyword search
 AVOID_MAX = 100
 KEYWORD_MIN_CHARS, KEYWORD_MAX_CHARS = 2, 60
+LINKS_PER_RUN = 15              # songs looked up when someone presses "run now"
+
+
+class NotDone(Exception):
+    """A run someone asked for did not do its work; the message says why, in
+    words for the person who pressed the button."""
+
+
+def counted(n: int, one: str, many: str = "") -> str:
+    return f"{n:,} {one if n == 1 else many or one + 's'}"
 
 
 def clean_keyword(value: object) -> str:
@@ -138,33 +148,66 @@ class Grower:
         one was opened (even with nothing new in it)."""
         now = self.clock()
         for url in self.playlists:
-            key = f"pl:{url}"
-            if now - (await self.catalog.grow_state(key))["at"] < PLAYLIST_EVERY_S:
-                continue
-            result = await self.service.resolve(url)
-            if result.kind != "playlist":
-                # Not a playlist (a typo, a private or deleted list): say so
-                # once a day rather than once a minute.
-                log.warning("grow source is not a loadable playlist (%s)", result.kind)
-                await self.catalog.set_grow_state(key, at=now)
-                continue
-            entries: dict[str, dict] = {}
-            for track in result.tracks:
-                info = track.get("info") if isinstance(track, dict) else None
-                link = info.get("uri") if isinstance(info, dict) else None
-                if isinstance(link, str) and link:
-                    entries.setdefault(link, track)
-            fresh = await self.catalog.grow_unseen(list(entries))
-            self._entries.extend((url, entries[link]) for link in fresh)
-            self._added[url] = 0
-            await self.catalog.set_grow_state(
-                key, at=now, count=len(fresh),
-                label=str(result.playlist_name or "")[:120],
-            )
-            log.info("grow: playlist %r has %d new entries of %d",
-                     result.playlist_name or "", len(fresh), len(entries))
-            return True
+            at = (await self.catalog.grow_state(f"pl:{url}"))["at"]
+            if now - at >= PLAYLIST_EVERY_S and await self._open_playlist(url) is not None:
+                return True
         return False
+
+    async def _open_playlist(self, url: str) -> int | None:
+        """Read one playlist and queue its new entries. Returns how many, or
+        None when the link is not a playlist that can be read."""
+        key, now = f"pl:{url}", self.clock()
+        result = await self.service.resolve(url)
+        if result.kind != "playlist":
+            # Not a playlist (a typo, a private or deleted list): say so
+            # once a day rather than once a minute.
+            log.warning("grow source is not a loadable playlist (%s)", result.kind)
+            await self.catalog.set_grow_state(key, at=now)
+            return None
+        entries: dict[str, dict] = {}
+        for track in result.tracks:
+            info = track.get("info") if isinstance(track, dict) else None
+            link = info.get("uri") if isinstance(info, dict) else None
+            if isinstance(link, str) and link:
+                entries.setdefault(link, track)
+        # Read on request, a playlist may still have entries in the queue
+        # from its last reading: those are not new a second time.
+        queued = {entry["info"]["uri"] for _, entry in self._entries}
+        fresh = [
+            link for link in await self.catalog.grow_unseen(list(entries))
+            if link not in queued
+        ]
+        self._entries.extend((url, entries[link]) for link in fresh)
+        self._added.setdefault(url, 0)
+        await self.catalog.set_grow_state(
+            key, at=now, count=len(fresh),
+            label=str(result.playlist_name or "")[:120],
+        )
+        log.info("grow: playlist %r has %d new entries of %d",
+                 result.playlist_name or "", len(fresh), len(entries))
+        return len(fresh)
+
+    async def playlists_now(self) -> str:
+        """Read every playlist, however recently each was read. What is new
+        is looked up by the ordinary job, at its ordinary pace."""
+        read, fresh = 0, 0
+        for url in self.playlists:
+            try:
+                found = await self._open_playlist(url)
+            except Exception as exc:  # noqa: BLE001 — Lavalink being down is ordinary
+                log.warning("grow: playlist read failed (%s)", type(exc).__name__)
+                continue
+            if found is not None:
+                read, fresh = read + 1, fresh + found
+        if not read:
+            raise NotDone("None of the chart playlists could be read. Try again later.")
+        text = f"Read {counted(read, 'chart playlist')}: "
+        if not fresh:
+            return text + "nothing new on them."
+        return text + (
+            f"{counted(fresh, 'new entry', 'new entries')}, being looked up "
+            "a few a minute."
+        )
 
     async def _take_entry(self, playlist: str, entry: dict) -> None:
         info = entry["info"]
@@ -242,19 +285,53 @@ class Grower:
 
     async def keywords_job(self) -> float:
         now = self.clock()
-        waiting: list[tuple[float, str, str]] = []
-        for key, keyword in self.all_keywords().items():
-            at = (await self.catalog.grow_state(key))["at"]
-            if now - at >= self.keyword_every_s:
-                waiting.append((at, key, keyword))
+        waiting = [w for w in await self._keywords_by_wait()
+                   if now - w[0] >= self.keyword_every_s]
         if not waiting:
             return IDLE_PAUSE_S
+        if await self.searches_today() >= self.daily_searches:
+            return IDLE_PAUSE_S         # today's are spent; the keywords stay due
+        _, key, keyword = waiting[0]
+        if await self._search_keyword(key, keyword) is None:
+            return BACKLOG_PAUSE_S
+        return BACKLOG_PAUSE_S if len(waiting) > 1 else IDLE_PAUSE_S
+
+    async def keywords_now(self) -> str:
+        """Search for one keyword — the one that has waited longest — whether
+        or not it is due. It costs what any search costs, so it counts
+        against the day's searches and is refused once they are spent: a
+        button on a dashboard must not be a way past the operator's limit."""
+        waiting = await self._keywords_by_wait()
+        if not waiting:
+            raise NotDone("There are no keywords to search for yet. Add one first.")
+        if await self.searches_today() >= self.daily_searches:
+            raise NotDone(
+                f"Today's {counted(self.daily_searches, 'web search', 'web searches')} "
+                "are used up. The count starts again at midnight UTC."
+            )
+        _, key, keyword = waiting[0]
+        added = await self._search_keyword(key, keyword)
+        if added is None:
+            raise NotDone("The web search failed. It will be tried again in a few hours.")
+        # Not which keyword: every server's dashboard shows this line, and
+        # the keyword may be another server's.
+        return f"Searched the web for one keyword: {counted(added, 'new song')}."
+
+    async def _keywords_by_wait(self) -> list[tuple[float, str, str]]:
+        """(last searched, key, keyword), the one that has waited longest
+        first; a new keyword has never been searched."""
+        found = [
+            ((await self.catalog.grow_state(key))["at"], key, keyword)
+            for key, keyword in self.all_keywords().items()
+        ]
+        return sorted(found, key=lambda w: w[0])
+
+    async def _search_keyword(self, key: str, keyword: str) -> int | None:
+        """One paid search. Returns how many songs were new, or None when it
+        failed (and has been put off for a few hours)."""
+        now = self.clock()
         day_key = f"day:{self._day()}"
         spent = (await self.catalog.grow_state(day_key))["count"]
-        if spent >= self.daily_searches:
-            return IDLE_PAUSE_S         # today's are spent; the keywords stay due
-        # The one that has waited longest; a new keyword has never run.
-        _, key, keyword = min(waiting, key=lambda w: w[0])
         avoid = [
             *await self.catalog.names_by(keyword, AVOID_MAX // 2),
             *await self.catalog.recent_names(AVOID_MAX // 2),
@@ -278,10 +355,12 @@ class Grower:
                 day_key, at=now, count=spent + max(1, exc.searches)
             )
             log.warning("grow: keyword search failed (%s)", exc)
-            return await self._keyword_failed(key, now)
+            await self._keyword_failed(key, now)
+            return None
         except CuratorError as exc:
             log.warning("grow: keyword search failed (%s)", exc)
-            return await self._keyword_failed(key, now)
+            await self._keyword_failed(key, now)
+            return None
         await self.catalog.set_grow_state(
             day_key, at=now, count=spent + max(1, result.searches)
         )
@@ -292,15 +371,14 @@ class Grower:
         # The count only: a dashboard keyword is something a person typed.
         log.info("grow: %d new songs of %d found for a keyword",
                  added, len(result.candidates))
-        return BACKLOG_PAUSE_S if len(waiting) > 1 else IDLE_PAUSE_S
+        return added
 
-    async def _keyword_failed(self, key: str, now: float) -> float:
+    async def _keyword_failed(self, key: str, now: float) -> None:
         # Due again in a few hours, not at once: a failing search must not
         # be retried every pass.
         await self.catalog.set_grow_state(
             key, at=now - self.keyword_every_s + KEYWORD_RETRY_S, label="failed",
         )
-        return BACKLOG_PAUSE_S
 
     async def playlist_states(self) -> list[dict]:
         """The operator's playlists, for the dashboards: their own names
@@ -328,3 +406,22 @@ class Grower:
             log.warning("grow: link lookup failed (%s)", type(exc).__name__)
             return RETRY_PAUSE_S
         return BACKLOG_PAUSE_S if len(songs) > LINKS_PER_PASS else LINKS_IDLE_PAUSE_S
+
+    async def links_now(self) -> str:
+        """Look up a larger handful than one ordinary pass does."""
+        songs = await self.catalog.pending_links(LINKS_PER_RUN)
+        if not songs:
+            return "Every song has been looked up already."
+        found = 0
+        for position, song in enumerate(songs):
+            if position:
+                await self.sleep(LOOKUP_PAUSE_S)
+            try:
+                found += await self.service.find_song(song["title"], song["artist"]) is not None
+            except Exception as exc:  # noqa: BLE001 — not evidence about the song
+                log.warning("grow: link lookup failed (%s)", type(exc).__name__)
+                raise NotDone(
+                    f"The lookup stopped after {counted(position, 'song')}: YouTube could "
+                    "not be asked. Try again later."
+                ) from exc
+        return f"Looked up {counted(len(songs), 'song')}: {found:,} found."

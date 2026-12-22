@@ -53,6 +53,15 @@ export function relativeTime(at: number, now: number): string {
   return delta >= 0 ? `in ${amount}` : `${amount} ago`;
 }
 
+/**
+ * When something that has happened happened. Never "soon": this page's idea
+ * of now is up to a minute old, and the bot's clock is not this browser's, so
+ * the time can lie a little ahead.
+ */
+export function sinceTime(at: number, now: number): string {
+  return at > now - 90 ? "just now" : relativeTime(at, now);
+}
+
 /** "every 7 days", "every 36 hours". */
 export function everyText(hours: number): string {
   return hours % 24 === 0 ? `every ${plural(hours / 24, "day")}` : `every ${plural(hours, "hour")}`;
@@ -78,7 +87,7 @@ export function keywordStatusText(
       return `The last search failed — trying again ${relativeTime(nextRunAt, now)}`;
     case "scheduled":
       return (
-        `Searched ${relativeTime(lastRunAt, now)} · ${plural(lastAdded, "new song")}` +
+        `Searched ${sinceTime(lastRunAt, now)} · ${plural(lastAdded, "new song")}` +
         ` · next search ${relativeTime(nextRunAt, now)}`
       );
     case "queued":

@@ -1,7 +1,9 @@
 /**
- * catalogStatus/global: one document the bot writes about the song catalog
- * (how many songs, what arrived lately, how web searches are rationed). The
- * same for every server. Clients may `get` it by name; nothing else.
+ * catalogStatus/global and /jobs: what the bot writes about the song catalog
+ * (how many songs, what arrived lately, how web searches are rationed; how
+ * each job's last requested run went), and catalogTracks: its songs, in
+ * pages. The same for every server. Clients may `get` them by name; nothing
+ * else.
  */
 
 import { beforeEach, describe, expect, it } from "vitest";
@@ -72,5 +74,38 @@ describe("catalogStatus", () => {
     await assertFails(deleteDoc(ref));
     await assertFails(setDoc(doc(db(), "catalogStatus", "mine"), { a: 1 }));
     await assertFails(setDoc(doc(db(), "catalogStatus", "global", "nested", "x"), { a: 1 }));
+  });
+});
+
+describe("catalogStatus/jobs and catalogTracks", () => {
+  const readable = [
+    ["catalogStatus", "jobs"],
+    ["catalogTracks", "index"],
+    ["catalogTracks", "p0"],
+    ["catalogTracks", "p149"],
+  ] as const;
+
+  beforeEach(async () => {
+    for (const [col, id] of [...readable, ["catalogTracks", "private"]] as const) {
+      await setDoc(doc(admin(), col, id), { tracks: "[]" });
+    }
+  });
+
+  it.each([
+    ["signed out", () => anon()],
+    ["signed in", () => asUser("mallory")],
+  ])("can be read by name, never listed, never written (%s)", async (_who, db) => {
+    for (const [col, id] of readable) {
+      const ref = doc(db(), col, id);
+      await assertSucceeds(getDoc(ref));
+      await assertSucceeds(firstSnapshot(ref));
+      await assertFails(setDoc(ref, { tracks: "[1]" }));
+      await assertFails(updateDoc(ref, { tracks: "[1]" }));
+      await assertFails(deleteDoc(ref));
+    }
+    await assertFails(getDocs(collection(db(), "catalogTracks")));
+    await assertFails(getDoc(doc(db(), "catalogTracks", "private")));
+    await assertFails(getDoc(doc(db(), "catalogTracks", "p1x")));
+    await assertFails(setDoc(doc(db(), "catalogTracks", "p7"), { tracks: "[]" }));
   });
 });
