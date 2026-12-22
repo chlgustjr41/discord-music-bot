@@ -842,9 +842,9 @@ class Catalog:
             ]
         return await self._call(names, default=[]) or []
 
-    async def growth(self, *, recent: int = 10, days: int = 7) -> dict:
-        """What the dashboard shows of the catalog: its sizes, how many
-        songs arrived in the last `days`, and the newest arrivals."""
+    async def growth(self, *, days: int = 7) -> dict:
+        """What the dashboard shows of the catalog: its sizes, and how
+        many songs arrived in the last `days`."""
         def read() -> dict:
             since = self.clock() - days * 86400
             return {
@@ -852,12 +852,6 @@ class Catalog:
                 "addedLately": self._one(
                     "SELECT COUNT(*) FROM tracks WHERE added_at >= ?", since
                 )[0],
-                "recent": [
-                    {"title": r["title"], "artist": r["artist"]} for r in self._all(
-                        "SELECT title, artist FROM tracks "
-                        "ORDER BY added_at DESC, id DESC LIMIT ?", recent,
-                    )
-                ],
             }
         return await self._call(read, default={}) or {}
 

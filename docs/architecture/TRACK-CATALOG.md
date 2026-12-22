@@ -139,7 +139,6 @@ makes the next one less likely.
 | `find-links` | free | Looks up songs known by name only, three a minute at most. Unfindable ones are marked so. |
 | `describe` | fractions of a cent | Section 3 above. |
 | `publish-status` | free | Writes what the dashboard shows (below). Only when something changed. |
-| `publish-tracks` | free | Publishes the list of songs (below), every two minutes at most. Only the pages that changed. |
 
 ### On the dashboard
 
@@ -151,16 +150,19 @@ server's keywords — which anyone there can add and remove
 | Document | Written by | Holds |
 |---|---|---|
 | `servers/{guild}/growKeywords/{id}` | the dashboard creates and deletes; the bot adds status | `{keyword, addedBy, addedAt}` + `{status, lastRunAt, lastAdded, nextRunAt}` |
-| `catalogStatus/global` | the bot only | songs, playable, added this week, the ten newest, the schedule, the operator's keywords and charts |
+| `catalogStatus/global` | the bot only | songs, playable, added this week, the schedule, the operator's keywords and charts |
 | `catalogStatus/jobs` | the bot only | per job: `{available, state, text, at, readyAt}` — how its last requested run went |
-| `catalogTracks/index`, `catalogTracks/p<n>` | the bot only | the songs, 200 track ids to a page; the index names each page and its hash |
 | `servers/{guild}/catalogRuns/{job}` | the dashboard creates; the bot deletes | `{at}` — "run this job once, now" |
 
 #### The list of songs
 
-`jacky/state/catalog_tracks.py`. The catalog is a file only the bot can read,
-so the bot publishes a copy. The dashboard listens to the index alone and
-fetches a page only when its hash changed. The newest 30,000 songs are listed.
+`jacky/state/catalog_tracks.py`, `jacky/api/members.py`. **For members of the
+Discord server only.** The catalog is a file only the bot can read, and the
+bot hands it out itself, at `GET /control/members/catalog`: the visitor signs
+in with Discord and the bot asks Discord whether they are in the server whose
+dashboard is open. It is not copied to Firestore, which cannot make that
+check. The dashboard asks every two minutes and is not sent a list it already
+has. The newest 30,000 songs are listed.
 
 Each song shows its link, length, release date, language, genres, moods,
 plays, votes, when it was added, what is still missing (no link yet, not
@@ -175,9 +177,10 @@ row was created with:
 
 A song keeps the source it first arrived by, however often it is played later.
 
-The list is the same for every server and readable by anyone who knows the
-project, like the status above. It never says who asked for a song, or on
-which server.
+The catalog is shared, so members of every server see the same list. It never
+says who asked for a song, or on which server. The catalog's size, schedule
+and jobs (the documents above) are still readable by anyone; they name no
+song.
 
 #### Run now
 

@@ -24,7 +24,9 @@ from typing import Any
 import discord
 from aiohttp import web
 
+from jacky.api.cors import cors_headers, normalize_origins, preflight
 from jacky.api.dashboard_link import entry_url, session_url
+from jacky.api.members import TOKEN_RE, register_member_routes
 from jacky.api.ratelimit import SlidingWindow
 from jacky.api.transcribe import normalize_language
 from dataclasses import replace
@@ -45,10 +47,7 @@ log = logging.getLogger("jacky.control")
 # (constructing a real discord.NotFound requires a fake aiohttp response).
 _MEMBER_LOOKUP_ERRORS: tuple = (discord.NotFound, discord.HTTPException)
 
-# What TokenStore.mint produces: secrets.token_hex(32) — exactly 64 lowercase
-# hex characters. Must change together with it (tests/test_control_api.py
-# pins a freshly minted token against this same shape).
-_TOKEN_RE = re.compile(r"[0-9a-f]{64}")
+_TOKEN_RE = TOKEN_RE
 
 # 600 KB ~= 18 s of 16 kHz mono WAV, comfortably above the client's 15 s cap.
 VOICE_MAX_BYTES = 600_000
@@ -173,6 +172,7 @@ def register_control_routes(
     transcriber: Any = None, voice_dispatcher: Any = None,
     interpreter: Any = None, announcer: Any = None,
     web_origins: Collection[str] = (), web_voice_daily_limit: int = 0,
+    catalog_listing: Any = None,
 ) -> None:
     def guarded(handler):
         async def wrapper(request: web.Request) -> web.Response:
@@ -762,28 +762,15 @@ def register_control_routes(
     # code -> (guild id, the voice client it was resolved against, expiry)
     code_cache: dict[str, tuple[int, Any, float]] = {}
     daily_used: dict[int, tuple[str, int]] = {}
-    allowed_origins = frozenset(o.rstrip("/") for o in web_origins if o)
+    allowed_origins = normalize_origins(web_origins)
 
     def cors(request: web.Request) -> dict[str, str] | None:
-        """CORS headers for an allowed dashboard origin, or None. The origin
-        check is not what protects this route — any non-browser client can
-        claim an origin — it is what stops some OTHER website's script from
-        using a visitor's browser to reach it."""
-        origin = request.headers.get("Origin", "")
-        if origin not in allowed_origins:
-            return None
-        return {"Access-Control-Allow-Origin": origin, "Vary": "Origin"}
+        return cors_headers(request, allowed_origins)
 
     async def web_voice_preflight(request: web.Request) -> web.Response:
-        headers = cors(request)
-        if headers is None:
-            return web.Response(status=403)
-        return web.Response(status=204, headers={
-            **headers,
-            "Access-Control-Allow-Methods": "POST",
-            "Access-Control-Allow-Headers": _WEB_VOICE_HEADERS,
-            "Access-Control-Max-Age": "600",
-        })
+        return preflight(
+            request, allowed_origins, methods="POST", headers=_WEB_VOICE_HEADERS
+        )
 
     async def guild_for_code(code: str):
         """The live session this code belongs to, or None.
@@ -868,6 +855,13 @@ def register_control_routes(
         response = await run_voice(request, guild, "Web voice")
         response.headers.update(headers)
         return response
+
+    if token_store is not None:
+        register_member_routes(
+            app, repo=service.repo, token_store=token_store,
+            guild_for_member=guild_for_member, allowed_origins=allowed_origins,
+            catalog_listing=catalog_listing,
+        )
 
     app.add_routes([
         web.post("/control/web-voice", web_voice),

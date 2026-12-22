@@ -7,7 +7,7 @@ from conftest import FakeRepo
 from jacky.api import ratelimit as ratelimit_mod
 from jacky.api import tokens as tokens_mod
 from jacky.api.ratelimit import SlidingWindow
-from jacky.api.tokens import TokenStore
+from jacky.api.tokens import SCOPE_DASHBOARD, TokenStore
 
 
 class CountingRepo(FakeRepo):
@@ -107,6 +107,45 @@ async def test_resolve_cache_expires_after_ttl(monkeypatch):
     clock.advance(tokens_mod.CACHE_TTL_S + 1)
     assert await store.resolve(token) == "u1"
     assert repo.get_calls == 1  # cache entry expired, repo consulted
+
+
+# ── scope ──
+
+
+async def test_a_token_is_good_for_its_own_scope_only():
+    repo = FakeRepo()
+    minter = TokenStore(repo)
+    deck = await minter.mint("u1", "Alice")
+    web = await minter.mint("u1", "Alice", SCOPE_DASHBOARD)
+    for store in (minter, TokenStore(repo)):        # remembered, and read back
+        for _ in range(2):
+            assert await store.resolve(deck) == "u1"
+            assert await store.resolve(web, SCOPE_DASHBOARD) == "u1"
+            assert await store.resolve(web) is None
+            assert await store.resolve(deck, SCOPE_DASHBOARD) is None
+
+
+async def test_a_dashboard_token_expires_and_a_deck_token_does_not():
+    repo = FakeRepo()
+    minter = TokenStore(repo)
+    deck = await minter.mint("u1", "Alice")
+    web = await minter.mint("u1", "Alice", SCOPE_DASHBOARD)
+    for doc in repo.control_tokens.values():
+        doc["createdAt"] = "2020-01-01T00:00:00+00:00"
+    store = TokenStore(repo)
+    assert await store.resolve(web, SCOPE_DASHBOARD) is None
+    assert await store.resolve(deck) == "u1"
+
+
+async def test_revoke_ends_one_token_and_a_late_touch_does_not_revive_it():
+    repo = FakeRepo()
+    store = TokenStore(repo)
+    token = await store.mint("u1", "Alice", SCOPE_DASHBOARD)
+    other = await store.mint("u1", "Alice")
+    await store.revoke(token)
+    await repo.touch_control_token(store._hash(token), "2026-12-21T00:00:00+00:00")
+    assert await store.resolve(token, SCOPE_DASHBOARD) is None
+    assert await store.resolve(other) == "u1"
 
 
 # ── revoke ──

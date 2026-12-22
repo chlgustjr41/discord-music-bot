@@ -27,6 +27,8 @@ import { ChevronDown, Library, Plus, X } from "lucide-react";
 
 interface Props {
   serverId: string;
+  /** Where members-only data is served; the list of songs needs it. */
+  membersUrl: string | null;
 }
 
 /**
@@ -42,7 +44,7 @@ interface Props {
  * How often and how much the bot searches is set by whoever runs it, and is
  * shown here but not changed here: every search is paid for.
  */
-export function CatalogGrowth({ serverId }: Props) {
+export function CatalogGrowth({ serverId, membersUrl }: Props) {
   const [expanded, setExpanded] = useState(false);
   const status = useCatalogStatus(expanded);
   const keywords = useGrowKeywords(serverId, expanded);
@@ -149,7 +151,12 @@ export function CatalogGrowth({ serverId }: Props) {
 
             {status && (
               <>
-                <CatalogTracks enabled={expanded} now={now} fallback={status.recent} />
+                <CatalogTracks
+                  membersUrl={membersUrl}
+                  serverId={serverId}
+                  songs={status.songs}
+                  now={now}
+                />
                 <CatalogJobs serverId={serverId} enabled={expanded} schedule={status.schedule} />
               </>
             )}

@@ -48,6 +48,8 @@ export interface ServerState {
   // Where the Listen button sends its clips. Bot-owned: absent or null when
   // voice is off, and not a field clients can write (firestore.rules).
   webVoiceUrl?: string | null;
+  // Where the bot serves the members-only sections (lib/memberAccess.ts).
+  membersUrl?: string | null;
   // Model tiers the Listen button may offer ("luna" … "astra"), cheapest
   // first. Bot-owned, like the address.
   webVoiceModels?: string[];
@@ -114,7 +116,6 @@ export interface CatalogStatus {
   confirmed: number;
   rejected: number;
   addedLately: number;
-  recent: { title: string; artist: string }[];
   schedule: {
     keywordsEnabled: boolean;
     intervalHours: number;
@@ -126,7 +127,7 @@ export interface CatalogStatus {
   playlists: { name: string; lastReadAt: number; newEntries: number }[];
 }
 
-// One song of the catalog, as the bot publishes it (catalogTracks/p<n>).
+// One song of the catalog, as the bot lists it (GET /control/members/catalog).
 // The bot leaves empty values out, so nearly everything is optional.
 export interface CatalogTrack {
   id: number;
@@ -362,7 +363,7 @@ export interface CommandHistoryEntry {
   command: string;
   args: string;
   user: string;
-  timestamp: unknown; // Firestore Timestamp
+  timestamp: number; // epoch milliseconds, 0 when unknown
   callCount: number;
   source?: string; // "voice" | "streamdeck" | "discord" (absent = discord)
   transcript?: string; // recognized speech, voice entries only

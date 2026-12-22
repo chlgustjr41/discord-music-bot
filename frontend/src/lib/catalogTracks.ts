@@ -1,6 +1,6 @@
 /**
- * The catalog's songs on the dashboard: reading the bot's pages, and the
- * wording and filters of the list (CatalogTracks.tsx). Pure — no Firestore.
+ * The catalog's songs on the dashboard: the wording and filters of the list
+ * (CatalogTracks.tsx). Pure — asking the bot for them is catalogAccess.ts.
  */
 
 import type { CatalogTrack } from "../types";
@@ -16,27 +16,13 @@ export const TRACK_FILTERS: { id: TrackFilter; label: string }[] = [
   { id: "growth", label: "Added by growth jobs" },
 ];
 
-/** The index's page list; anything that is not one is dropped. */
-export function parsePages(value: unknown): { id: string; hash: string }[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter(
-    (p): p is { id: string; hash: string } =>
-      typeof p?.id === "string" && typeof p?.hash === "string",
-  );
-}
-
-/** One page's songs. A page that cannot be read is empty, not an error. */
-export function parsePage(json: unknown): CatalogTrack[] {
-  if (typeof json !== "string") return [];
-  try {
-    const rows: unknown = JSON.parse(json);
-    if (!Array.isArray(rows)) return [];
-    return rows
-      .filter((r) => typeof r?.id === "number" && typeof r?.title === "string")
-      .map((r) => ({ ...r, addedAt: Number(r.addedAt) || 0 }) as CatalogTrack);
-  } catch {
-    return [];
-  }
+/** The songs in the bot's answer; anything that is not one is dropped. */
+export function parseTracks(rows: unknown): CatalogTrack[] {
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .filter((r) => typeof r?.id === "number" && typeof r?.title === "string")
+    .map((r) => ({ ...r, addedAt: Number(r.addedAt) || 0 }) as CatalogTrack)
+    .sort((a, b) => b.addedAt - a.addedAt || b.id - a.id);
 }
 
 const byGrowth = (track: CatalogTrack) => track.origin === "growth";

@@ -284,6 +284,18 @@ class PlayerService:
         base = getattr(settings, "public_control_url", "")
         return f"{base}/control/web-voice" if base else None
 
+    def members_url(self) -> str | None:
+        """Where the dashboard's members-only sections are served
+        (api/members.py), or None when nobody could sign in to them.
+        Published here for the reasons web_voice_url gives: a sign-in token
+        is sent to it, and no client can write this field."""
+        settings = self.settings
+        if not (getattr(settings, "discord_client_id", "")
+                and getattr(settings, "discord_client_secret", "")):
+            return None
+        base = getattr(settings, "public_control_url", "")
+        return f"{base}/control/members" if base else None
+
     def web_voice_models(self) -> list[str]:
         """The model tiers the Listen button may offer, cheapest first.
         Published beside the address for the same reason: the dashboard
@@ -322,6 +334,7 @@ class PlayerService:
             "serverIcon": str(guild.icon.url) if guild.icon else "",
             "webVoiceUrl": self.web_voice_url(),
             "webVoiceModels": self.web_voice_models(),
+            "membersUrl": self.members_url(),
         })
         self.history_buffer[guild.id] = []
         self.session_start[guild.id] = datetime.datetime.now(timezone.utc)
@@ -990,6 +1003,7 @@ class PlayerService:
         await self.repo.update_state(sid, {
             "webVoiceUrl": self.web_voice_url(),
             "webVoiceModels": self.web_voice_models(),
+            "membersUrl": self.members_url(),
         })
         await channel.connect(cls=LavalinkVoiceClient)
         self.start_listener(guild_id)

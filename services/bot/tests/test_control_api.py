@@ -309,6 +309,8 @@ async def test_all_control_routes_require_auth(client):
             # authorised by session code and refuses differently (403 without
             # an allowed origin). tests/test_web_voice.py is its own sweep.
             continue
+        if path.startswith("/control/members/"):
+            continue    # another kind of token; swept in tests/test_members.py
         for route in resource:  # includes aiohttp's implicit HEAD for GETs
             resp = await client.request(route.method, path)
             assert resp.status == 401, f"{route.method} {path}"

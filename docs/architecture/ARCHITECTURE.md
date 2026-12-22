@@ -147,6 +147,15 @@ module each:
 - `guardian` restarts → Docker `restart: unless-stopped`; it is stateless
 - `token-minter` fails → previous token remains valid (token validity windows overlap)
 
+## Web app: members-only sections
+
+A session code opens the dashboard; no account is needed. Three sections ask for more, when they are opened: the **songs of the catalog**, the **Command History** and the **Log**. The visitor signs in with Discord and must be a member of the server.
+
+- **Served by the bot, not Firestore** (`services/bot/src/jacky/api/members.py`, `/control/members/*`). Firestore rules cannot ask Discord who is in a server, so `firestore.rules` gives clients no access to this data at all.
+- **The sign-in is the Stream Deck's** (`auth_routes.py`), but a browser's token has the scope `dashboard`: it opens these sections, cannot control playback, and ends after 30 days. `j!unlink` ends it too.
+- **Membership** is asked of Discord and believed for two minutes.
+- **The Log is different.** Each browser composes it from the live session, which the page shows to anyone with the code. Its sign-in keeps the panel with the others; it does not make the events secret.
+
 ## Web app: dashboard presence
 
 The session dashboard (`/dashboard/:sessionCode`) is multi-user by construction — everyone with the code reads one Firestore document, so queue and playback are shared whether or not anyone signs in. On top of that sits one small collaborative feature: **an avatar row showing who is looking at this dashboard right now.**
@@ -155,7 +164,7 @@ Live cursors and shared view state (synced panel expand/collapse and text inputs
 
 **Where it lives.** `presence/{sessionCode}/participants/{uid}` — a **top-level collection**, deliberately not under `servers/`. It was placed there when `servers/{id}` had a wildcard subcollection rule that allowed everything: Firestore rules are OR'd across matches, so nothing under `servers/` could have been restricted then. That wildcard is gone (each subcollection is now named, with its own rule), but presence keeps its own top-level home.
 
-**Read is public; write is uid-scoped.** The session code is already the capability for queue, playback and history, so who is looking is no more sensitive than what is playing — and a signed-out visitor is meant to see the row. You can watch without signing in; you can only put *yourself* on the list, and only you can refresh or remove you. Appearing requires a uid, which is what the write rule is built on, so anonymous visitors see the bar without joining it.
+**Read is public; write is uid-scoped.** The session code is already the capability for queue, playback and music history, so who is looking is no more sensitive than what is playing — and a signed-out visitor is meant to see the row. You can watch without signing in; you can only put *yourself* on the list, and only you can refresh or remove you. Appearing requires a uid, which is what the write rule is built on, so anonymous visitors see the bar without joining it.
 
 **Why the server stamps the timestamp.** A client-supplied `updatedAt` lets any signed-in user write one far-future value and stay in everyone's avatar row forever — and because writes are uid-scoped, nobody else could delete them. Clock skew alone would make honest users flicker in and out. The client keeps a two-sided sanity window (`|age| <= TTL`), because `updatedAt` is the server's clock while `now` is the browser's; a one-sided clamp makes any viewer with a slow clock see nobody at all.
 

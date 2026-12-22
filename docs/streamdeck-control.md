@@ -366,7 +366,7 @@ Once signed in, their authentication persists across restarts and key changes.
   no live session it opens the site's entry page and flashes ⚠. The session
   code is read fresh on every press, so it always points at the current
   session.
-- Token revocation: run `j!unlink` in any activated server to revoke all your Stream Deck sign-ins (one command, all devices). Sign in again anytime. Env changes (`make up`) still apply for new deployments.
+- Token revocation: run `j!unlink` in any activated server to revoke all your sign-ins, Stream Deck and dashboard (one command, all devices). Sign in again anytime. Env changes (`make up`) still apply for new deployments.
 
 ## Known limitations / follow-ups
 
