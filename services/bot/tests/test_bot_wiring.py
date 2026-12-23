@@ -173,11 +173,14 @@ async def test_a_catalog_and_a_key_wire_the_whole_of_it(captured: dict[str, Any]
     assert builder.librarian.catalog is bot.catalog
     # ...and every background job has what it needs.
     assert await _jobs(bot) == [
-        "describe", "grow-playlists", "grow-keywords", "find-links", "publish-status",
-        "publish-tracks", "publish-map",
+        "describe", "grow-playlists", "grow-keywords", "find-links", "publish-status", "song-map",
     ]
     # Keywords people add on a dashboard reach the same grower the jobs run.
     assert bot.grow_keywords.worker is bot.catalog_worker
+    # The members-only list reads the same catalog.
+    assert captured["catalog_listing"].catalog is bot.catalog
+    assert captured["catalog_map"] is bot.catalog_map
+    assert bot.catalog_map.catalog is bot.catalog
     # Each of the four can be asked for from a dashboard.
     assert list(bot.catalog_runs.jobs.runs) == [
         "grow-playlists", "grow-keywords", "find-links", "describe",
@@ -194,7 +197,7 @@ async def test_without_a_key_the_catalog_still_finds_links_and_reads_charts(
         "catalog_grow_keywords": ("K-pop",),      # needs a model: not run
     })
     assert await _jobs(bot) == [
-        "grow-playlists", "find-links", "publish-status", "publish-tracks", "publish-map",
+        "grow-playlists", "find-links", "publish-status", "song-map",
     ]
     assert bot.grow_keywords.grower.keywords_enabled is False
     # What it cannot do, a dashboard is told it cannot ask for.
@@ -209,7 +212,7 @@ async def test_catalog_first_can_be_switched_off(captured: dict[str, Any]) -> No
     # With a key, keywords can be searched even though none is configured:
     # they may be added on a dashboard at any time.
     assert await _jobs(bot) == [
-        "describe", "grow-keywords", "find-links", "publish-status", "publish-tracks", "publish-map",
+        "describe", "grow-keywords", "find-links", "publish-status", "song-map",
     ]
 
 

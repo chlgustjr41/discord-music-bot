@@ -1,7 +1,8 @@
 # Roadmap (deferred — brainstorm before building)
 
-1. **Local audio nodes** — user-hosted Lavalink for low latency; `NodeProvider` second implementation with automatic fallback to the VM node on local-node disconnect.
+1. **Local audio nodes** — user-hosted Lavalink for low latency; `NodeProvider` second implementation with automatic fallback to the host's own node on local-node disconnect.
 2. ~~**Dashboard "summon"**~~ — ✅ shipped 2026-07-04, reworked same day into a full personal dashboard at `/me`: logged-in owners get live server cards (join running sessions, summon into visited channels); anonymous users keep the session-code entry at `/app`.
 3. ~~**Dashboard social features**~~ — ✅ v1 shipped 2026-07-04: "Channel Leaderboard" panel in the session dashboard — top tracks, top artists, top requesters (musicHistory playCounts) and most-dragged tracks (new dragStats instrumentation on queue reorders). v2 2026-07-05: leaderboard tracks addable to the queue; identity chip in the session dashboard (nickname or Google login) attributes queue adds/drags/searches per member — new "Members" tab ranks them. Anonymous stays possible (unranked).
 4. ~~**Search engine fix**~~ — ✅ shipped 2026-07-04: playlist URL → the URL's video first then the playlist; single-video URL → that track + up to 9 similar (title+author search); results show thumbnails + source badges. Search-as-you-type was already live (200 ms debounce through the Firestore round-trip). Remaining idea folded into #5: Spotify source badge.
 5. **Spotify support** — blocked on Spotify API credentials (developer account); revisit when available.
+6. ~~**CI for the dashboard and the rules**~~ — ✅ in CI since 2026-12-23. **Automatic Firebase deploys** came with it but are switched off until the deploy key and settings are on GitHub ([DEPLOYMENT.md](../operations/DEPLOYMENT.md), "Automatic website deploys").

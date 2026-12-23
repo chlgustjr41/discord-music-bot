@@ -1,16 +1,15 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { doc, updateDoc } from "firebase/firestore";
-import { Ban, Repeat, Repeat1, SkipForward, ThumbsDown, ThumbsUp, Volume2, VolumeX } from "lucide-react";
-import { db } from "../../firebase";
-import { forgetVote, rememberVote, votesFor } from "../../lib/catalog";
-import { getMemberKey } from "../../lib/identity";
+import { Ban, Check, Repeat, Repeat1, SkipForward, ThumbsDown, ThumbsUp, VideoOff, Volume2, VolumeX } from "lucide-react";
+import { useRating } from "../../hooks/useRating";
 import {
   ARM_REST, DIAL_KEYS, TAIL, angleAt, armAt, armHeld, dialTurned, isLong, recordSeconds,
-  recordTurn, shortTurn, time,
+  many, recordTurn, shortTurn, time,
 } from "../../lib/jukebox";
-import type { TrackFeedback, TrackVerdict } from "../../types";
+import { NO_OPINION, fetchRatings, rateTrack } from "../../lib/memberAccess";
+import type { TrackFeedback, TrackOpinion, TrackVerdict } from "../../types";
 import { Disc } from "./Disc";
 import { Menu, Range } from "./kit";
+import { RatingNote } from "./Members";
 import { toneClass } from "./parts";
 import { useElapsed, useJukebox, whoOf, type Song } from "./session";
 
@@ -230,58 +229,74 @@ function Dial({ value, set, name }: { value: number; set: (value: number) => voi
 }
 
 /**
- * Is this the right song? The same three answers as the buttons under "Now
- * Playing" in Discord. A press writes `trackVote`; the bot places the vote
- * and answers in `trackFeedback`. Mount it with the song's link as its key:
- * what this browser already pressed is read once.
+ * The playing song: whether YOU like it, kept per person, and two corrections
+ * of what the bot picked. The same answers as the buttons under "Now Playing"
+ * in Discord. Whoever is not signed in to Discord is asked to on the first
+ * press. Mount it with the song's link as its key.
  */
-function Votes({ url, feedback }: { url: string; feedback: TrackFeedback }) {
+function Votes({ url, feedback, membersUrl }: { url: string; feedback: TrackFeedback; membersUrl: string }) {
   const { serverId } = useJukebox();
-  const [mine, setMine] = useState<TrackVerdict[]>(() => votesFor(url));
-  const [failed, setFailed] = useState(false);
-  const vote = async (verdict: TrackVerdict) => {
-    if (mine.includes(verdict)) return;
-    rememberVote(url, verdict);
-    setMine((placed) => [...placed, verdict]);
-    setFailed(false);
-    try {
-      await updateDoc(doc(db, "servers", serverId), {
-        trackVote: { url, verdict, voter: getMemberKey(), at: new Date().toISOString() },
-      });
-    } catch (e) {
-      console.warn("Votes: vote not sent", e);
-      forgetVote(url, verdict);
-      setMine((placed) => placed.filter((v) => v !== verdict));
-      setFailed(true);
-    }
-  };
-  const reply = feedback.last && feedback.last.voter === getMemberKey() ? feedback.last.text : "";
-  const said = failed
-    ? "That vote could not be sent. Check your connection and try again."
-    : reply || (feedback.rejected ? "Marked as the wrong version. This video won't be picked for the song again." : "");
-  const choices: [TrackVerdict, typeof ThumbsUp, string, number][] = [
-    ["good", ThumbsUp, "Right version", feedback.up],
-    ["wrong", ThumbsDown, "Wrong version", feedback.down],
+  const rating = useRating(membersUrl, serverId);
+  const { token, press } = rating;
+  // Whose answers these are, too: another sign-in starts from nothing.
+  const [held, setHeld] = useState<{ token: string; mine: TrackOpinion } | null>(null);
+  const mine = held && held.token === token ? held.mine : NO_OPINION;
+  const pressed = useRef(false);
+  useEffect(() => {
+    if (!token) return;
+    const abort = new AbortController();
+    pressed.current = false;
+    void fetchRatings({ url: membersUrl, serverId, token }, url, abort.signal).then((said) => {
+      // Older than a press made meanwhile: that press has its own answer.
+      if (abort.signal.aborted || pressed.current || "problem" in said) return;
+      setHeld({ token, mine: said.track });
+    });
+    return () => abort.abort();
+  }, [token, membersUrl, serverId, url]);
+  const give = (verdict: TrackVerdict, on: boolean) =>
+    press(async (access) => {
+      pressed.current = true;
+      const said = await rateTrack(access, url, verdict, on);
+      if (said.track) setHeld({ token: access.token, mine: said.track });
+      return said.text;
+    });
+  const unfit = feedback.label ? `Doesn't fit “${feedback.label}”` : "Doesn't fit the playlist";
+  const choices: ([TrackVerdict, typeof ThumbsUp, string, boolean, number] | "-")[] = [
+    ["like", ThumbsUp, "I like this song", mine.value === 1, feedback.up],
+    ["dislike", ThumbsDown, "Not for me", mine.value === -1, feedback.down],
+    "-",
+    ["wrong", VideoOff, "Wrong version of the song", mine.wrong, 0],
   ];
-  if (feedback.canUnfit) choices.push(["unfit", Ban, `Doesn't fit “${feedback.label}”`, 0]);
-  const icon = mine.includes("wrong") ? ThumbsDown : mine.includes("unfit") ? Ban : ThumbsUp;
+  if (feedback.canUnfit) choices.push(["unfit", Ban, unfit, mine.unfit, 0]);
+  const said = mine.value !== 0 || mine.wrong || mine.unfit;
+  const icon = mine.value === -1 ? ThumbsDown : mine.wrong ? VideoOff : mine.unfit ? Ban : ThumbsUp;
   return (
-    <Menu label="Is this the right song?" icon={icon} cls={"ico" + (mine.length ? " on" : "")}>
+    <Menu label="Rate this song" icon={icon} cls={"ico" + (said ? " on" : "")} width={300}>
       {() => (
         <>
           <div className="inside">
-            <h3>Is this the right song?</h3>
-            <p>Your vote helps the bot pick better versions.</p>
+            <h3>Do you like this song?</h3>
+            <p>Your answers are your own. They shape what the bot suggests.</p>
           </div>
-          {choices.map(([verdict, Icon, text, count]) => (
-            <button key={verdict} type="button" className={"item" + (mine.includes(verdict) ? " on" : "")}
-              aria-pressed={mine.includes(verdict)} onClick={() => void vote(verdict)}>
-              <Icon aria-hidden="true" size={20} />
-              <span>{text}</span>
-              {count > 0 && <span className="end">{count}</span>}
-            </button>
-          ))}
-          <div className="inside" role="status">{said && <p>{said}</p>}</div>
+          {choices.map((choice, i) => {
+            if (choice === "-") return <hr key={i} />;
+            const [verdict, Icon, text, given, count] = choice;
+            return (
+              <button key={verdict} type="button" className={"item" + (given ? " on" : "")} aria-pressed={given}
+                aria-label={count ? `${text}, ${many(count, "person", "people")}` : text}
+                onClick={() => give(verdict, !given)}>
+                <Icon aria-hidden="true" size={20} />
+                <span>{text}</span>
+                {(given || count > 0) && (
+                  <span className="end">{count > 0 ? count : <Check aria-hidden="true" size={18} />}</span>
+                )}
+              </button>
+            );
+          })}
+          <RatingNote rating={rating} />
+          {feedback.rejected && (
+            <div className="inside"><p>Marked as the wrong version. This video won't be picked for the song again.</p></div>
+          )}
         </>
       )}
     </Menu>
@@ -463,7 +478,9 @@ export function Well() {
           title={`${loopText}. Press to change.`} disabled={!can} onClick={jb.loop}>
           <LoopIcon aria-hidden="true" size={20} />
         </button>
-        {track && feedback && <Votes key={track.url} url={track.url} feedback={feedback} />}
+        {track && feedback && jb.membersUrl && (
+          <Votes key={track.url} url={track.url} feedback={feedback} membersUrl={jb.membersUrl} />
+        )}
         <span className="vol">
           <VolumeIcon aria-hidden="true" size={20} />
           <b>{shown}</b>

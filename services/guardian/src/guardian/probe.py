@@ -7,6 +7,7 @@ Every ~2 minutes:
 """
 
 import logging
+import re
 from dataclasses import dataclass, field
 
 import aiohttp
@@ -15,6 +16,21 @@ log = logging.getLogger("guardian.probe")
 
 CANARY_TIMEOUT = aiohttp.ClientTimeout(total=25)
 BOT_TIMEOUT = aiohttp.ClientTimeout(total=10)
+
+
+# Said by the probe (not by YouTube) when every client's request timed out.
+ALL_CLIENTS_TIMED_OUT = "every YouTube client timed out"
+_CLIENT_FAILURE = re.compile(r"^Client \[[^\]]+\] failed: (.*)$", re.MULTILINE)
+
+
+def _all_timed_out(trace: object) -> bool:
+    """Did every YouTube client the plugin tried fail by timing out?
+
+    The message and cause of such an error are generic ("Something went
+    wrong…"); the reason per client is only in the stack trace. A mix of
+    reasons is not claimed to be anything."""
+    reasons = _CLIENT_FAILURE.findall(trace) if isinstance(trace, str) else []
+    return bool(reasons) and all("timed out" in r.lower() for r in reasons)
 
 
 @dataclass
@@ -54,8 +70,11 @@ async def probe_canary(
             return CanaryResult(reachable=True, ok=True)
         return CanaryResult(reachable=True, ok=False, error="loadtracks returned no tracks")
     if load_type == "error":
-        message = (body.get("data") or {}).get("message") or "unknown error"
-        cause = (body.get("data") or {}).get("cause") or ""
+        data = body.get("data") or {}
+        message = data.get("message") or "unknown error"
+        cause = data.get("cause") or ""
+        if _all_timed_out(data.get("causeStackTrace")):
+            cause = f"{cause} ({ALL_CLIENTS_TIMED_OUT})"
         return CanaryResult(reachable=True, ok=False, error=f"{message} {cause}".strip())
     return CanaryResult(reachable=True, ok=False, error=f"empty result ({load_type})")
 

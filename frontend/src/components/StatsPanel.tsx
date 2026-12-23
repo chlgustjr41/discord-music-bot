@@ -45,6 +45,8 @@ interface MemberStat {
 
 interface Props {
   serverId: string;
+  /** Where members-only data is served; suggestions need it. */
+  membersUrl: string | null;
 }
 
 type Tab = "taste" | "tracks" | "artists" | "requesters" | "dragged" | "members";
@@ -65,7 +67,7 @@ const MEDALS = ["🥇", "🥈", "🥉"];
  * most played tracks/artists (musicHistory playCount), busiest requesters,
  * and the most dragged-around queue tracks (dragStats, written by Queue).
  */
-export function StatsPanel({ serverId }: Props) {
+export function StatsPanel({ serverId, membersUrl }: Props) {
   const [expanded, setExpanded] = useState(false);
   const [tab, setTab] = useState<Tab>("tracks");
   const [tracks, setTracks] = useState<MusicHistoryEntry[]>([]);
@@ -248,7 +250,13 @@ export function StatsPanel({ serverId }: Props) {
               ))}
 
             {tab === "taste" && (
-              <ChannelTaste history={tracks} busy={adding !== null} onAdd={addToQueue} />
+              <ChannelTaste
+                serverId={serverId}
+                membersUrl={membersUrl}
+                history={tracks}
+                busy={adding !== null}
+                onAdd={addToQueue}
+              />
             )}
             {tab === "artists" && nameCountRows(artists, "plays")}
             {tab === "requesters" && nameCountRows(requesters, "plays")}

@@ -54,6 +54,13 @@ function originPhrase(basis: AiOrigin[]): string {
   return parts.length ? ` from ${parts.join(" and ")}` : "";
 }
 
+/** "8.4 s", or "1 min 12 s" from a minute up. */
+export function tookText(seconds: number): string {
+  if (seconds < 59.95) return `${Number(seconds.toFixed(1))} s`;
+  const whole = Math.round(seconds);
+  return `${Math.floor(whole / 60)} min ${whole % 60} s`;
+}
+
 export const isFinished = (b: AiBuild) => b.status === "done" || b.status === "failed";
 
 // A new step appears no sooner than this after the one before it, however
@@ -150,7 +157,9 @@ export function phaseSentence(build: AiBuild): string {
     case "done": {
       const n = build.picked?.length ?? 0;
       const where = build.queued ? "added to the queue" : "saved";
-      return `Playlist ${build.name || what} is ready: ${n} songs, ${where}.`;
+      const songs = build.shortfall ? `${n} of ${build.requestedCount} songs` : `${n} songs`;
+      const short = build.shortfall ? ` It came out short. ${build.shortfall}` : "";
+      return `Playlist ${build.name || what} is ready: ${songs}, ${where}.${short}`;
     }
     case "failed":
       return `Could not create ${what}: ${build.error || "something went wrong."}`;

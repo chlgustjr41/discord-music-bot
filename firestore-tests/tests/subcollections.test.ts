@@ -3,7 +3,7 @@
  * is no wildcard, so anything not named here must be unreachable.
  *
  *   playlists       bot + dashboard   read, create, update, delete (bounded)
- *   commandHistory  bot writes        dashboard reads + deletes rows
+ *   commandHistory  bot only          nothing for clients (members ask the bot)
  *   musicHistory    bot writes        dashboard reads + deletes rows
  *   aiPlaylists     bot writes        dashboard reads + deletes playlists
  *   aiBuilds        bot writes        dashboard reads only (live progress)
@@ -264,21 +264,16 @@ describe("commandHistory", () => {
     }
   });
 
-  it("CommandHistory.tsx: live query, newest 30", async () => {
-    const snap = await assertSucceeds(
-      firstSnapshot(query(sub(anon(), "commandHistory"), orderBy("timestamp", "desc"), limit(30))),
+  it.each([
+    ["signed out", () => anon()],
+    ["signed in", () => asUser("mallory")],
+  ])("rows cannot be read, listed or deleted: the bot serves members (%s)", async (_who, db) => {
+    await assertFails(getDoc(doc(sub(db(), "commandHistory"), ids[0])));
+    await assertFails(getDocs(sub(db(), "commandHistory")));
+    await assertFails(
+      getDocs(query(sub(db(), "commandHistory"), orderBy("timestamp", "desc"), limit(30))),
     );
-    expect(snap.size).toBe(3);
-  });
-
-  it("CommandHistory.tsx: Clear All reads the whole collection, then deletes each row", async () => {
-    const snap = await assertSucceeds(getDocs(sub(anon(), "commandHistory")));
-    for (const d of snap.docs) await assertSucceeds(deleteDoc(d.ref));
-    expect((await getDocs(sub(admin(), "commandHistory"))).size).toBe(0);
-  });
-
-  it("CommandHistory.tsx: delete selected rows", async () => {
-    await assertSucceeds(deleteDoc(doc(sub(anon(), "commandHistory"), ids[0])));
+    await assertFails(deleteDoc(doc(sub(db(), "commandHistory"), ids[0])));
   });
 
   it.each([

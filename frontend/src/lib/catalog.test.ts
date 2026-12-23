@@ -1,13 +1,10 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   checkKeyword,
   everyText,
-  forgetVote,
   keywordStatusText,
   relativeTime,
-  rememberVote,
   sinceTime,
-  votesFor,
 } from "./catalog";
 
 describe("sinceTime", () => {
@@ -69,29 +66,5 @@ describe("times", () => {
       "Not searched — over this server's limit of 10 keywords",
     );
     expect(keywordStatusText({ status: "invalid" }, now)).toBe("Not a usable keyword — remove it");
-  });
-});
-
-describe("votes this browser placed", () => {
-  beforeEach(() => localStorage.clear());
-
-  it("remembers per track and verdict, and forgets on request", () => {
-    rememberVote("https://a.test/1", "good");
-    rememberVote("https://a.test/1", "unfit");
-    rememberVote("https://a.test/2", "wrong");
-    expect(votesFor("https://a.test/1")).toEqual(["good", "unfit"]);
-    expect(votesFor("https://a.test/2")).toEqual(["wrong"]);
-    forgetVote("https://a.test/1", "good");
-    expect(votesFor("https://a.test/1")).toEqual(["unfit"]);
-  });
-
-  it("survives junk in storage and keeps only the latest 200", () => {
-    localStorage.setItem("jacky:trackVotes", "{not json");
-    expect(votesFor("https://a.test/1")).toEqual([]);
-    localStorage.setItem("jacky:trackVotes", JSON.stringify({ a: 1 }));
-    expect(votesFor("https://a.test/1")).toEqual([]);
-    for (let n = 0; n < 205; n++) rememberVote(`https://a.test/${n}`, "good");
-    expect(votesFor("https://a.test/0")).toEqual([]);
-    expect(votesFor("https://a.test/204")).toEqual(["good"]);
   });
 });

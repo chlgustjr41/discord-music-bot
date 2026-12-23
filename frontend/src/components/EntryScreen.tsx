@@ -4,27 +4,8 @@ import { doc, getDoc } from "firebase/firestore";
 import { db } from "../firebase";
 import { useAuth } from "../hooks/useAuth";
 import { RememberLoginCheckbox } from "./RememberLoginCheckbox";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Button } from "@/components/ui/button";
-import { Separator } from "@/components/ui/separator";
-import {
-  Music,
-  ArrowRight,
-  Shield,
-  LogIn,
-  LogOut,
-  Bot,
-  ExternalLink,
-  User,
-  BookOpen,
-} from "lucide-react";
+import { LogIn, LogOut, Bot, ExternalLink, BookOpen } from "lucide-react";
+import "./site.css";
 
 const BOT_CLIENT_ID = import.meta.env.VITE_DISCORD_CLIENT_ID || "";
 
@@ -55,134 +36,117 @@ export function EntryScreen() {
     : "";
 
   return (
-    <div className="flex min-h-screen items-center justify-center p-4">
-      <Card className="w-full max-w-md">
-        <CardHeader className="text-center">
-          <div className="mx-auto mb-2 flex h-16 w-16 items-center justify-center rounded-full bg-primary/10">
-            <Music className="h-8 w-8 text-primary" />
-          </div>
-          <CardTitle className="text-3xl font-bold">Jacky Music</CardTitle>
-          <CardDescription>
-            Enter your session code to access the playlist
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="flex gap-2">
-            <Input
-              type="text"
-              value={code}
-              onChange={(e) => setCode(e.target.value.toUpperCase())}
-              placeholder="Enter session code"
-              maxLength={6}
-              className="text-center text-xl tracking-[0.25em] font-mono"
-              onKeyDown={(e) => e.key === "Enter" && handleConnect()}
-            />
-            <Button
+    <div className="jb site">
+      <main className="site-centre">
+        <header className="site-centre-head">
+          <h1 className="site-wordmark site-wordmark-lg">Jacky Music</h1>
+          <p className="soft">Enter your session code to access the playlist</p>
+        </header>
+
+        <div className="site-well site-stack">
+          <div className="site-coderow">
+            <div className="field">
+              <input
+                type="text"
+                aria-label="Session code"
+                value={code}
+                onChange={(e) => setCode(e.target.value.toUpperCase())}
+                placeholder="Enter session code"
+                maxLength={6}
+                autoComplete="off"
+                autoCapitalize="characters"
+                spellCheck={false}
+                onKeyDown={(e) => e.key === "Enter" && handleConnect()}
+              />
+            </div>
+            <button
+              type="button"
+              className="btn main"
               onClick={handleConnect}
               disabled={loading || !code.trim()}
             >
-              {loading ? "..." : <ArrowRight className="h-4 w-4" />}
-            </Button>
+              {loading ? "Opening…" : "Open"}
+            </button>
           </div>
 
           {error && (
-            <p className="text-sm text-destructive text-center">{error}</p>
+            <p className="site-error" role="alert">
+              {error}
+            </p>
           )}
 
-          <Separator />
+          <hr className="site-hr" />
 
           {/* Account section */}
           {!authLoading && user ? (
-            <div className="space-y-3">
-              <div className="flex items-center gap-3 rounded-lg border p-3">
-                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-primary/10">
+            <>
+              <div className="site-row">
+                <span className="site-avatar">
                   {user.photoURL ? (
-                    <img
-                      src={user.photoURL}
-                      alt=""
-                      className="h-9 w-9 rounded-full object-cover"
-                    />
+                    <img src={user.photoURL} alt="" />
                   ) : (
-                    <User className="h-4 w-4 text-primary" />
+                    (user.displayName || user.email || "U").trim().charAt(0).toUpperCase()
                   )}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <p className="truncate text-sm font-medium">
-                    {user.displayName || "User"}
+                </span>
+                <div className="site-grow">
+                  <p className="cut">
+                    <strong>{user.displayName || "User"}</strong>
                   </p>
-                  <p className="truncate text-xs text-muted-foreground">
-                    {user.email}
-                  </p>
+                  <p className="soft cut">{user.email}</p>
                 </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="shrink-0 text-muted-foreground hover:text-foreground"
-                  onClick={logout}
-                >
-                  <LogOut className="mr-1 h-3 w-3" />
+                <button type="button" className="btn plain" onClick={logout}>
+                  <LogOut size={18} aria-hidden="true" />
                   Sign Out
-                </Button>
+                </button>
               </div>
 
-              <div className="flex gap-2">
-                <Button
-                  variant="outline"
-                  className="flex-1"
-                  onClick={() => navigate("/activate")}
-                >
-                  <Shield className="mr-2 h-4 w-4" />
+              <div className="site-row site-row-wrap">
+                <button type="button" className="btn" onClick={() => navigate("/activate")}>
                   Activate Server
-                </Button>
+                </button>
                 {botInviteUrl && (
-                  <Button
-                    variant="outline"
-                    className="flex-1"
+                  <button
+                    type="button"
+                    className="btn"
                     onClick={() => window.open(botInviteUrl, "_blank")}
                   >
-                    <Bot className="mr-2 h-4 w-4" />
+                    <Bot size={18} aria-hidden="true" />
                     Add Bot
-                    <ExternalLink className="ml-1 h-3 w-3" />
-                  </Button>
+                    <ExternalLink size={16} aria-hidden="true" />
+                    <span className="sr">(opens in a new tab)</span>
+                  </button>
                 )}
               </div>
-            </div>
+            </>
           ) : (
-            <div className="space-y-3">
-              <Button
-                variant="outline"
-                className="w-full"
+            <>
+              <button
+                type="button"
+                className="btn site-full"
                 onClick={signInWithGoogle}
                 disabled={authLoading}
               >
-                <LogIn className="mr-2 h-4 w-4" />
+                <LogIn size={18} aria-hidden="true" />
                 Sign in with Google
-              </Button>
+              </button>
               <RememberLoginCheckbox />
-              <p className="text-xs text-center text-muted-foreground">
+              <p className="site-note site-note-centre">
                 Sign in to activate servers or add the bot to new servers
               </p>
-            </div>
+            </>
           )}
 
           {/* Setup guide link */}
-          <Separator />
-          <div className="text-center">
-            <p className="text-sm text-muted-foreground mb-2">
-              New here? Follow the full setup guide to get started.
-            </p>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="text-muted-foreground hover:text-foreground"
-              onClick={() => navigate("/guide")}
-            >
-              <BookOpen className="mr-1.5 h-3.5 w-3.5" />
+          <hr className="site-hr" />
+          <div className="site-row">
+            <p className="soft site-grow">New here? Follow the full setup guide to get started.</p>
+            <button type="button" className="btn plain" onClick={() => navigate("/guide")}>
+              <BookOpen size={18} aria-hidden="true" />
               Setup Guide
-            </Button>
+            </button>
           </div>
-        </CardContent>
-      </Card>
+        </div>
+      </main>
     </div>
   );
 }

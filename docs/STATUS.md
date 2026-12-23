@@ -3,7 +3,7 @@
 > Snapshot of the running system. Update when production state changes
 > (cutover events, incidents, host moves) — not for routine deploys.
 
-**Last updated: 2026-12-20**
+**Last updated: 2026-12-22**
 
 ## Production
 
@@ -14,11 +14,19 @@
 - **Stack:** v2, all eight compose services (`bot`, `lavalink`, `cipher`,
   `pot-provider`, `token-minter`, `guardian`, `socket-proxy`,
   `cloudflared`). No ports are published; every connection is outbound.
-- **Running since 2026-12-20:** `master`. `bot`, `lavalink`, `guardian` and
-  `token-minter` were rebuilt from it with every version pinned
+- **Running since 2026-12-20:** `lavalink`, `guardian` and `token-minter`,
+  rebuilt from `master` with every version pinned
   ([DEPLOYMENT.md](operations/DEPLOYMENT.md#pinned-versions)): Lavalink
-  4.3.0, Python 3.11.18, the youtube-source snapshot `7e11ffa8`. The
-  dashboard on Firebase Hosting was released from the same commit.
+  4.3.0, Python 3.11.18, the youtube-source snapshot `7e11ffa8`.
+- **Running since 2026-12-22:** the bot and the dashboard at `2b274ea`: song
+  descriptions, the map of songs, "Our Taste". Songs, Command History and
+  Log are for members of the Discord server, behind a Discord sign-in; the
+  matching Firestore rules have been live since 2026-12-21. The sign-in was
+  tested by machine only; a person has yet to complete one on the live site.
+- **Rolling that back:** image `jacky-music-bot:rollback-4bf61a2`, and the
+  catalog as it was before its upgrade at `/data/catalog.db.before-2b274ea`
+  on the `catalog` volume. The dashboard must go back with it. Both can be
+  deleted once the version has proven itself.
 - **Lavalink 4.3.0 was not a planned upgrade:** a rebuild on 2026-12-20
   picked it up from the floating `:4` tag (4.2.2 before). It has run clean
   since and is now the pinned version.
@@ -32,9 +40,9 @@
   sources enabled; a poToken minted; the tunnel registered; guardian limited
   to listing and restarting containers (create and images refused);
   `j!play` confirmed by the operator.
-- **Not yet confirmed on the NAS:** the web dashboard showing a session,
-  the Stream Deck / Creative Console keys, and the outside checks on the
-  control address (`/health` → 404, `/control/now-playing` → 401).
+- **Control address, checked from outside 2026-12-22:** `/health` → 404,
+  `/control/now-playing` → 401, members-only data without a sign-in → 401.
+- **Not yet confirmed on the NAS:** the Stream Deck / Creative Console keys.
 - **Old host:** GCP e2-medium `personal-project-machine` (us-east1-b,
   project `personal-server-492701`). Its Jacky stack is stopped. The VM
   still exists and also hosts an unrelated project, so retire it
@@ -73,32 +81,29 @@
   late when the host was reclaiming memory. The sender threads now run at
   real-time priority and the Lavalink container cannot be swapped. A
   listening check over a busy evening is still owed.
-- **Host memory:** 7.5 GB of RAM, with about 4.8 GB of the 5.9 GB swap in
-  use on 2026-12-20, mostly by Immich, a Firefox container and the NAS's
-  own services; the whole music stack is about 1.2 GB. Lavalink is
-  shielded from it, the rest of the stack is not.
+- **Host memory (fixed 2026-12-21):** the NAS was upgraded from 8 to 16 GB
+  of RAM. On 2026-12-22 about 9 GB was available and swap was all but
+  unused, against 4.8 GB of swap in use two days before.
 - **After a resume the bot reports the player as not playing** (`/health`
   `playing: false` while the position advances), until the next track
   starts. Harmless to listeners, but guardian's frozen-playback check (F6)
   does not cover that stretch.
 - **Legacy STT bot:** removed 2026-07-04 (container, image, env). It was
-  not part of the rewrite and had been crash-looping. Code survives on
-  branch `backup-stt-era-20260612` if ever wanted.
+  not part of the rewrite and had been crash-looping.
 
 ## Operator checklist (remaining)
 
-- [ ] Confirm the dashboard, the control keys and the outside control
-      checks listed under "Not yet confirmed on the NAS".
+- [ ] On the live dashboard: sign in with Discord, open the song map and
+      "Our Taste". Press a Stream Deck / Creative Console key.
 - [ ] Decide which model tiers the dashboard may choose for playlist
       searches (`AI_PLAYLIST_MODEL_TIERS` in `deploy/.env`). Unset, all four
       are offered, the dearest at roughly 80 times the cheapest per token.
 - [ ] `ci/github-flow` is not merged: it expects the default branch to be
       `main`, protected, with deploy secrets set in GitHub. Until those
       exist it would break `make deploy`.
-- [ ] `~/.docker/buildx` and `~/.claude/projects` on the NAS are owned by
-      root, so builds as the login user need `BUILDX_CONFIG` pointed
-      elsewhere. `deploy/nas/restore-home-ownership.sh` (not committed, not
-      installed) was written for this.
+- [ ] A reboot of the NAS gives parts of the login user's home to root. A
+      `home-ownership` systemd service and timer (host-side, not in this
+      repository) puts it back; it has not been through a reboot yet.
 - [ ] Run `sudo sh deploy/nas/egress-firewall.sh status` (expect "in
       place"); repeat after any NAS firmware or Docker update.
 - [ ] Router: no port forwards, UPnP off, reserved address for the NAS.

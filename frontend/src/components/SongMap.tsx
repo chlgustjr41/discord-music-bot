@@ -1,6 +1,7 @@
 import { useDeferredValue, useId, useMemo, useState } from "react";
 import { useSongMap, useTopPlays } from "../hooks/useSongMap";
 import { safeTrackUrl } from "../lib/catalogTracks";
+import type { MemberAccess } from "../lib/memberAccess";
 import {
   joinSongs,
   playsOf,
@@ -22,10 +23,9 @@ import { Headphones } from "lucide-react";
 const LISTED = 8;
 
 interface Props {
-  serverId: string;
-  enabled: boolean;
+  access: MemberAccess;
   /** The catalog's songs (useCatalogTracks). */
-  tracks: CatalogTrack[] | null | undefined;
+  tracks: CatalogTrack[];
   /** The link of the song playing now, if any. */
   playingUrl?: string;
 }
@@ -34,9 +34,9 @@ const count = (n: number, one: string) => `${n.toLocaleString("en-US")} ${n === 
 
 /** Every described song as a dot, similar ones side by side: search it, see
  *  what this server plays on it, point at a dot to read about the song. */
-export function SongMap({ serverId, enabled, tracks, playingUrl }: Props) {
-  const map = useSongMap(enabled);
-  const history = useTopPlays(serverId, enabled);
+export function SongMap({ access, tracks, playingUrl }: Props) {
+  const map = useSongMap(access);
+  const history = useTopPlays(access.serverId);
   const [search, setSearch] = useState("");
   const [ours, setOurs] = useState(false);
   // By track, not by position: a new map renumbers the songs.
@@ -44,7 +44,7 @@ export function SongMap({ serverId, enabled, tracks, playingUrl }: Props) {
   const asked = useDeferredValue(search);
   const id = useId();
 
-  const songs = useMemo(() => (map && tracks ? joinSongs(map.places, tracks) : []), [map, tracks]);
+  const songs = useMemo(() => (map ? joinSongs(map.places, tracks) : []), [map, tracks]);
   const plays = useMemo(() => playsOf(songs, history), [songs, history]);
   const artists = useMemo(
     () => new Map(topArtists(history).map(([name], i) => [name.toLowerCase(), i + 1])),
@@ -56,7 +56,7 @@ export function SongMap({ serverId, enabled, tracks, playingUrl }: Props) {
     return { matches: [...plays.keys()], related: predictSongs(songs, plays).slice(0, 20) };
   }, [songs, asked, ours, plays]);
 
-  if (map === undefined || tracks === undefined) {
+  if (map === undefined) {
     return <p className="text-muted-foreground">Loading the map…</p>;
   }
   if (songs.length === 0) {

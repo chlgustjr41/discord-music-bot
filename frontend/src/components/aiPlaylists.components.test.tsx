@@ -4,10 +4,11 @@
  * bot saves them.
  */
 
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AiBuildRecord } from "./AiBuildRecord";
 import { AiPlaylists } from "./AiPlaylists";
+import { setMemberLogin, signOutMember } from "../lib/memberAccess";
 import type { AiLogEntry, AiPlaylist } from "../types";
 
 const store = vi.hoisted(() => ({ docs: [] as { id: string; data: () => unknown }[] }));
@@ -87,11 +88,51 @@ describe("AiBuildRecord", () => {
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
   });
 
+  it("shows the conditions, how the checks went, and why a song was left out", () => {
+    const log: AiLogEntry[] = [
+      {
+        t: 1,
+        kind: "conditions",
+        filters: { dateFrom: "2026-06-22", dateTo: "2026-12-22", performer: "female" },
+        checks: ["Released from 2026-06-22 to 2026-12-22"],
+        fresh: true,
+      },
+      ...WEB_LOG,
+      {
+        t: 8,
+        kind: "skip",
+        candidate: { title: "DDU-DU DDU-DU", artist: "BLACKPINK" },
+        why: "date",
+        detail: "released 2018-06-15",
+      },
+      {
+        t: 9,
+        kind: "check",
+        rules: ["Released from 2026-06-22 to 2026-12-22"],
+        passed: 12,
+        rejected: { date: 8, artist: 1 },
+        confirmed: 10,
+        missing: 8,
+        note: "Left out: 8 released outside the period asked for.",
+      },
+    ];
+    render(<AiBuildRecord playlist={playlist({ log })} />);
+    expect(screen.getByText("Released: 2026-06-22 to 2026-12-22")).toBeInTheDocument();
+    expect(screen.getByText("Performed by: female artists")).toBeInTheDocument();
+    expect(screen.getByText(/songs from earlier searches were not reused/)).toBeInTheDocument();
+    expect(
+      screen.getByText("outside the period asked for (released 2018-06-15)"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/12 passed, 9 did not fit and were left out/)).toHaveTextContent(
+      "A music store confirmed 10 of the release dates.",
+    );
+  });
+
   it("opens with what the user was heard to say", () => {
     render(<AiBuildRecord playlist={playlist()} />);
-    expect(screen.getByText(/You said:/).parentElement).toHaveTextContent(
-      "You said: “create a new kpop playlist of 30 songs”",
-    );
+    const words = screen.getByText("“create a new kpop playlist of 30 songs”");
+    expect(words.tagName).toBe("BLOCKQUOTE");
+    expect(words.closest("figure")).toHaveTextContent("Your request, as it was heard");
   });
 
   it("says how the request was read, and what was heard when a name was corrected", () => {
@@ -172,6 +213,44 @@ describe("AiBuildRecord", () => {
     expect(within(list as HTMLElement).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
       "Read the request as current K-pop hits, 30 songs.",
       "Searched the Melon weekly chart and kept the top entries.",
+    ]);
+  });
+
+  const cells = () =>
+    within(screen.getByRole("table", { name: "Settings and time" }))
+      .getAllByRole("row")
+      .map((row) => Array.from(row.children, (c) => c.textContent));
+
+  it("shows the model, effort and time of every step in one table that adds up", () => {
+    const timing: AiPlaylist["timing"] = [
+      { stage: "understand", seconds: 1.2, model: "gpt-4o-mini" },
+      { stage: "catalog", seconds: 0.3, model: "" },
+      { stage: "search", seconds: 61.5, model: "gpt-6.2-sol", tier: "sol", effort: "thorough",
+        thinking: "high", searches: 3, fellBack: false },
+      { stage: "search", seconds: 9, model: "gpt-4o-mini", tier: "sol", effort: "thorough",
+        thinking: "", searches: 1, fellBack: true },
+      { stage: "pick", seconds: 7, model: "" },
+    ];
+    const stats = { searched: true, found: 64, picked: 2, skipped: 1, seconds: 80 };
+    render(<AiBuildRecord playlist={playlist({ timing, stats })} />);
+    expect(cells()).toEqual([
+      ["Step", "Model", "Effort", "Time"],
+      ["Understanding the request", "gpt-4o-mini", "Model default", "1.2 s"],
+      ["Choosing from the song catalog", "—", "—", "0.3 s"],
+      ["Searching the web (3 searches)", "Sol gpt-6.2-sol", "Thoroughthinking: high", "1 min 2 s"],
+      ["Searching the web (1 search)", "gpt-4o-miniSol was not available", "Thorough", "9 s"],
+      ["Checking songs and finding them on YouTube", "No AI", "—", "7 s"],
+      ["Everything else", "No AI", "—", "1 s"],
+      ["Total", "1 min 20 s"],
+    ]);
+  });
+
+  it("shows what an older playlist recorded, without inventing times", () => {
+    render(<AiBuildRecord playlist={playlist()} />);
+    expect(cells()).toEqual([
+      ["Step", "Model", "Effort", "Time"],
+      ["Searching the web (3 searches)", "Astra gpt-6.3-astra", "Thorough", "not measured"],
+      ["Total", "8.4 s"],
     ]);
   });
 
@@ -348,6 +427,23 @@ describe("AiPlaylists", () => {
     fireEvent.click(screen.getByRole("button", { name: /AI Playlists/ }));
   }
 
+  it("says on the row itself when a playlist came out short, and only then", () => {
+    store.docs = [
+      {
+        id: "New",
+        data: () =>
+          playlist({ requestedCount: 20, shortfall: "Left out: 8 without a matching video." }),
+      },
+      { id: "Full", data: () => playlist({ requestedCount: 1, shortfall: "" }) },
+    ];
+    open();
+    expect(screen.getByText(/1 of 20 tracks/)).toBeInTheDocument();
+    expect(
+      screen.getByText("Came out short. Left out: 8 without a matching video."),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText(/came out short/i)).toHaveLength(1);
+  });
+
   it("keeps the origin tag off the row until the record is opened", () => {
     open();
     expect(screen.queryByText("Web search")).not.toBeInTheDocument();
@@ -389,5 +485,70 @@ describe("AiPlaylists", () => {
       "aria-expanded",
       "false",
     );
+  });
+
+  it("opens the whole record in full screen, with the words that were heard", () => {
+    open();
+    fireEvent.click(screen.getByRole("button", { name: "How kpop was made" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Show how kpop was made in full screen" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "How “kpop” was made" });
+    expect(dialog.className).toContain("h-dvh");
+    expect(dialog.className).toContain("w-screen");
+    const inside = within(dialog);
+    expect(inside.getByText("“create a new kpop playlist of 30 songs”")).toBeInTheDocument();
+    expect(inside.getByText("Read: melon.com, billboard.com")).toBeInTheDocument();
+    fireEvent.click(inside.getByRole("button", { name: "Exit full screen" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("rates a playlist against its request, once per person, in the row and full screen", async () => {
+    const members = "https://control.test/control/members";
+    const sent: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        if (init.method !== "POST") {
+          return new Response(JSON.stringify({ track: null, playlists: { k2: -1 } }));
+        }
+        const body = JSON.parse(String(init.body));
+        sent.push(body);
+        return new Response(
+          JSON.stringify({ playlist: { key: "k1", value: body.value }, text: "Noted" }),
+        );
+      }),
+    );
+    setMemberLogin({ token: "b".repeat(64), name: "Ada" });
+    store.docs = [
+      { id: "kpop", data: () => playlist({ ratingKey: "k1", rating: { up: 2, down: 0 } }) },
+      { id: "Other", data: () => playlist({ ratingKey: "k2" }) },
+    ];
+    render(<AiPlaylists serverId="1" membersUrl={members} />);
+    fireEvent.click(screen.getByRole("button", { name: /AI Playlists/ }));
+    const group = (name: string) =>
+      within(screen.getByRole("group", { name: `Does ${name} match what was asked for?` }));
+    await waitFor(() =>
+      expect(group("Other").getByRole("button", { name: "Misses the request" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
+    const good = group("kpop").getByRole("button", { name: "Matches the request, 2 people" });
+    fireEvent.click(good);
+    await waitFor(() => expect(good).toHaveAttribute("aria-pressed", "true"));
+    fireEvent.click(good);
+    await waitFor(() => expect(good).toHaveAttribute("aria-pressed", "false"));
+    expect(sent).toEqual([
+      { name: "kpop", value: 1 },
+      { name: "kpop", value: 0 },
+    ]);
+    signOutMember(members);
+    vi.unstubAllGlobals();
+  });
+
+  it("offers no rating where the bot cannot tell who is asking", () => {
+    open();
+    expect(screen.queryByRole("group", { name: /match what was asked for/ })).toBeNull();
   });
 });

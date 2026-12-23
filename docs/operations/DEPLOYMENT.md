@@ -5,6 +5,61 @@ The deploy contract on ANY Linux host with Docker:
 No cloud-specific dependencies, and no inbound network access: every
 connection the stack makes is outbound.
 
+## Development workflow
+
+`master` is the only long-lived branch.
+
+1. Branch from `master`, commit, push the branch.
+2. Merge into `master`, through a pull request or directly. These run on
+   every pull request and on every push to `master`:
+   - **CI** (`.github/workflows/ci.yml`): Python lint and tests, compose
+     validation, image builds, the dashboard's type-check and unit tests,
+     and `firestore.rules` against the emulator.
+   - **Integration** (`integration.yml`), when `services/` or `deploy/`
+     changed: boots the audio stack and the guardian together.
+3. Deploy once the checks are green.
+
+Branches named `ci/…` run both on every push, to try a change to the checks
+themselves.
+
+| Changed | Deploy |
+|---|---|
+| `frontend/`, `firestore.rules`, `firebase.json`, `.firebaserc` | By hand: `npm run build` in `frontend/`, then `firebase deploy --only hosting,firestore:rules`. Or automatically, once turned on (below) |
+| `services/`, `deploy/` | On the NAS: `make deploy` (pulls `master`, rebuilds, restarts). No runner can reach the NAS — it accepts no inbound connections |
+
+### Automatic website deploys
+
+`.github/workflows/deploy-firebase.yml` can publish the dashboard and the
+rules whenever a change to them lands on `master`. It is **off**, and shows
+as skipped, until all of this is set in the repository's settings on GitHub:
+
+1. **Environment `production`**, limited to the `master` branch, with two
+   secrets:
+   - `FRONTEND_ENV` — the full contents of `frontend/.env` (the `VITE_*`
+     build settings).
+   - `FIREBASE_SERVICE_ACCOUNT` — the JSON key of a service account used
+     only for deploys, with the roles Firebase Hosting Admin, Firebase Rules
+     Admin and Service Usage Consumer on the Firebase project. It is NOT the
+     bot's service account (see Secrets below), which must never leave the
+     host.
+2. **Repository variable `FIREBASE_AUTO_DEPLOY`** = `true` — last, because
+   it is the switch.
+
+Once on, a change that needs both halves (a dashboard feature with new bot
+behaviour) goes out in two steps: the site on merge, the bot when
+`make deploy` is run. It can also be started by hand from the Actions tab
+("Deploy Firebase" → Run workflow).
+
+### Optional: protect `master`
+
+A branch ruleset can require a pull request and green checks before anything
+reaches `master`. The checks to require: `lint`, `test (bot)`,
+`test (guardian)`, `test (token-minter)`, `compose-validate`,
+`docker-build (bot)`, `docker-build (guardian)`, `docker-build (lavalink)`,
+`docker-build (token-minter)`, `frontend` and `firestore-rules`. Not
+Integration: it does not run for every change, and a required check that
+never runs blocks the merge.
+
 ## Target host: home NAS (UGREEN DXP2800)
 
 Step-by-step installation, including the host firewall rule that keeps the
@@ -17,6 +72,18 @@ containers off the home network: **[NAS-SETUP.md](NAS-SETUP.md)**.
   enforces that, and the compose file pins the subnets it keys on
   (172.28.0.0/16) and gives every service public DNS resolvers so name
   resolution keeps working behind it.
+
+## The dashboard and the bot change together
+
+The web dashboard and `firestore.rules` are deployed from a developer
+machine or the NAS, not by `make deploy`: see [PRODUCTION.md](../../PRODUCTION.md).
+When a release touches both sides, the order matters:
+
+1. **the bot**, which publishes what the new dashboard looks for;
+2. **the dashboard**;
+3. **the rules**, last, when they take access away. An old dashboard stops
+   working the moment they close. (Rules that *add* access go before the
+   dashboard that needs it.)
 
 ## Previous host: GCP `personal-project-machine`
 
@@ -73,7 +140,8 @@ One thing is on the host and not in Firestore: the **track catalog**
 [TRACK-CATALOG.md](../architecture/TRACK-CATALOG.md)). Nothing breaks
 without it — the bot starts an empty one and searches again — but the
 links, descriptions and votes it has gathered are lost. To carry it over,
-or to back it up, copy the file out while the bot is stopped:
+or to back it up, copy the file out while the bot is stopped (a release
+may also upgrade the file in place, so take a copy before one that does):
 
 ```bash
 docker run --rm -v jacky-music_catalog:/data -v "$PWD":/out alpine \

@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { addDoc, collection, deleteDoc, doc, serverTimestamp } from "firebase/firestore";
 import { db } from "../firebase";
-import { useCatalogStatus, useCatalogTracks, useGrowKeywords } from "../hooks/useCatalog";
+import { useCatalogStatus, useGrowKeywords } from "../hooks/useCatalog";
 import { getIdentityName } from "../lib/identity";
 import {
   KEYWORD_MAX,
@@ -15,7 +15,6 @@ import {
 import type { GrowKeyword } from "../types";
 import { CatalogJobs } from "./CatalogJobs";
 import { CatalogTracks } from "./CatalogTracks";
-import { SongMap } from "./SongMap";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -28,6 +27,8 @@ import { ChevronDown, Library, Plus, X } from "lucide-react";
 
 interface Props {
   serverId: string;
+  /** Where members-only data is served; the list of songs needs it. */
+  membersUrl: string | null;
   /** The link of the song playing now: marked on the map. */
   playingUrl?: string;
 }
@@ -45,10 +46,9 @@ interface Props {
  * How often and how much the bot searches is set by whoever runs it, and is
  * shown here but not changed here: every search is paid for.
  */
-export function CatalogGrowth({ serverId, playingUrl }: Props) {
+export function CatalogGrowth({ serverId, membersUrl, playingUrl }: Props) {
   const [expanded, setExpanded] = useState(false);
   const status = useCatalogStatus(expanded);
-  const catalog = useCatalogTracks(expanded && status != null);
   const keywords = useGrowKeywords(serverId, expanded);
   const [typed, setTyped] = useState("");
   const [error, setError] = useState("");
@@ -153,11 +153,13 @@ export function CatalogGrowth({ serverId, playingUrl }: Props) {
 
             {status && (
               <>
-                <CatalogTracks catalog={catalog} now={now} fallback={status.recent} />
-                {catalog.tracks && (
-                  <SongMap serverId={serverId} enabled={expanded} tracks={catalog.tracks}
-                    playingUrl={playingUrl} />
-                )}
+                <CatalogTracks
+                  membersUrl={membersUrl}
+                  serverId={serverId}
+                  songs={status.songs}
+                  now={now}
+                  playingUrl={playingUrl}
+                />
                 <CatalogJobs serverId={serverId} enabled={expanded} schedule={status.schedule} />
               </>
             )}

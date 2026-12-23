@@ -15,14 +15,14 @@ const place = (id: number, closest: [number, number][] = []) => ({
 const entry = (over: Partial<MusicHistoryEntry>) =>
   ({ id: "h", title: "", artist: "", url: "", playCount: 1, ...over }) as MusicHistoryEntry;
 
-describe("reading the bot's pages", () => {
+describe("reading the bot's answer", () => {
   it("reads places and drops what is not one", () => {
-    expect(parsePlaces('[[7,10,20,1,[[8,64,1],["x",3],[9]]],[1,"a",2,0,[]],null,5]')).toEqual([
+    expect(parsePlaces([[7, 10, 20, 1, [[8, 64, 1], ["x", 3], [9]]], [1, "a", 2, 0, []], null, 5])).toEqual([
       { id: 7, x: 10, y: 20, region: 1, closest: [{ id: 8, similarity: 64, sound: true }] },
     ]);
     for (const bad of [undefined, 4, "{", "{}"]) expect(parsePlaces(bad)).toEqual([]);
     // A region keeps its number even when it is unreadable: places point to it.
-    expect(parseRegions('[null,{"name":"jazz","x":1,"y":2,"songs":3}]')).toHaveLength(2);
+    expect(parseRegions([null, { name: "jazz", x: 1, y: 2, songs: 3 }])).toHaveLength(2);
   });
 
   it("leaves out songs only one of the two lists knows", () => {

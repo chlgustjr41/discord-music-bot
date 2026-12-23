@@ -10,6 +10,7 @@ import {
   AlertTriangle,
   Check,
   ChevronDown,
+  LoaderCircle,
   Maximize2,
   Minus,
   Music,
@@ -32,6 +33,7 @@ import {
   thoughtText,
 } from "../lib/aiBuild";
 import { OriginBadges } from "./AiOrigin";
+import { VoicePrompt } from "./VoicePrompt";
 import {
   Dialog,
   DialogClose,
@@ -108,9 +110,22 @@ function usePaced(total: number, jump: boolean): number {
   return Math.min(count, total);
 }
 
+/** The one sign for "this is being worked on", wherever the build shows it.
+ *  Decoration: the words beside it carry the meaning. */
+function Working({ className = "h-4 w-4" }: { className?: string }) {
+  return (
+    <LoaderCircle
+      aria-hidden="true"
+      data-working=""
+      className={`dream-spin shrink-0 text-accent ${className}`}
+    />
+  );
+}
+
 /**
  * The build as a list a person can follow: one line per point, the one
- * happening now marked, the ones before it ticked. A step that has more
+ * happening now with a turning spinner, the ones before it ticked, and — if
+ * the build failed — the one it stopped at marked as such. A step that has more
  * behind it — the model's own words for that point — opens on request
  * ("Show more"); the whole row is the button, so it is easy to hit.
  *
@@ -120,10 +135,12 @@ function usePaced(total: number, jump: boolean): number {
 function StepList({
   steps,
   running,
+  failed = false,
   large = false,
 }: {
   steps: AiBuildStep[];
   running: boolean;
+  failed?: boolean;
   large?: boolean;
 }) {
   const baseId = useId();
@@ -138,16 +155,15 @@ function StepList({
   return (
     <ol className="space-y-1">
       {steps.map((step, i) => {
-        const current = running && i === steps.length - 1;
+        const last = i === steps.length - 1;
+        const current = running && last;
+        const stopped = failed && last;
         const shown = open.has(step.key);
         const detailId = `${baseId}-${i}`;
         const marker = current ? (
-          <span
-            aria-hidden="true"
-            className="mt-1 flex h-4 w-4 shrink-0 items-center justify-center"
-          >
-            <span className="dream-bob h-2 w-2 rounded-full bg-accent" />
-          </span>
+          <Working className="mt-1 h-4 w-4" />
+        ) : stopped ? (
+          <AlertTriangle aria-hidden="true" className="mt-1 h-4 w-4 shrink-0 text-chart-3" />
         ) : (
           <Check aria-hidden="true" className="mt-1 h-4 w-4 shrink-0 text-accent" />
         );
@@ -155,6 +171,7 @@ function StepList({
           <span className={current ? "block font-medium text-foreground" : "block text-foreground/80"}>
             {step.title}
             {current && <span className="sr-only"> (in progress)</span>}
+            {stopped && <span className="sr-only"> (stopped here)</span>}
           </span>
         );
         return (
@@ -301,8 +318,9 @@ export function DreamCloud({
             <p id={titleId} className="line-clamp-2 break-words font-heading text-sm font-semibold">
               {verb(build)} {buildTitle(build)}
             </p>
-            <p className="truncate text-xs text-muted-foreground">
-              {statusLine(build, revealed)}
+            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              {!settled && build.status !== "failed" && <Working className="h-3 w-3" />}
+              <span className="truncate">{statusLine(build, revealed)}</span>
             </p>
           </div>
           <div className="-mr-2 -mt-2 flex shrink-0">
@@ -357,7 +375,7 @@ export function DreamCloud({
             tabIndex={0}
             className={`relative mt-3 max-h-[min(22rem,50vh)] min-h-44 overflow-y-auto rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${quietScroll}`}
           >
-            <StepList steps={steps} running={!finished} />
+            <StepList steps={steps} running={!finished} failed={build.status === "failed"} />
           </div>
         )}
         <div
@@ -409,15 +427,7 @@ export function DreamCloud({
                   {build.topic}
                 </div>
               )}
-              <div className="flex gap-1.5">
-                {[0, 1, 2].map((i) => (
-                  <span
-                    key={i}
-                    className="dream-bob h-2 w-2 rounded-full bg-accent"
-                    style={{ "--dream-delay": `${i * 0.25}s` } as CSSProperties}
-                  />
-                ))}
-              </div>
+              <Working className="h-6 w-6" />
             </div>
           )}
 
@@ -435,7 +445,18 @@ export function DreamCloud({
               </p>
               {/* The bubble's last word: the AI's own summary of how it
                   chose. Real text, so it is read out with the rest. */}
-              {build.status === "done" && build.note && (
+              {build.status === "done" && build.shortfall && (
+                <p className="flex max-w-[92%] items-start gap-1 text-xs text-foreground">
+                  <AlertTriangle
+                    aria-hidden="true"
+                    className="mt-0.5 h-3 w-3 shrink-0 text-chart-3"
+                  />
+                  <span className="line-clamp-3">
+                    {build.picked.length} of {build.requestedCount} songs. {build.shortfall}
+                  </span>
+                </p>
+              )}
+              {build.status === "done" && build.note && !build.shortfall && (
                 <p className="line-clamp-4 max-w-[92%] text-xs italic text-muted-foreground">
                   “{build.note}”
                 </p>
@@ -534,7 +555,7 @@ export function DreamPill({
         ) : build.status === "done" ? (
           <Check aria-hidden="true" className="h-4 w-4 shrink-0 text-accent" />
         ) : (
-          <Sparkles aria-hidden="true" className="dream-bob h-4 w-4 shrink-0 text-accent" />
+          <Working />
         )}
         <span className="truncate font-heading">
           {verb(build)} {build.status === "done" ? build.name || buildTitle(build) : buildTitle(build)}
@@ -649,6 +670,7 @@ function ExpandedBody({ build, onMinimize }: { build: AiBuild; onMinimize: () =>
         </DialogClose>
       </div>
 
+      <VoicePrompt prompt={build.prompt} />
       {heard && <p className="text-xs text-foreground">{heard}</p>}
       <OriginBadges origins={origins(build.basis)} />
       <p role="status" className="sr-only">
@@ -662,9 +684,17 @@ function ExpandedBody({ build, onMinimize }: { build: AiBuild; onMinimize: () =>
           </h3>
           <div role="region" aria-labelledby={stepsId} tabIndex={0} className={scroller}>
             {paced.length > 0 ? (
-              <StepList steps={paced} running={!finished} large />
+              <StepList
+                steps={paced}
+                running={!finished}
+                failed={build.status === "failed"}
+                large
+              />
             ) : (
-              <p className="p-2 text-xs text-muted-foreground">{statusLine(build, picked.length)}</p>
+              <p className="flex items-center gap-1.5 p-2 text-xs text-muted-foreground">
+                {!finished && <Working className="h-3 w-3" />}
+                <span>{statusLine(build, picked.length)}</span>
+              </p>
             )}
             {queries.length > 0 && (
               <p className="mt-2 px-1.5 text-sm text-muted-foreground">
@@ -725,8 +755,11 @@ function ExpandedBody({ build, onMinimize }: { build: AiBuild; onMinimize: () =>
               </ol>
             )}
             {considering.length > 0 && (
-              <p className="mt-2 px-1 text-xs text-muted-foreground">
-                Checking on YouTube now: {considering.map((c) => c.title).join(", ")}
+              <p className="mt-2 flex items-start gap-1.5 px-1 text-xs text-muted-foreground">
+                {!finished && <Working className="mt-0.5 h-3 w-3" />}
+                <span>
+                  Checking on YouTube now: {considering.map((c) => c.title).join(", ")}
+                </span>
               </p>
             )}
             {(build.skipped ?? 0) > 0 && (

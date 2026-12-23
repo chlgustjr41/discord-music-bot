@@ -1,7 +1,7 @@
 # jacky-guardian
 
 **What:** The supervisor. Probes (canary track lookup + bot ping every
-2 min), classifies failures to playbook IDs F1–F9, restarts sick containers
+2 min), classifies failures to playbook IDs F1–F10, restarts sick containers
 (through the `socket-proxy` service), alerts via Discord webhook with the
 exact fix.
 

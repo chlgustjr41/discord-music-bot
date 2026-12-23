@@ -1,4 +1,4 @@
-"""Failure classification: error signatures -> playbook IDs (RUNBOOK F1-F9).
+"""Failure classification: error signatures -> playbook IDs (RUNBOOK F1-F10).
 
 This is the guardian's brain and is exhaustively tested. Signatures come
 from youtube-source plugin releases and past production incidents; when a
@@ -39,14 +39,17 @@ _SIGNATURES: list[tuple[str, list[str]]] = [
         "unable to extract",
         "parsing",
     ]),
+    # F10 — YouTube slow or throttling this address (first seen 2026-12-22).
+    # The wording is the probe's own: probe.ALL_CLIENTS_TIMED_OUT.
+    ("F10", ["every youtube client timed out"]),
 ]
 
 
 def classify_canary_error(error_text: str | None) -> str:
     """Map a canary failure's error text to a playbook ID.
 
-    Returns "F1"/"F2"/"F3" on a signature match, "UNKNOWN" otherwise.
-    Connectivity failures (timeouts, refused) are F4 but are detected by the
+    Returns "F1"/"F2"/"F3"/"F10" on a signature match, "UNKNOWN" otherwise.
+    Failures to reach LAVALINK (timeouts, refused) are F4 but are detected by the
     probe layer, not by error text — they never reach this function.
     """
     if not error_text:

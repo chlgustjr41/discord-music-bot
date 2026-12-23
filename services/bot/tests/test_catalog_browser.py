@@ -1,5 +1,4 @@
-"""The Song Catalog panel: the list of songs the bot publishes for the
-dashboards, and "run now" for each of the catalog's jobs."""
+"""The Song Catalog panel: the list of songs the bot gives to members, and "run now" for each of the catalog's jobs."""
 
 import datetime
 import json
@@ -12,7 +11,7 @@ from jacky.catalog.enrich import Enricher
 from jacky.catalog.grow import LINKS_PER_RUN, NotDone
 from jacky.catalog.worker import CatalogWorker
 from jacky.state.catalog_jobs import COOLDOWN_S, STALE_S, CatalogRunWatcher, JobRuns
-from jacky.state.catalog_tracks import PAGE_IDS, CatalogTracksPublisher, paginate, public
+from jacky.state.catalog_tracks import CatalogListing, public
 from tests.test_grow import (  # noqa: F401 — fixtures are used by name
     CHART,
     FakeCurator,
@@ -83,94 +82,49 @@ async def test_nothing_about_a_server_or_a_request_is_published(catalog):  # noq
     await catalog.remember("Song 1", "Act", _link(1))
     await catalog.serve(GUILD, "t_secret", "a private request", ["https://youtu.be/1"])
     await catalog.feedback(GUILD, "https://youtu.be/1", "unfit")
-    text = "".join(paginate(await catalog.listing(10)).values())
+    _tag, text = await CatalogListing(catalog).read()
+    assert "Song 1" in text
     assert GUILD not in text and "secret" not in text and "private" not in text
 
 
-def test_a_full_page_of_the_longest_values_fits_in_a_document():
-    track = {
-        "title": "가" * 999, "artist": "가" * 999, "source": "grow", "addedAt": 1.8e9,
-        "state": "ready", "described": True, "url": "https://x.test/" + "a" * 285,
-        "thumbnail": "https://x.test/" + "a" * 285, "duration": 9999,
-        "released": "2019-11-18", "year": 2019, "language": "가" * 99,
-        "genres": ["g" * 30] * 20, "moods": ["m" * 30] * 20, "plays": 10**6, "up": 1, "down": 1,
-        "about": "가" * 999,
-    }
-    pages = paginate([{**track, "id": n} for n in range(PAGE_IDS)])
-    assert list(pages) == ["p0"] and len(pages["p0"].encode()) < 900_000
+async def test_the_list_is_rendered_again_only_when_the_catalog_changed(
+    catalog, monkeypatch,  # noqa: F811
+):
+    await catalog.add_songs([("One", "Act"), ("Two", "Act")], source="grow")
+    listing, reads = CatalogListing(catalog), []
+    real = catalog.listing
 
+    async def counted(limit):
+        reads.append(limit)
+        return await real(limit)
 
-class PageRepo:
-    def __init__(self):
-        self.pages: dict[str, dict] = {}
-        self.log: list[tuple[str, str]] = []
-
-    async def get_catalog_page(self, page):
-        return self.pages.get(page)
-
-    async def set_catalog_page(self, page, data):
-        self.log.append(("set", page))
-        self.pages[page] = json.loads(json.dumps(data))
-
-    async def delete_catalog_page(self, page):
-        self.log.append(("delete", page))
-        self.pages.pop(page, None)
-
-
-async def test_only_the_pages_that_changed_are_written(catalog):  # noqa: F811
-    repo = PageRepo()
-    await catalog.add_songs([(f"Song {n}", "Act") for n in range(PAGE_IDS + 5)], source="grow")
-    publisher = CatalogTracksPublisher(repo, catalog)
-    await publisher.job()
-    # The index last: it never names a page that is not there yet.
-    assert repo.log == [("set", "p1"), ("set", "p0"), ("set", "index")]
-    index = repo.pages["index"]
-    assert (index["total"], index["listed"]) == (PAGE_IDS + 5, PAGE_IDS + 5)
-    assert [p["id"] for p in index["pages"]] == ["p1", "p0"]
-    listed = [t for p in index["pages"] for t in json.loads(repo.pages[p["id"]]["tracks"])]
-    assert [t["title"] for t in listed][:2] == [f"Song {PAGE_IDS + 4}", f"Song {PAGE_IDS + 3}"]
-
-    repo.log.clear()
-    await publisher.job()
-    assert repo.log == []
-    await catalog.add_songs([("One more", "Act")], source="build")
-    await publisher.job()
-    assert repo.log == [("set", "p1"), ("set", "index")]
-    # A restarted bot finds everything already there.
-    repo.log.clear()
-    await CatalogTracksPublisher(repo, catalog).job()
-    assert repo.log == []
+    monkeypatch.setattr(catalog, "listing", counted)
+    tag, body = await listing.read()
+    assert await listing.read() == (tag, body) and len(reads) == 1
+    answer = json.loads(body)
+    assert (answer["tag"], answer["total"]) == (tag, 2)
+    assert [t["title"] for t in answer["tracks"]] == ["Two", "One"]
+    await catalog.add_songs([("Three", "Act")], source="build")
+    newer, body = await listing.read()
+    assert newer != tag and json.loads(body)["total"] == 3
 
 
 async def test_a_catalog_that_cannot_be_read_does_not_empty_the_list(
     catalog, monkeypatch,  # noqa: F811
 ):
-    repo = PageRepo()
     await catalog.add_songs([("Song", "Act")], source="grow")
-    publisher = CatalogTracksPublisher(repo, catalog)
-    await publisher.job()
-    repo.log.clear()
+    listing = CatalogListing(catalog)
+    before = await listing.read()
     await catalog.add_songs([("Other", "Act")], source="grow")
 
-    def broken(limit):
-        raise RuntimeError("disk")
+    async def broken(limit):
+        return None
 
-    broken.__name__ = "_listing"
-    monkeypatch.setattr(catalog, "_listing", broken)
-    await publisher.job()
-    assert repo.log == []
-    monkeypatch.undo()
-    await publisher.job()               # and it is tried again
-    assert ("set", "p0") in repo.log
-
-
-async def test_a_catalog_started_over_takes_its_old_pages_down(catalog):  # noqa: F811
-    repo = PageRepo()
-    repo.pages["index"] = {"pages": [{"id": "p9", "hash": "x"}, "junk"]}
-    repo.pages["p9"] = {"tracks": "[]"}
-    await catalog.add_songs([("Song", "Act")], source="grow")
-    await CatalogTracksPublisher(repo, catalog).job()
-    assert repo.log == [("set", "p0"), ("set", "index"), ("delete", "p9")]
+    with monkeypatch.context() as patch:
+        patch.setattr(catalog, "listing", broken)
+        assert await listing.read() == before
+        assert await CatalogListing(catalog).read() is None
+    assert await listing.read() != before       # and it is tried again
 
 
 # ── each job, once, now ──────────────────────────────────────────────────

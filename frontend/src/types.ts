@@ -48,40 +48,39 @@ export interface ServerState {
   // Where the Listen button sends its clips. Bot-owned: absent or null when
   // voice is off, and not a field clients can write (firestore.rules).
   webVoiceUrl?: string | null;
+  // Where the bot serves the members-only sections (lib/memberAccess.ts).
+  membersUrl?: string | null;
   // Model tiers the Listen button may offer ("luna" … "astra"), cheapest
   // first. Bot-owned, like the address.
   webVoiceModels?: string[];
   serverName?: string;
   serverIcon?: string;
-  // 👍 / 👎 on the playing track. `trackFeedback` is the bot's: where the
-  // playing link stands and the answer to the last vote from a dashboard.
-  // `trackVote` is the command a dashboard writes; the bot clears it.
+  // The bot's: how many people like the playing track, and whether its video
+  // is marked as the wrong version. Ratings are sent to `membersUrl`.
   trackFeedback?: TrackFeedback | null;
-  trackVote?: TrackVote | null;
 }
 
-// "good": this video is the song. "wrong": it is a cover, a live clip, not
-// the song at all — never pick it again. "unfit": the right song, but it
-// does not belong in the playlist that was asked for.
-export type TrackVerdict = "good" | "wrong" | "unfit";
+// "like" / "dislike": this person's taste in the song. "wrong": the video is
+// a cover, a live clip, not the song at all — never pick it again. "unfit":
+// the right song, but it does not belong in the playlist that was asked for.
+export type TrackVerdict = "like" | "dislike" | "wrong" | "unfit";
 
-export interface TrackVote {
-  url: string;
-  verdict: TrackVerdict;
-  voter: string;
-  at: string;
+// What one person said about a track.
+export interface TrackOpinion {
+  value: number; // 1 likes it, -1 dislikes it, 0 has not said
+  wrong: boolean;
+  unfit: boolean;
 }
 
 export interface TrackFeedback {
-  // The link these numbers are about. Shown only while it is the playing one.
+  // The link this is about. Shown only while it is the playing one.
   url: string;
-  up: number;
+  up: number; // people who like the song
   down: number;
   rejected: boolean;
   // Was this track chosen for a playlist on this server — and for which one.
   canUnfit: boolean;
   label: string;
-  last?: { voter: string; verdict: TrackVerdict; text: string } | null;
 }
 
 // A keyword someone added for the song catalog to search the web for
@@ -114,7 +113,6 @@ export interface CatalogStatus {
   confirmed: number;
   rejected: number;
   addedLately: number;
-  recent: { title: string; artist: string }[];
   schedule: {
     keywordsEnabled: boolean;
     intervalHours: number;
@@ -126,7 +124,7 @@ export interface CatalogStatus {
   playlists: { name: string; lastReadAt: number; newEntries: number }[];
 }
 
-// One song of the catalog, as the bot publishes it (catalogTracks/p<n>).
+// One song of the catalog, as the bot lists it (GET /control/members/catalog).
 // The bot leaves empty values out, so nearly everything is optional.
 export interface CatalogTrack {
   id: number;
@@ -190,16 +188,39 @@ export interface AiPlaylist {
   effort?: AiEffort;
   // The model tier chosen for it ("" = the bot's default model).
   model?: string;
+  // Why it holds fewer songs than were asked for; "" or absent when it does not.
+  shortfall?: string;
+  // How many people say it answers its request well, or badly. Absent until
+  // somebody does; their answers are filed under `ratingKey`.
+  rating?: { up: number; down: number };
+  ratingKey?: string;
   // How it was made. Absent on playlists built before the record existed.
   basis?: AiOrigin[];
   log?: AiLogEntry[];
+  // How long each stage took and what it ran on. Absent on older playlists.
+  timing?: AiStageTiming[];
   stats?: {
     searched: boolean;
     found: number;
     picked: number;
     skipped: number;
+    rejected?: number; // candidates that did not meet the request
     seconds: number;
   };
+}
+
+// One stage of a build. `seconds` never overlap between stages, so they add
+// up to no more than `stats.seconds`.
+export interface AiStageTiming {
+  stage: "history" | "understand" | "conditions" | "catalog" | "search" | "pick";
+  seconds: number;
+  model: string; // the model id that answered; "" when none was used
+  tier?: string; // the tier it was chosen as; "" = the bot's own default
+  fellBack?: boolean; // the tier's model was refused; the default answered
+  effort?: AiEffort; // the search effort: how many searches, how strict
+  thinking?: string; // how hard the model was told to think, "" = not told
+  searches?: number; // web searches made
+  failed?: boolean;
 }
 
 export type AiEffort = "quick" | "balanced" | "thorough";
@@ -220,6 +241,7 @@ export interface AiCatalogFilters {
   moods?: string[];
   languages?: string[];
   vibe?: string;
+  performer?: "" | "female" | "male";
 }
 
 // One step of a build, as the bot recorded it (BuildProgress.record in
@@ -238,6 +260,27 @@ export type AiLogEntry =
       title: string;
       summary: string;
       corrections?: { heard: string; meant: string }[];
+    }
+  | {
+      t: number;
+      // The conditions read from everything the user said. `checks` are those
+      // every song is held to in code; the rest is the AI's judgement.
+      kind: "conditions";
+      filters: AiCatalogFilters;
+      criteria?: string[];
+      checks: string[];
+      fresh: boolean; // about time: never answered from an earlier search
+    }
+  | {
+      t: number;
+      // How the checks went, once the songs were chosen.
+      kind: "check";
+      rules: string[];
+      passed: number;
+      rejected: Record<string, number>; // reason -> songs
+      confirmed: number; // release dates confirmed by a music store
+      missing: number; // songs fewer than asked for
+      note: string; // why, "" when none are missing
     }
   | { t: number; kind: "taste"; tracks: number }
   | {
@@ -293,13 +336,26 @@ export type AiLogEntry =
       reason?: string; // the model's few words on why it suggested this song
       track: AiBuildSong;
       how: "title+artist" | "title" | "artist" | "remembered";
+      released?: string; // YYYY[-MM[-DD]], "" when unknown
     }
   | {
       t: number;
       kind: "skip";
       candidate: AiBuildSong;
       reason?: string;
-      why: "no-match" | "lookup-failed" | "duplicate";
+      why:
+        | "no-match"
+        | "lookup-failed"
+        | "duplicate"
+        // It did not meet the request (services/bot/src/jacky/playlist_guard.py).
+        | "date"
+        | "no-date"
+        | "unreleased"
+        | "artist"
+        | "excluded"
+        | "performer"
+        | "language";
+      detail?: string; // what was found instead: "released 2018-06-15"
     };
 
 // Live progress of the AI playlist being built right now
@@ -322,6 +378,7 @@ export interface AiBuild {
   status: "starting" | "searching" | "picking" | "done" | "failed";
   label: string; // "kpop playlist"
   topic: string;
+  prompt?: string; // the words of the request as they were recognised
   source: "web" | "history_top" | "history_recent" | "taste";
   requestedCount: number;
   searched: boolean; // a web search ran for this build
@@ -346,6 +403,8 @@ export interface AiBuild {
   considering: AiBuildSong[]; // being looked up on YouTube at this moment
   picked: (AiBuildSong & { thumbnail: string })[];
   skipped: number; // candidates with no acceptable match
+  rejected?: number; // candidates that did not meet the request
+  shortfall?: string; // why there are fewer songs than asked for
   name: string; // the saved playlist's name, once done
   queued: boolean;
   error: string;
@@ -364,7 +423,7 @@ export interface CommandHistoryEntry {
   command: string;
   args: string;
   user: string;
-  timestamp: unknown; // Firestore Timestamp
+  timestamp: number; // epoch milliseconds, 0 when unknown
   callCount: number;
   source?: string; // "voice" | "streamdeck" | "discord" (absent = discord)
   transcript?: string; // recognized speech, voice entries only

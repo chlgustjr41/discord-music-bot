@@ -4,6 +4,7 @@ import {
   useRememberLogin,
 } from "../lib/rememberLogin";
 import { cn } from "@/lib/utils";
+import "./site.css";
 
 const REMEMBERED_FOR = describeIdleLimit(REMEMBERED_LIMIT_MS);
 
@@ -14,22 +15,20 @@ const REMEMBERED_FOR = describeIdleLimit(REMEMBERED_LIMIT_MS);
  * It is a per-browser preference, not part of the sign-in call: ticking it
  * takes effect at once, before or after signing in, which is also why the
  * account menu can offer the same switch to someone already signed in.
+ *
+ * Styled by `.site-remember` / `.site-check` in site.css, which carry their
+ * own colours: the nickname dialog shows this outside the public pages.
  */
 export function RememberLoginCheckbox({ className }: { className?: string }) {
   const [remembered, setRemembered] = useRememberLogin();
 
   return (
-    <label
-      className={cn(
-        "flex cursor-pointer select-none items-center justify-center gap-2 text-xs text-muted-foreground",
-        className
-      )}
-    >
+    <label className={cn("site-remember", className)}>
       <input
         type="checkbox"
         checked={remembered}
         onChange={(e) => setRemembered(e.target.checked)}
-        className="h-3.5 w-3.5 cursor-pointer accent-primary"
+        className="site-check"
       />
       Keep me signed in on this device for {REMEMBERED_FOR}
     </label>

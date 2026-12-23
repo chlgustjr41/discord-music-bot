@@ -1,16 +1,26 @@
 name: Integration
 
+# Boots the audio stack and the guardian together, which ci.yml (each service
+# on its own) does not. Everything here is decided on the runner: no step
+# needs YouTube to cooperate, so red means something in this repo is broken.
+#
+# Minting a REAL poToken used to be checked here too, on a daily schedule.
+# From GitHub's addresses it failed most days while the NAS minted fine. The
+# guardian watches the live thing instead (docs/operations/RUNBOOK.md, F1).
 on:
   pull_request:
     paths:
       - "services/**"
       - "deploy/**"
       - ".github/workflows/integration.yml"
-  schedule:
-    # Daily canary: the soft-gated live-mint steps below only produce signal
-    # when they actually run; PRs alone can go quiet for days.
-    - cron: "0 9 * * *"
-  # Manual runs for verifying workflow changes without waiting a day.
+  push:
+    # ci/… branches: see ci.yml.
+    branches: [master, "ci/**"]
+    paths:
+      - "services/**"
+      - "deploy/**"
+      - ".github/workflows/integration.yml"
+  # By hand, from the Actions tab.
   workflow_dispatch:
 
 # Least privilege for the workflow token: the job only reads the repo.
@@ -40,7 +50,7 @@ jobs:
           grep -qx "DOCKER_GID=${gid}" deploy/.env
       - name: Boot audio infrastructure
         run: $COMPOSE up -d --build lavalink pot-provider token-minter
-      - name: Guardian boots and probes (hard gate)
+      - name: Guardian boots and probes
         # No secrets needed: alerts fail soft against the placeholder webhook;
         # what we prove is startup + a completed probe tick against the stack.
         run: |
@@ -51,7 +61,7 @@ jobs:
           done
           $COMPOSE logs guardian
           exit 1
-      - name: Socket-proxy policy (hard gate)
+      - name: Socket-proxy policy
         # Proves the allowlist in deploy/docker-compose.yml, from inside the
         # guardian container because that is the only client the proxy
         # accepts (-allowfrom=guardian). The two calls the guardian makes must
@@ -60,7 +70,6 @@ jobs:
         # reached the daemon, and the gate fails.
         # The restart rule is exercised with an id no container has, so a
         # pass is Docker's own 404 and nothing is actually restarted.
-        # Read-only: it does not disturb the mint that the next steps time.
         run: |
           $COMPOSE exec -T guardian python - <<'PY' || { $COMPOSE logs socket-proxy; exit 1; }
           import sys
@@ -117,33 +126,12 @@ jobs:
           done
           $COMPOSE logs lavalink
           exit 1
-      - name: Minter completed a cycle
-        # Soft gate on PRs: requires live Google egress from a datacenter IP;
-        # failure is signal, not a merge blocker (review I2). HARD on the
-        # daily schedule run — that is the canary, and it must turn red when
-        # Google-side minting breaks.
-        # MUST run before the synthetic-injection step: that step stops the
-        # minter and restarts lavalink, and a first mint takes ~15-30s
-        # (ADR-0004). When runners sped up in mid-August 2026 the injection
-        # step began firing ~12s after the minter started, killing the cycle
-        # mid-push every run — the canary was red daily 08-11..08-21 with
-        # minting itself perfectly healthy. Gating here, while the stack is
-        # untouched, times the mint and nothing else.
-        continue-on-error: ${{ github.event_name != 'schedule' }}
-        run: |
-          for i in $(seq 1 24); do
-            $COMPOSE logs token-minter | grep -q "minted and pushed" && exit 0
-            sleep 5
-          done
-          $COMPOSE logs token-minter pot-provider
-          exit 1
-      - name: Cold-start injection (synthetic tokens, hard gate)
+      - name: Cold-start token injection (synthetic tokens)
         # Proves the entrypoint injection path with zero live egress: seed a
         # synthetic tokens.env into the volume and check the rendered config.
         run: |
           # Stop the minter while the synthetic file is in play so a retrying
-          # real mint can't overwrite it mid-check; the real-token step below
-          # restarts it anyway.
+          # real mint can't overwrite it mid-check.
           $COMPOSE stop token-minter
           vol=$(docker volume ls -q | grep jacky-music_tokens)
           # Written as root, while the minter itself runs as uid 10001. That is
@@ -159,31 +147,5 @@ jobs:
           done
           if [ "$healthy" != "true" ]; then $COMPOSE logs lavalink; exit 1; fi
           $COMPOSE exec -T lavalink sh -c 'grep -q "SYNTHPO123" /tmp/application.yml && ! grep -q "__POT_TOKEN__" /tmp/application.yml'
-      - name: Cold-start injection (real minted token)
-        # Soft on PRs, hard on the daily canary run — see the minter-cycle
-        # step above.
-        continue-on-error: ${{ github.event_name != 'schedule' }}
-        run: |
-          # The synthetic step overwrote tokens.env; restarting the minter
-          # forces an immediate fresh mint so the volume holds a real token.
-          $COMPOSE restart token-minter
-          tok=""
-          for i in $(seq 1 24); do
-            tok=$($COMPOSE exec -T token-minter sh -c 'grep "^POT_TOKEN=" /data/tokens/tokens.env 2>/dev/null | cut -d= -f2-' || true)
-            [ -n "$tok" ] && [ "$tok" != "SYNTHPO123" ] && break
-            sleep 5
-          done
-          if [ -z "$tok" ] || [ "$tok" = "SYNTHPO123" ]; then
-            $COMPOSE logs token-minter pot-provider
-            exit 1
-          fi
-          $COMPOSE restart lavalink
-          healthy=false
-          for i in $(seq 1 30); do
-            state=$(docker inspect --format '{{.State.Health.Status}}' $($COMPOSE ps -q lavalink)); [ "$state" = "healthy" ] && healthy=true && break; sleep 5
-          done
-          if [ "$healthy" != "true" ]; then $COMPOSE logs lavalink; exit 1; fi
-          # Assert the ACTUAL minted value landed in the rendered config (M3).
-          $COMPOSE exec -T lavalink sh -c "grep -qF 'token: \"$tok\"' /tmp/application.yml"
       - if: always()
         run: $COMPOSE down -v

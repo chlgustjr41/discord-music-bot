@@ -1,16 +1,16 @@
 """The map of songs, on the session dashboard ("Song Catalog").
 
-Published beside the list of songs (state/catalog_tracks.py), in the same
-collection and read the same way:
+The bot hands it to members of the server only, like the list of songs and
+for the same reason (state/catalog_tracks.py): GET /control/members/map.
 
-  map      {songs, regions: "<JSON>", pages: [{id, hash}]}
-  m0, m1…  {places: "<JSON>"}, PAGE_IDS track ids to a page, of
-           [id, x, y, region, [[id, similarity 0-100, 1 if by sound], …]]
+  {tag, regions: [{name, x, y, songs}],
+   places: [[id, x, y, region, [[id, similarity 0-100, 1 if by sound], …]], …]}
 
-Kept apart from the list because a new song can move every place on the map,
-and would rewrite every page of the list with it. For the same reason a
-changed map is worked out again at most every MAP_EVERY_S: while a backlog
-is being described, embeddings change every few seconds.
+Kept apart from the list because a new song can move every place on the map.
+For the same reason a changed map is worked out again at most every
+MAP_EVERY_S: while a backlog is being described, embeddings change every few
+seconds. It is worked out in the background, never while someone waits, and
+kept in memory: a restarted bot has none for its first minutes.
 
 The embeddings themselves never leave the bot, and nothing here says who
 asked for a song.
@@ -28,7 +28,6 @@ from jacky.catalog import songmap
 
 log = logging.getLogger("jacky.catalog.map")
 
-PAGE_IDS = 1000
 # The newest. Working the map out takes memory, and the bot's container has
 # little to spare (mem_limit in deploy/docker-compose.yml).
 MAX_MAPPED = 5_000
@@ -36,45 +35,40 @@ CHECK_EVERY_S = 120
 MAP_EVERY_S = 30 * 60
 
 
-def _digest(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()[:16]
-
-
 def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def documents(songs: list[dict], built: songmap.SongMap | None) -> tuple[dict, dict[str, str]]:
-    """(the `map` document, page id -> its JSON)."""
-    if built is None:
-        return {"songs": 0, "regions": "[]", "pages": []}, {}
-    pages: dict[str, list] = {}
-    for song, (x, y), region, closest in zip(
-        songs, built.places, built.region_of, built.closest, strict=True,
-    ):
-        pages.setdefault(f"m{song['id'] // PAGE_IDS}", []).append([
-            song["id"], x, y, region,
-            [[songs[j]["id"], round(max(near, 0) * 100), int(sound)]
-             for j, near, sound in closest],
-        ])
-    texts = {page: _json(rows) for page, rows in pages.items()}
-    return {
-        "songs": len(songs), "regions": _json(built.regions),
-        "pages": [{"id": page, "hash": _digest(text)} for page, text in texts.items()],
-    }, texts
+def render(songs: list[dict], built: songmap.SongMap | None) -> tuple[str, str]:
+    """(tag, JSON body). The tag names this exact content."""
+    places = [] if built is None else [
+        [song["id"], x, y, region,
+         [[songs[j]["id"], round(max(near, 0) * 100), int(sound)] for j, near, sound in closest]]
+        for song, (x, y), region, closest in zip(
+            songs, built.places, built.region_of, built.closest, strict=True,
+        )
+    ]
+    rest = f'"regions":{_json(built.regions if built else [])},"places":{_json(places)}}}'
+    tag = hashlib.sha256(rest.encode()).hexdigest()[:16]
+    return tag, f'{{"tag":"{tag}",{rest}'
 
 
-class CatalogMapPublisher:
-    """A job for CatalogWorker: keeps the published map a map of the catalog."""
+class CatalogMap:
+    """`job` is a job for CatalogWorker and keeps the map a map of the
+    catalog; `read` is what the dashboard is given."""
 
-    def __init__(self, repo: Any, catalog: Any, embed_model: str, *,
+    def __init__(self, catalog: Any, embed_model: str, *,
                  clock: Callable[[], float] = time.monotonic) -> None:
-        self.repo, self.catalog, self.embed_model = repo, catalog, embed_model
+        self.catalog, self.embed_model = catalog, embed_model
         self.clock = clock
         self._revision: int | None = None       # the catalog as last looked at
         self._mapped: str | None = None         # digest of what the map is of
         self._built_at = 0.0
-        self._index: dict | None = None         # catalogTracks/map, as written
+        self._rendered: tuple[str, str] | None = None
+
+    async def read(self) -> tuple[str, str] | None:
+        """(tag, JSON body); None until the map has been worked out."""
+        return self._rendered
 
     async def job(self) -> float:
         if self._mapped is not None:
@@ -90,11 +84,15 @@ class CatalogMapPublisher:
         # Plays and votes change the catalog too, and move nothing.
         of = await asyncio.to_thread(self._of, songs)
         if of != self._mapped:
-            built = await asyncio.to_thread(songmap.build, songs)
-            await self._publish(*documents(songs, built))
+            self._rendered = await asyncio.to_thread(self._work_out, songs)
             self._mapped, self._built_at = of, self.clock()
+            log.info("worked out the map of %d catalog tracks", len(songs))
         self._revision = revision
         return CHECK_EVERY_S
+
+    @staticmethod
+    def _work_out(songs: list[dict]) -> tuple[str, str]:
+        return render(songs, songmap.build(songs))
 
     @staticmethod
     def _of(songs: list[dict]) -> str:
@@ -104,22 +102,3 @@ class CatalogMapPublisher:
             digest.update(song["embedding"].tobytes())
             digest.update(b"|" + song["about_embedding"].tobytes())
         return digest.hexdigest()
-
-    async def _publish(self, index: dict, pages: dict[str, str]) -> None:
-        if self._index is None:
-            self._index = await self.repo.get_catalog_page("map") or {}
-        published = {
-            p["id"]: p["hash"] for p in self._index.get("pages") or ()
-            if isinstance(p, dict) and "id" in p and "hash" in p
-        }
-        changed = [p["id"] for p in index["pages"] if published.get(p["id"]) != p["hash"]]
-        for page in changed:
-            await self.repo.set_catalog_page(page, {"places": pages[page]})
-        # After the pages it names, and before old ones go.
-        if index != self._index:
-            await self.repo.set_catalog_page("map", index)
-            self._index = index
-        for page in published.keys() - pages.keys():
-            await self.repo.delete_catalog_page(page)
-        if changed:
-            log.info("published the map of %d catalog tracks", index["songs"])

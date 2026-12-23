@@ -1,7 +1,7 @@
 /**
  * The map of songs (SongMap.tsx) and what follows from it: reading the bot's
- * pages, searching, why two songs are close, and what a server might like.
- * Pure — no Firestore. The closest songs of each song come from the bot
+ * answer, searching, why two songs are close, and what a server might like.
+ * Pure — asking the bot is memberAccess.ts. The closest songs of each song come from the bot
  * (services/bot/src/jacky/catalog/songmap.py); everything here is worked out
  * in the browser, so it follows every keystroke and every play.
  */
@@ -39,18 +39,10 @@ export interface MapSong {
 const isNumber = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 
-function parseList(json: unknown): unknown[] {
-  if (typeof json !== "string") return [];
-  try {
-    const rows: unknown = JSON.parse(json);
-    return Array.isArray(rows) ? rows : [];
-  } catch {
-    return [];
-  }
-}
+const rowsOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
-export function parseRegions(json: unknown): MapRegion[] {
-  return parseList(json).map((r) => {
+export function parseRegions(rows: unknown): MapRegion[] {
+  return rowsOf(rows).map((r) => {
     const { name, x, y, songs } = (r ?? {}) as Partial<MapRegion>;
     return {
       name: typeof name === "string" ? name : "",
@@ -61,9 +53,9 @@ export function parseRegions(json: unknown): MapRegion[] {
   });
 }
 
-/** One page: [id, x, y, region, [[id, similarity, 1 if by sound], …]] rows. */
-export function parsePlaces(json: unknown): SongPlace[] {
-  return parseList(json).flatMap((row) => {
+/** [id, x, y, region, [[id, similarity, 1 if by sound], …]] rows. */
+export function parsePlaces(rows: unknown): SongPlace[] {
+  return rowsOf(rows).flatMap((row) => {
     if (!Array.isArray(row)) return [];
     const [id, x, y, region, closest] = row as unknown[];
     if (!isNumber(id) || !isNumber(x) || !isNumber(y) || !isNumber(region)) return [];
@@ -79,7 +71,7 @@ export function parsePlaces(json: unknown): SongPlace[] {
 }
 
 /** The places of the songs that are on the list too, with their tracks. The
- *  two are published apart, so for a while one may know a song first. */
+ *  two are asked for apart, so for a while one may know a song first. */
 export function joinSongs(places: SongPlace[], tracks: CatalogTrack[]): MapSong[] {
   const known = new Map(tracks.map((t) => [t.id, t]));
   const listed = places.filter((p) => known.has(p.id));

@@ -209,6 +209,15 @@ async def test_a_lookup_that_failed_is_not_a_verdict_on_the_song(with_catalog, c
     assert not await catalog.is_dead("Blueming", "IU")
 
 
+async def test_a_search_youtube_did_not_answer_does_not_mark_the_song(
+    with_catalog, catalog
+):
+    with_catalog.node.default_result = LoadResult(kind="error", error="timed out")
+    with pytest.raises(RuntimeError):
+        await with_catalog.find_song("Blueming", "IU")
+    assert not await catalog.is_dead("Blueming", "IU")
+
+
 async def test_the_same_words_play_the_same_link_without_searching(with_catalog):
     service = with_catalog
     service.node.load_results["ytmsearch:IU Blueming"] = LoadResult(

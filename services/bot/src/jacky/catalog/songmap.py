@@ -132,8 +132,12 @@ def _main_axes(points: np.ndarray) -> np.ndarray:
     """The two directions the songs differ most in: where t-SNE starts, so
     that adding a few songs does not turn the whole map around."""
     centred = points - points.mean(axis=0)
-    _, axes = np.linalg.eigh(centred.T @ centred)
-    axes = axes[:, -2:][:, ::-1]
+    # From how the songs relate, not how the dimensions do: the same axes, but
+    # there are at most LANDMARKS songs and 3,072 dimensions. The other way
+    # takes most of a minute and more memory than the bot's container has.
+    _, mix = np.linalg.eigh(centred @ centred.T)
+    axes = centred.T @ mix[:, -2:][:, ::-1]
+    axes /= np.maximum(np.linalg.norm(axes, axis=0), _TINY)
     # An axis has no sign of its own: fix one.
     axes = axes * np.where(axes[np.abs(axes).argmax(axis=0), [0, 1]] < 0, -1, 1)
     return centred @ axes

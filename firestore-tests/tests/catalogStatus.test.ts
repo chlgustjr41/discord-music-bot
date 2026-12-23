@@ -1,9 +1,9 @@
 /**
  * catalogStatus/global and /jobs: what the bot writes about the song catalog
  * (how many songs, what arrived lately, how web searches are rationed; how
- * each job's last requested run went), and catalogTracks: its songs, in
- * pages. The same for every server. Clients may `get` them by name; nothing
- * else.
+ * each job's last requested run went). The same for every server. Clients may
+ * `get` them by name; nothing else. The songs themselves are not in Firestore:
+ * catalogTracks, where a bot once copied them, stays closed.
  */
 
 import { beforeEach, describe, expect, it } from "vitest";
@@ -77,39 +77,31 @@ describe("catalogStatus", () => {
   });
 });
 
-describe("catalogStatus/jobs and catalogTracks", () => {
-  const readable = [
-    ["catalogStatus", "jobs"],
-    ["catalogTracks", "index"],
-    ["catalogTracks", "p0"],
-    ["catalogTracks", "p149"],
-    ["catalogTracks", "map"],
-    ["catalogTracks", "m0"],
-  ] as const;
-
-  beforeEach(async () => {
-    for (const [col, id] of [...readable, ["catalogTracks", "private"]] as const) {
-      await setDoc(doc(admin(), col, id), { tracks: "[]" });
-    }
-  });
-
+describe("catalogStatus/jobs", () => {
   it.each([
     ["signed out", () => anon()],
     ["signed in", () => asUser("mallory")],
-  ])("can be read by name, never listed, never written (%s)", async (_who, db) => {
-    for (const [col, id] of readable) {
-      const ref = doc(db(), col, id);
-      await assertSucceeds(getDoc(ref));
-      await assertSucceeds(firstSnapshot(ref));
-      await assertFails(setDoc(ref, { tracks: "[1]" }));
-      await assertFails(updateDoc(ref, { tracks: "[1]" }));
-      await assertFails(deleteDoc(ref));
+  ])("can be read by name, never written (%s)", async (_who, db) => {
+    await setDoc(doc(admin(), "catalogStatus", "jobs"), { jobs: {} });
+    const ref = doc(db(), "catalogStatus", "jobs");
+    await assertSucceeds(getDoc(ref));
+    await assertSucceeds(firstSnapshot(ref));
+    await assertFails(setDoc(ref, { jobs: { x: 1 } }));
+    await assertFails(updateDoc(ref, { jobs: { x: 1 } }));
+    await assertFails(deleteDoc(ref));
+  });
+});
+
+describe("the catalog's songs", () => {
+  it.each([
+    ["signed out", () => anon()],
+    ["signed in", () => asUser("mallory")],
+  ])("cannot be read, listed or written, even if a copy is left (%s)", async (_who, db) => {
+    for (const id of ["index", "p0"]) {
+      await setDoc(doc(admin(), "catalogTracks", id), { tracks: "[]" });
+      await assertFails(getDoc(doc(db(), "catalogTracks", id)));
+      await assertFails(setDoc(doc(db(), "catalogTracks", id), { tracks: "[1]" }));
     }
     await assertFails(getDocs(collection(db(), "catalogTracks")));
-    await assertFails(getDoc(doc(db(), "catalogTracks", "private")));
-    await assertFails(getDoc(doc(db(), "catalogTracks", "p1x")));
-    await assertFails(getDoc(doc(db(), "catalogTracks", "map1")));
-    await assertFails(getDoc(doc(db(), "catalogTracks", "x0")));
-    await assertFails(setDoc(doc(db(), "catalogTracks", "p7"), { tracks: "[]" }));
   });
 });

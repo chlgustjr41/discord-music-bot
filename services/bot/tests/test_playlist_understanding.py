@@ -347,7 +347,8 @@ async def test_a_misheard_topic_is_built_from_what_was_meant(
 
     # The search, the topic pool and the name are all the corrected one.
     assert curator.calls[0]["topic"] == "NewJeans"
-    assert "t_newjeans" in service.repo.topic_pools
+    [pool] = service.repo.topic_pools
+    assert pool.startswith("t_newjeans_")       # …for these very words
     assert outcome.name == "NewJeans Songs"
     # The reader was given what was said and what this server plays — the
     # artists, never who asked for them.

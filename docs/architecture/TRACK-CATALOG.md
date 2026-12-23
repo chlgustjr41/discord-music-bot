@@ -16,7 +16,7 @@ decision is [ADR-0005](decisions/0005-track-catalog.md); the code is
    │                               covers / live / dance refused   │
    ├──────────────────────────────────────────────────────────────┤
    │ 2. REMEMBER IT                song ─▶ link, for every server  │
-   │                               👍 / 👎 confirm or reject it     │
+   │                               "Wrong version" rejects it      │
    ├──────────────────────────────────────────────────────────────┤
    │ 3. DESCRIBE IT (background)   release date · genres · moods   │
    │                               language · embedding            │
@@ -56,37 +56,66 @@ number of links.
 - A song looked for in vain is not looked for again for 14 days.
 - The answer to the same typed or spoken words is remembered for 30 days.
 
-### 👍 / 👎
+### Ratings and corrections
 
 Buttons under every "Now Playing" post in Discord, and next to the playing
-track on the session dashboard (`jacky/feedback.py`). Both count the same.
-
-On the dashboard they are icon buttons: the name ("Like", "Dislike · wrong
-version", "Doesn't fit …") appears on hover and on keyboard focus, and is
-the button's label for a screen reader. Discord shows the names in full.
+track on the session dashboard (`jacky/feedback.py`). Two kinds, kept apart:
 
 | Button | It is about | Effect |
 |---|---|---|
-| 👍 Right track | the **link**, for everyone | More 👍 than 👎: preferred over every other link for the song. |
-| 👎 Wrong version | the **link**, for everyone | More 👎 than 👍: never chosen again, anywhere; the song gets its next-best match. |
+| 👍 Like / 👎 Dislike | this **person's taste** in the song | Recorded. Nothing the bot picks changes. |
+| 🔁 Wrong version | the **link**, for everyone | Never chosen again, anywhere; the song gets its next-best match. |
 | 🚫 Doesn't fit | the **song, for this request** | Not drawn for that request again. Shown only on tracks an AI playlist chose. |
 
-One person counts once per link and verdict. A 👎 does not skip the track.
+An AI playlist has its own 👍 / 👎: does it match what was asked for? Under
+the post that says it is ready, on its row on the dashboard, and in its
+full-screen record. Recorded only, like taste.
 
-**From the dashboard** the vote travels through Firestore, like every other
-dashboard action:
+Every answer is one person's, given once: a like replaces a dislike, and
+pressing the same button again takes it back. A 👎 does not skip the track.
+A song liked through one link is liked, whichever of its links plays.
 
-| Field on `servers/{guild}` | Written by | Holds |
-|---|---|---|
-| `trackVote` | the dashboard | `{url, verdict, voter, at}` — a command; the bot places it and clears it. |
-| `trackFeedback` | the bot only | `{url, up, down, rejected, canUnfit, label, last}` — where the playing link stands, and the answer to the last dashboard vote. Rewritten when a track starts and after each vote on it. |
+**Who it is.** In Discord the press says so. The dashboard asks for the
+Discord sign-in of the members-only sections at the first press, then sends
+to the bot (`api/members.py`):
 
-The dashboard shows its buttons only when `trackFeedback.url` is the playing
-track, so a bot without a catalog shows none. Nobody on a dashboard can be
-identified (the session code is the only capability) and a 👎 counts for
-every server, so the bot is strict about what it accepts: a dashboard vote
-counts only for the track **that server is playing right now**, once per
-browser per verdict, and at most 20 per server per ten minutes.
+| Request | Holds |
+|---|---|
+| `GET /control/members/ratings?url=` | what the person asking said about that track and about this server's AI playlists — never anyone else's |
+| `POST …/ratings/track` | `{url, verdict: like \| dislike \| wrong \| unfit, on}`, only for the track playing now |
+| `POST …/ratings/playlist` | `{name, value: 1 \| -1 \| 0}` |
+
+Firestore, which anyone with the session code can read, holds counts only:
+`trackFeedback` on the server document (`{url, up, down, rejected, canUnfit,
+label}`, rewritten when a track starts and after each press) and `rating:
+{up, down}` on an AI playlist. A bot without a catalog publishes neither, and
+one without a Discord sign-in shows no buttons on the dashboard.
+
+**For analysis**, in the catalog's SQLite file:
+
+| Table | One row per |
+|---|---|
+| `ratings` | person and song: `value` 1 or -1, title, artist, server, when |
+| `playlist_ratings` | person and AI playlist: `value`, when |
+| `playlists` | AI playlist: prompt, topic, source, model, effort, songs asked for and found. Stays when the playlist is deleted. |
+| `raters` | person: Discord id and the name they last had |
+| `corrections` | person and correction, so each counts once |
+
+What each person likes, by genre and mood:
+
+```sql
+SELECT n.name, t.kind, t.tag, SUM(r.value = 1) AS liked, SUM(r.value = -1) AS disliked
+FROM ratings r JOIN raters n ON n.user_id = r.user_id
+JOIN urls u ON u.url = r.url JOIN tags t ON t.track_id = u.track_id
+GROUP BY r.user_id, t.kind, t.tag ORDER BY n.name, liked DESC;
+```
+
+How well playlists answer their requests, by model and effort:
+
+```sql
+SELECT p.model, p.effort, SUM(r.value = 1) AS good, SUM(r.value = -1) AS bad
+FROM playlist_ratings r JOIN playlists p ON p.key = r.key GROUP BY 1, 2;
+```
 
 ## 3. Describing it
 
@@ -124,7 +153,8 @@ request that went wrong on the real bot is the best thing to add to it.
 `catalog/librarian.py`, `catalog/retrieve.py`, called from
 `AiPlaylistBuilder._curated_tracks`.
 
-1. **Read the request** into a query: artists, excluded artists, a date
+1. **Take the request** as the builder read it
+   ([AI-PLAYLISTS.md](AI-PLAYLISTS.md), section 2): artists, excluded artists, a date
    range (worked out from today's date), languages — and genres, moods and
    a phrase for the sound.
 2. **Filter** the catalog exactly on the first group.
@@ -140,9 +170,14 @@ request that went wrong on the real bot is the best thing to add to it.
 6. **Whatever is missing is searched for on the web**, as before, with the
    songs already chosen on the avoid list.
 
-The catalog is not asked when the topic's pool is still fresh, for
-"thorough" requests, for taste playlists, or when the request is about what
-is charting right now. The playlist's record on the dashboard shows the
+A request that calls for a real search always gets one: when it is about
+time, "thorough", or asks for more than its pool was found with, the catalog
+fills at most half of the playlist and its other matches are kept in reserve
+for what the search cannot fill.
+
+The catalog is not asked when the request's own pool is still fresh, for
+taste playlists, or when the request is about what is charting right now.
+The playlist's record on the dashboard shows the
 catalog step: what the request was read as, how many songs matched, how
 many the model saw.
 
@@ -160,7 +195,7 @@ makes the next one less likely.
 | `find-links` | free | Looks up songs known by name only, three a minute at most. Unfindable ones are marked so. |
 | `describe` | fractions of a cent | Section 3 above. |
 | `publish-status` | free | Writes what the dashboard shows (below). Only when something changed. |
-| `publish-tracks` | free | Publishes the list of songs (below), every two minutes at most. Only the pages that changed. |
+| `song-map` | free | Works out the map of songs (below). Only on a bot with the Discord sign-in. |
 
 ### On the dashboard
 
@@ -172,17 +207,19 @@ server's keywords — which anyone there can add and remove
 | Document | Written by | Holds |
 |---|---|---|
 | `servers/{guild}/growKeywords/{id}` | the dashboard creates and deletes; the bot adds status | `{keyword, addedBy, addedAt}` + `{status, lastRunAt, lastAdded, nextRunAt}` |
-| `catalogStatus/global` | the bot only | songs, playable, added this week, the ten newest, the schedule, the operator's keywords and charts |
+| `catalogStatus/global` | the bot only | songs, playable, added this week, the schedule, the operator's keywords and charts |
 | `catalogStatus/jobs` | the bot only | per job: `{available, state, text, at, readyAt}` — how its last requested run went |
-| `catalogTracks/index`, `catalogTracks/p<n>` | the bot only | the songs, 200 track ids to a page; the index names each page and its hash |
-| `catalogTracks/map`, `catalogTracks/m<n>` | the bot only | the map: each song's place, region and closest songs, 1,000 track ids to a page |
 | `servers/{guild}/catalogRuns/{job}` | the dashboard creates; the bot deletes | `{at}` — "run this job once, now" |
 
 #### The list of songs
 
-`jacky/state/catalog_tracks.py`. The catalog is a file only the bot can read,
-so the bot publishes a copy. The dashboard listens to the index alone and
-fetches a page only when its hash changed. The newest 30,000 songs are listed.
+`jacky/state/catalog_tracks.py`, `jacky/api/members.py`. **For members of the
+Discord server only.** The catalog is a file only the bot can read, and the
+bot hands it out itself, at `GET /control/members/catalog`: the visitor signs
+in with Discord and the bot asks Discord whether they are in the server whose
+dashboard is open. It is not copied to Firestore, which cannot make that
+check. The dashboard asks every two minutes and is not sent a list it already
+has. The newest 30,000 songs are listed.
 
 Each song shows its link, length, release date, language, genres, moods,
 plays, votes, when it was added, what is still missing (no link yet, not
@@ -197,14 +234,16 @@ row was created with:
 
 A song keeps the source it first arrived by, however often it is played later.
 
-The list is the same for every server and readable by anyone who knows the
-project, like the status above. It never says who asked for a song, or on
-which server.
+The catalog is shared, so members of every server see the same list. It never
+says who asked for a song, or on which server. The catalog's size, schedule
+and jobs (the documents above) are still readable by anyone; they name no
+song.
 
 #### The map of songs
 
-`jacky/catalog/songmap.py` works it out, `jacky/state/catalog_map.py`
-publishes it. Every song with an embedding (the newest 5,000) is a dot, and
+`jacky/catalog/songmap.py` works it out; `jacky/state/catalog_map.py` keeps
+it in memory. **For members only**, like the list: `GET /control/members/map`.
+Every song with an embedding (the newest 5,000) is a dot, and
 similar songs lie close together.
 
 - **The closest songs of each song are exact**: from the full embeddings,
@@ -215,10 +254,11 @@ similar songs lie close together.
 - **Regions** are named by the genre and mood that set them apart.
 
 It is worked out when embeddings changed, at most every 30 minutes, in a
-thread. The embeddings themselves are never published.
+thread, and again after a restart. The embeddings themselves never leave the
+bot.
 
 Searching, "What we play" and "You might like" are the browser's own work,
-from the published map and this server's `musicHistory`: no model call, and
+from the map and this server's `musicHistory`: no model call, and
 they change the moment a song is played. A song is suggested when it is among
 the closest songs of what the server plays, more so the more often that was
 played (`frontend/src/lib/songMap.ts`).

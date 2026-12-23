@@ -15,9 +15,11 @@ interface Props {
   // What the bot published about the playing link (👍 / 👎). Optional: a
   // bot without a song catalog never writes it, and no buttons are shown.
   feedback?: Feedback | null;
+  // Where ratings are sent; null when the bot has no Discord sign-in.
+  membersUrl?: string | null;
 }
 
-export function NowPlaying({ track, isPaused, serverId, feedback }: Props) {
+export function NowPlaying({ track, isPaused, serverId, feedback, membersUrl = null }: Props) {
   const [elapsed, setElapsed] = useState(0);
   const [seekValue, setSeekValue] = useState<number | null>(null);
   const lastTrackUrl = useRef<string | null>(null);
@@ -143,6 +145,7 @@ export function NowPlaying({ track, isPaused, serverId, feedback }: Props) {
             serverId={serverId}
             trackUrl={track.url}
             feedback={feedback}
+            membersUrl={membersUrl}
           />
         </div>
       </CardContent>

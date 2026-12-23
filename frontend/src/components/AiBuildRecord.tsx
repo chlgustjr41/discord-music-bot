@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
 import { OriginBadge } from "./AiOrigin";
-import type { AiCatalogFilters, AiLogEntry, AiPlaylist } from "../types";
+import { VoicePrompt } from "./VoicePrompt";
+import { tookText } from "../lib/aiBuild";
+import type { AiCatalogFilters, AiLogEntry, AiPlaylist, AiStageTiming } from "../types";
 
 type Pick = Extract<AiLogEntry, { kind: "pick" }>;
 type Skip = Extract<AiLogEntry, { kind: "skip" }>;
@@ -37,6 +39,7 @@ function filterLines(f: AiCatalogFilters | undefined): string[] {
   if (f.genres?.length) lines.push(`Genres: ${f.genres.join(", ")}`);
   if (f.moods?.length) lines.push(`Moods: ${f.moods.join(", ")}`);
   if (f.languages?.length) lines.push(`Language: ${f.languages.join(", ")}`);
+  if (f.performer) lines.push(`Performed by: ${f.performer} artists`);
   if (f.vibe) lines.push(`Sound: ${f.vibe}`);
   return lines;
 }
@@ -95,7 +98,14 @@ function CatalogStepBody({ e }: { e: CatalogStep }) {
 const WHY: Record<Skip["why"], string> = {
   "no-match": "no matching video on YouTube",
   "lookup-failed": "the YouTube lookup failed",
-  duplicate: "same video as another pick",
+  duplicate: "same song or video as another pick",
+  date: "outside the period asked for",
+  "no-date": "no release date could be confirmed",
+  unreleased: "not released yet",
+  artist: "not by an artist asked for",
+  excluded: "by an artist asked to be left out",
+  performer: "not the kind of artist asked for",
+  language: "in another language",
 };
 
 const song = (s: { title: string; artist: string }) =>
@@ -199,6 +209,124 @@ function SearchTrail({
   );
 }
 
+const STAGE_LABEL: Record<AiStageTiming["stage"], string> = {
+  history: "Reading the play history",
+  understand: "Understanding the request",
+  conditions: "Reading the conditions",
+  catalog: "Choosing from the song catalog",
+  search: "Searching the web",
+  pick: "Checking songs and finding them on YouTube",
+};
+
+const EFFORT_NAME: Record<string, string> = {
+  quick: "Quick",
+  balanced: "Balanced",
+  thorough: "Thorough",
+};
+
+interface SettingsRow extends Omit<AiStageTiming, "seconds"> {
+  seconds?: number; // absent when it was not measured
+}
+
+/** The table's rows. A playlist made before stages were timed still knows
+ *  which model and effort each of its web searches used. */
+function settingsRows(playlist: AiPlaylist, log: AiLogEntry[]): SettingsRow[] {
+  if (Array.isArray(playlist.timing)) return playlist.timing;
+  return log.flatMap((e) =>
+    e.kind === "search" && (e.model || e.effort)
+      ? [{ stage: "search" as const, model: e.model ?? "", tier: e.tier, effort: e.effort,
+           fellBack: e.fellBack, searches: e.searches }]
+      : [],
+  );
+}
+
+function modelCell(row: SettingsRow): ReactNode {
+  if (!row.model) return row.stage === "pick" || row.stage === "history" ? "No AI" : "—";
+  const tier = row.tier ? TIER_LABEL[row.tier] : undefined;
+  return (
+    <>
+      {tier && !row.fellBack ? `${tier} ` : ""}
+      <span className={tier && !row.fellBack ? "text-muted-foreground" : ""}>{row.model}</span>
+      {tier && row.fellBack && (
+        <span className="block text-muted-foreground">{tier} was not available</span>
+      )}
+    </>
+  );
+}
+
+function effortCell(row: SettingsRow): ReactNode {
+  if (!row.model && !row.effort) return "—";
+  return (
+    <>
+      {(row.effort && EFFORT_NAME[row.effort]) || "Model default"}
+      {row.thinking && (
+        <span className="block text-muted-foreground">thinking: {row.thinking}</span>
+      )}
+    </>
+  );
+}
+
+/** What each step ran on and how long it took, with the total. */
+function SettingsTable({ playlist, log }: { playlist: AiPlaylist; log: AiLogEntry[] }) {
+  const rows = settingsRows(playlist, log);
+  if (rows.length === 0) return null;
+  const total = playlist.stats?.seconds;
+  const measured = Array.isArray(playlist.timing);
+  // Saving, and the small steps between the measured ones: shown, so that
+  // the column adds up to its total.
+  const rest =
+    measured && total !== undefined
+      ? total - rows.reduce((sum, row) => sum + (row.seconds ?? 0), 0)
+      : 0;
+  const cell = "py-1 pr-3 align-top [overflow-wrap:anywhere]";
+  const time = "whitespace-nowrap py-1 text-right align-top tabular-nums";
+  return (
+    <table className="w-full text-left text-xs text-foreground">
+      <caption className="pb-1 text-left font-medium">Settings and time</caption>
+      <thead className="text-muted-foreground">
+        <tr className="border-b border-border">
+          <th scope="col" className={`${cell} font-medium`}>Step</th>
+          <th scope="col" className={`${cell} font-medium`}>Model</th>
+          <th scope="col" className={`${cell} font-medium`}>Effort</th>
+          <th scope="col" className={`${time} font-medium`}>Time</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((row, i) => (
+          <tr key={i} className="border-b border-border/50">
+            <th scope="row" className={`${cell} font-normal`}>
+              {STAGE_LABEL[row.stage] ?? row.stage}
+              {row.searches ? ` (${row.searches} ${row.searches === 1 ? "search" : "searches"})` : ""}
+              {row.failed && <span className="block text-muted-foreground">did not succeed</span>}
+            </th>
+            <td className={cell}>{modelCell(row)}</td>
+            <td className={cell}>{effortCell(row)}</td>
+            <td className={time}>
+              {row.seconds === undefined ? "not measured" : tookText(row.seconds)}
+            </td>
+          </tr>
+        ))}
+        {rest >= 0.1 && (
+          <tr className="border-b border-border/50">
+            <th scope="row" className={`${cell} font-normal`}>Everything else</th>
+            <td className={cell}>No AI</td>
+            <td className={cell}>—</td>
+            <td className={time}>{tookText(rest)}</td>
+          </tr>
+        )}
+      </tbody>
+      {total !== undefined && (
+        <tfoot>
+          <tr className="font-medium">
+            <th scope="row" colSpan={3} className={`${cell} font-medium`}>Total</th>
+            <td className={time}>{tookText(total)}</td>
+          </tr>
+        </tfoot>
+      )}
+    </table>
+  );
+}
+
 function Step({ badge, children }: { badge: ReactNode; children: ReactNode }) {
   return (
     <li className="space-y-1">
@@ -211,7 +339,9 @@ function Step({ badge, children }: { badge: ReactNode; children: ReactNode }) {
 /**
  * How one AI playlist was made, from the record the bot saved with it.
  *
- * It opens with what the user was heard to say. Then two parts. First, WHERE the songs came from — each source under its own
+ * It opens with the words the request was recognised as (VoicePrompt), and a
+ * table of the model, effort and time of each step. `large` is for the
+ * full-screen view: the same record, one text size up. Then two parts. First, WHERE the songs came from — each source under its own
  * label (play history, web search, earlier web search), with what was
  * searched, which sites were read and the model's note on how it chose.
  * Then every candidate in the order it was considered, with the YouTube
@@ -221,13 +351,22 @@ function Step({ badge, children }: { badge: ReactNode; children: ReactNode }) {
  * names taken from a search, shown to say where songs came from, not to be
  * followed.
  */
-export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
+export function AiBuildRecord({
+  playlist,
+  large = false,
+}: {
+  playlist: AiPlaylist;
+  large?: boolean;
+}) {
   const log = Array.isArray(playlist.log) ? playlist.log : [];
   if (log.length === 0) {
     return (
-      <p className="text-xs text-muted-foreground">
-        No record was kept for this playlist — it was made before records existed.
-      </p>
+      <div className="space-y-3">
+        <VoicePrompt prompt={playlist.prompt} large={large} />
+        <p className="text-xs text-muted-foreground">
+          No record was kept for this playlist — it was made before records existed.
+        </p>
+      </div>
     );
   }
   const steps = log.filter((e) => e.kind !== "pick" && e.kind !== "skip");
@@ -235,12 +374,11 @@ export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
   const stats = playlist.stats;
 
   return (
-    <div className="space-y-3">
-      {playlist.prompt && (
-        <p className="text-xs text-foreground">
-          <span className="text-muted-foreground">You said: </span>“{playlist.prompt}”
-        </p>
-      )}
+    <div
+      className={large ? "space-y-5 [&_.text-xs]:text-sm" : "space-y-3"}
+    >
+      <VoicePrompt prompt={playlist.prompt} large={large} />
+      <SettingsTable playlist={playlist} log={log} />
       <ol className="space-y-3">
         {steps.map((e, i) => {
           switch (e.kind) {
@@ -262,6 +400,56 @@ export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
                   )}
                 </li>
               );
+            case "conditions": {
+              const lines = filterLines(e.filters);
+              const checks = e.checks ?? [];
+              if (lines.length === 0) return null;
+              return (
+                <li key={i} className="space-y-1 text-xs text-foreground">
+                  <p className="font-medium">Conditions read from your words</p>
+                  <ul className="list-disc space-y-0.5 pl-5 marker:text-muted-foreground">
+                    {lines.map((line, n) => (
+                      <li key={n}>{line}</li>
+                    ))}
+                  </ul>
+                  {e.fresh && (
+                    <p className="text-muted-foreground">
+                      This request is about time, so songs from earlier searches were not reused.
+                    </p>
+                  )}
+                  {checks.length === 0 && (
+                    <p className="text-muted-foreground">
+                      None of these can be checked exactly; whether a song fits was the AI’s
+                      judgement.
+                    </p>
+                  )}
+                </li>
+              );
+            }
+            case "check": {
+              const out = Object.values(e.rejected ?? {}).reduce((sum, n) => sum + n, 0);
+              const rules = e.rules ?? [];
+              return (
+                <li key={i} className="space-y-1 text-xs text-foreground">
+                  {rules.length > 0 && (
+                    <>
+                      <p className="font-medium">The bot checked every song</p>
+                      <ul className="list-disc space-y-0.5 pl-5 marker:text-muted-foreground">
+                        {rules.map((rule, n) => (
+                          <li key={n}>{rule}</li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                  <p>
+                    {e.passed} passed{out > 0 ? `, ${out} did not fit and were left out` : ""}.
+                    {e.confirmed > 0
+                      ? ` A music store confirmed ${e.confirmed} of the release dates.`
+                      : ""}
+                  </p>
+                </li>
+              );
+            }
             case "history":
               return (
                 <Step key={i} badge={<OriginBadge origin="history" />}>
@@ -375,9 +563,15 @@ export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
                     <span className="block text-muted-foreground">
                       {d.how === "remembered" ? "" : `YouTube: ${song(d.track)} — `}
                       {HOW[d.how] ?? d.how}
+                      {d.released ? ` — released ${d.released}` : ""}
                     </span>
                   ) : (
-                    <span className="block text-muted-foreground">{WHY[d.why] ?? d.why}</span>
+                    <span className="block text-muted-foreground">
+                      {WHY[d.why] ?? d.why}
+                      {d.detail && d.why !== "no-date" && d.why !== "duplicate"
+                        ? ` (${d.detail})`
+                        : ""}
+                    </span>
                   )}
                 </span>
               </li>
@@ -390,7 +584,9 @@ export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
         <p className="text-xs text-muted-foreground">
           {stats.picked} picked
           {decisions.length > 0 ? ` of ${decisions.length} considered` : ""}
-          {stats.skipped > 0 ? ` · ${stats.skipped} had no match` : ""} · took {stats.seconds} s
+          {stats.skipped > 0 ? ` · ${stats.skipped} had no match` : ""}
+          {stats.rejected ? ` · ${stats.rejected} did not fit the request` : ""} · took{" "}
+          {tookText(stats.seconds)}
         </p>
       )}
     </div>

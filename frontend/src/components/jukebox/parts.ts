@@ -3,6 +3,9 @@ import { ArrowUpToLine, Map as MapIcon, Play, Plus } from "lucide-react";
 import type { MenuItem } from "./kit";
 import type { Item, Jukebox, Song } from "./session";
 
+/** The name over the door when the server's own is not known. */
+export const TITLE = "Jacky Radio";
+
 /** A list of songs under one name: a row of the racks, a playlist, an answer. */
 export interface Rack {
   id: string;

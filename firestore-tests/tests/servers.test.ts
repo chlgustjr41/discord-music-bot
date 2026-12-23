@@ -183,28 +183,6 @@ describe("servers — what the dashboard writes (signed out)", () => {
     ],
     ["Dashboard.tsx Reset", { resetRequested: true }],
     ["Dashboard.tsx Exit", { endSessionRequested: true }],
-    [
-      "NowPlaying.tsx 👍 on the playing track",
-      {
-        trackVote: {
-          url: "https://www.youtube.com/watch?v=abc",
-          verdict: "good",
-          voter: "browser-1f0c",
-          at: new Date().toISOString(),
-        },
-      },
-    ],
-    [
-      "NowPlaying.tsx 👎 wrong version / doesn't fit",
-      {
-        trackVote: {
-          url: "https://www.youtube.com/watch?v=abc",
-          verdict: "unfit",
-          voter: "u".repeat(128),
-          at: new Date().toISOString(),
-        },
-      },
-    ],
   ];
 
   it.each(legit)("%s", async (_label, patch) => {
@@ -410,30 +388,15 @@ describe("servers — type and range bounds on the writable fields", () => {
     await assertFails(updateDoc(server(anon()), patch));
   });
 
-  const vote = (overrides: Record<string, unknown> = {}) => ({
-    url: "https://www.youtube.com/watch?v=abc",
-    verdict: "good",
-    voter: "browser-1",
-    at: "2026-12-20T00:00:00.000Z",
-    ...overrides,
-  });
-
-  it.each([
-    ["a verdict the bot does not know", vote({ verdict: "delete" })],
-    ["a verdict that is not text", vote({ verdict: 1 })],
-    ["no url", vote({ url: "" })],
-    ["an oversized url", vote({ url: "u".repeat(2049) })],
-    ["a url that is not text", vote({ url: { a: 1 } })],
-    ["no voter", vote({ voter: "" })],
-    ["an oversized voter", vote({ voter: "v".repeat(129) })],
-    ["an oversized timestamp", vote({ at: "t".repeat(41) })],
-    ["an extra field", vote({ weight: 1000 })],
-    ["a missing field", { url: "https://x.test/a", verdict: "good", voter: "b" }],
-    ["not a map", "good"],
-    ["a list", [vote()]],
-  ])("trackVote: rejects %s", async (_label, value) => {
-    await assertFails(updateDoc(server(anon()), { trackVote: value }));
-    await assertFails(updateDoc(server(asUser("mallory")), { trackVote: value }));
+  it("trackVote: an anonymous vote is no longer taken from anyone", async () => {
+    const vote = {
+      url: "https://www.youtube.com/watch?v=abc",
+      verdict: "good",
+      voter: "browser-1",
+      at: "2026-12-20T00:00:00.000Z",
+    };
+    await assertFails(updateDoc(server(anon()), { trackVote: vote }));
+    await assertFails(updateDoc(server(asUser("mallory")), { trackVote: vote }));
   });
 
   it("trackFeedback is the bot's: a client cannot write the counts it shows", async () => {
@@ -444,13 +407,11 @@ describe("servers — type and range bounds on the writable fields", () => {
       rejected: false,
       canUnfit: false,
       label: "",
-      last: null,
     };
     await setDoc(server(admin()), serverDoc({ trackFeedback: { ...forged, up: 1 } }));
     for (const db of [anon(), asUser("mallory")]) {
       await assertFails(updateDoc(server(db), { trackFeedback: forged }));
       await assertFails(updateDoc(server(db), { trackFeedback: null }));
-      await assertFails(updateDoc(server(db), { trackVote: vote(), trackFeedback: forged }));
     }
     expect((await stored()).trackFeedback).toMatchObject({ up: 1 });
   });
@@ -467,16 +428,9 @@ describe("servers — type and range bounds on the writable fields", () => {
         endSessionRequested: true,
         summonRequest: { channelId: VOICE_CHANNEL },
         retriggerCommand: { command: "skip", args: "", triggeredAt: "2026-11-21T00:00:00.000Z" },
-        trackVote: {
-          url: "https://www.youtube.com/watch?v=abc",
-          verdict: "wrong",
-          voter: "someone-else",
-          at: "2026-12-20T00:00:00.000Z",
-        },
       }),
     );
     for (const field of [
-      "trackVote",
       "searchQuery",
       "seekPosition",
       "resetRequested",

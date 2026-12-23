@@ -1,5 +1,5 @@
-"""The catalog on the session dashboard: 👍 / 👎 pressed there (trackVote /
-trackFeedback on the server document), and the growth panel (keywords people
+"""The catalog on the session dashboard: how the playing track stands
+(trackFeedback on the server document), and the growth panel (keywords people
 add, and the status the bot writes back)."""
 
 import asyncio
@@ -10,7 +10,6 @@ import pytest
 from jacky.catalog import Catalog
 from jacky.catalog.grow import Grower
 from jacky.catalog.worker import CatalogWorker
-from jacky.feedback import WEB_VOTE_WINDOW_S, WEB_VOTES_PER_WINDOW, FeedbackHandler
 from jacky.state.grow_keywords import (
     PER_SERVER,
     STATUS_EVERY_S,
@@ -20,7 +19,6 @@ from jacky.state.grow_keywords import (
     accept,
     read_entry,
 )
-from jacky.state.listener import ServerDocListener
 from jacky.state.track_feedback import publish_track_feedback
 from tests.conftest import make_track
 
@@ -33,87 +31,6 @@ def catalog():
     store = Catalog(":memory:")
     yield store
     store.close()
-
-
-def _vote(verdict="good", voter="browser-1", url=URL, **extra):
-    return {"url": url, "verdict": verdict, "voter": voter, "at": "2026-12-20T10:00:00Z",
-            **extra}
-
-
-# ── a vote from the dashboard ────────────────────────────────────────────
-
-
-async def test_a_dashboard_vote_counts_for_the_track_that_is_playing(catalog):
-    handler = FeedbackHandler(catalog)
-    voter, verdict, text = await handler.record_web("123", _vote("wrong"), TRACK)
-    assert (voter, verdict) == ("browser-1", "wrong")
-    # Plain words: the dashboard does not render Discord's markdown.
-    assert "won't be picked for Blueming again" in text and "*" not in text
-    assert await catalog.rejected() == {URL}
-
-
-async def test_a_vote_for_anything_else_is_not_counted(catalog):
-    handler = FeedbackHandler(catalog)
-    other = _vote("wrong", url="https://www.youtube.com/watch?v=someone-elses")
-    _, _, text = await handler.record_web("123", other, TRACK)
-    assert "no longer playing" in text
-    _, _, text = await handler.record_web("123", _vote("wrong"), None)
-    assert "no longer playing" in text
-    assert await catalog.rejected() == set()
-    assert catalog._one("SELECT COUNT(*) FROM signals")[0] == 0
-
-
-@pytest.mark.parametrize("vote", [
-    None, "good", 7, [], {}, {"url": URL}, _vote(verdict="delete"), _vote(voter=""),
-    _vote(voter=None), _vote(url=""), _vote(url=None), _vote(verdict=None),
-    {"url": {"a": 1}, "verdict": "good", "voter": "x"},
-])
-async def test_a_malformed_vote_is_nothing(catalog, vote):
-    assert await FeedbackHandler(catalog).record_web("123", vote, TRACK) is None
-    assert catalog._one("SELECT COUNT(*) FROM signals")[0] == 0
-
-
-async def test_one_browser_counts_once_and_a_dashboard_is_rate_limited(catalog):
-    now = [0.0]
-    handler = FeedbackHandler(catalog, clock=lambda: now[0])
-    await handler.record_web("123", _vote("good"), TRACK)
-    _, _, text = await handler.record_web("123", _vote("good"), TRACK)
-    assert "already" in text
-    assert catalog._one("SELECT up FROM votes WHERE url = ?", URL)["up"] == 1
-    # Made-up voter names do not get past the per-server limit.
-    for n in range(WEB_VOTES_PER_WINDOW + 5):
-        _, _, text = await handler.record_web("123", _vote("good", voter=f"v{n}"), TRACK)
-    assert "Too many votes" in text
-    # Every attempt counts toward the limit, the repeated one included.
-    assert catalog._one("SELECT up FROM votes WHERE url = ?", URL)["up"] == (
-        WEB_VOTES_PER_WINDOW - 1
-    )
-    # Another server's dashboard is not affected, and the limit passes.
-    _, _, text = await handler.record_web("999", _vote("good", voter="z"), TRACK)
-    assert "right track" in text
-    now[0] += WEB_VOTE_WINDOW_S + 1
-    _, _, text = await handler.record_web("123", _vote("good", voter="later"), TRACK)
-    assert "right track" in text
-
-
-async def test_a_dashboard_voter_and_a_discord_user_are_different_people(catalog):
-    await catalog.note_play("123", TRACK)
-    handler = FeedbackHandler(catalog)
-    from jacky.catalog import url_key
-
-    await handler.record(123, 7, "good", url_key(URL))
-    await handler.record_web("123", _vote("good", voter="7"), TRACK)
-    assert catalog._one("SELECT up FROM votes WHERE url = ?", URL)["up"] == 2
-
-
-async def test_doesnt_fit_from_the_dashboard_needs_a_playlist_behind_it(catalog):
-    handler = FeedbackHandler(catalog)
-    _, _, text = await handler.record_web("123", _vote("unfit"), TRACK)
-    assert "wasn't chosen for a playlist" in text
-    await catalog.remember("Blueming", "IU", TRACK)
-    await catalog.serve("123", "t_kpop", "kpop", [URL])
-    _, _, text = await handler.record_web("123", _vote("unfit", voter="b2"), TRACK)
-    assert "“kpop”" in text and await catalog.unfit("t_kpop") == {"blueming|iu"}
 
 
 # ── what the dashboard is told ───────────────────────────────────────────
@@ -129,18 +46,19 @@ async def test_the_dashboard_is_told_where_the_playing_link_stands(service, sid,
     await publish_track_feedback(holder, sid, URL)
     assert service.repo.states[sid]["trackFeedback"] == {
         "url": URL, "up": 0, "down": 0, "rejected": False,
-        "canUnfit": False, "label": "", "last": None,
+        "canUnfit": False, "label": "",
     }
     await catalog.remember("Blueming", "IU", TRACK)
     await catalog.serve(sid, "t_kpop", "kpop", [URL])
-    await catalog.feedback(sid, URL, "wrong")
-    await publish_track_feedback(holder, sid, URL, last={"voter": "b", "verdict": "wrong",
-                                                         "text": "Got it"})
+    await catalog.rate("7", "Ada", sid, TRACK, 1)
+    await catalog.rate("8", "Bob", sid, TRACK, -1)
+    await catalog.correct("8", "Bob", sid, URL, "wrong", True)
+    await publish_track_feedback(holder, sid, URL)
     shown = service.repo.states[sid]["trackFeedback"]
-    assert (shown["down"], shown["rejected"], shown["canUnfit"], shown["label"]) == (
-        1, True, True, "kpop",
-    )
-    assert shown["last"]["text"] == "Got it"
+    # Counts and nothing else: anyone with the session code reads this.
+    assert shown == {
+        "url": URL, "up": 1, "down": 1, "rejected": True, "canUnfit": True, "label": "kpop",
+    }
 
 
 async def test_nothing_is_published_without_a_catalog_or_a_link(service, sid, catalog):
@@ -154,7 +72,7 @@ async def test_a_track_that_starts_is_published_with_its_votes(
     service, sid, guild_id, catalog
 ):
     service.catalog = catalog
-    await catalog.feedback(sid, URL, "good")
+    await catalog.rate("7", "Ada", sid, TRACK, 1)
     track = make_track(title="Blueming", author="IU", url=URL)
     assert await service.start_current_track(guild_id, track, dict(TRACK))
     shown = service.repo.states[sid]["trackFeedback"]
@@ -173,66 +91,7 @@ async def test_a_track_resumed_after_a_restart_keeps_its_buttons(
     await catalog.feedback(sid, URL, "wrong")
     assert await service.resume_track(guild_id, dict(TRACK), position_ms=30_000)
     shown = service.repo.states[sid]["trackFeedback"]
-    assert (shown["url"], shown["down"], shown["rejected"]) == (URL, 1, True)
-
-
-# ── the listener: trackVote in, trackFeedback out ────────────────────────
-
-
-@pytest.fixture
-def listener(service, sid, catalog):
-    service.catalog = catalog
-    service.bot.catalog = catalog
-    service.bot.repo = service.repo
-    service.bot.feedback = FeedbackHandler(catalog)
-    return ServerDocListener(service.bot, service.repo, service, sid)
-
-
-async def test_a_vote_written_by_the_dashboard_is_placed_answered_and_cleared(
-    listener, service, sid, catalog
-):
-    old = {"currentTrack": TRACK, "trackVote": None}
-    new = {"currentTrack": TRACK, "trackVote": _vote("wrong")}
-    await service.repo.update_state(sid, new)
-    await listener._handle_changes(old, new)
-    state = service.repo.states[sid]
-    assert state["trackVote"] is None
-    assert await catalog.rejected() == {URL}
-    shown = state["trackFeedback"]
-    assert (shown["url"], shown["down"], shown["rejected"]) == (URL, 1, True)
-    assert shown["last"]["voter"] == "browser-1" and shown["last"]["verdict"] == "wrong"
-    assert "won't be picked" in shown["last"]["text"]
-
-
-@pytest.mark.parametrize("vote", ["junk", 7, {"verdict": "good"}, {"url": 3, "voter": []}])
-async def test_a_junk_vote_is_cleared_and_changes_nothing(listener, service, sid, catalog, vote):
-    await listener._handle_changes({"currentTrack": TRACK}, {"currentTrack": TRACK,
-                                                              "trackVote": vote})
-    state = service.repo.states[sid]
-    assert state["trackVote"] is None and "trackFeedback" not in state
-    assert catalog._one("SELECT COUNT(*) FROM signals")[0] == 0
-
-
-async def test_a_vote_does_not_swallow_a_command_in_the_same_write(
-    listener, service, sid, monkeypatch
-):
-    seen = []
-
-    async def set_volume(guild_id, volume):
-        seen.append(volume)
-
-    monkeypatch.setattr(service, "set_volume", set_volume)
-    await listener._handle_changes(
-        {"currentTrack": TRACK, "volume": 80},
-        {"currentTrack": TRACK, "volume": 40, "trackVote": _vote("good")},
-    )
-    assert seen == [40]
-
-
-async def test_without_a_catalog_a_vote_is_only_cleared(service, sid):
-    listener = ServerDocListener(service.bot, service.repo, service, sid)
-    await listener._handle_changes({}, {"currentTrack": TRACK, "trackVote": _vote()})
-    assert service.repo.states[sid]["trackVote"] is None
+    assert (shown["url"], shown["down"], shown["rejected"]) == (URL, 0, True)
 
 
 # ── keyword documents ────────────────────────────────────────────────────
@@ -415,8 +274,9 @@ async def test_the_dashboard_is_shown_the_catalog_and_its_schedule(catalog):
     assert await publisher.job() == STATUS_EVERY_S
     [status] = repo.status
     assert (status["songs"], status["playable"], status["grown"]) == (3, 1, 2)
-    assert status["addedLately"] == 3 and len(status["recent"]) == 3
-    assert status["recent"][0] == {"title": "Blueming", "artist": "IU"}
+    # Anyone can read this document, so it names no song.
+    assert status["addedLately"] == 3 and status["recent"] == []
+    assert "Blueming" not in str(status)
     assert status["schedule"] == {
         "keywordsEnabled": True, "intervalHours": 168, "dailySearches": 2,
         "searchesToday": 0, "perServerLimit": PER_SERVER,

@@ -18,7 +18,7 @@ from jacky.catalog import open_catalog
 from jacky.commands.embeds import error_embed, now_playing_embed, success_embed
 from jacky.config import Settings
 from jacky.core.health import build_app, start_health_server
-from jacky.feedback import FeedbackButton, FeedbackHandler, view_for
+from jacky.feedback import FeedbackButton, FeedbackHandler, PlaylistButton, playlist_view, view_for
 from jacky.state.listener import ServerDocListener
 from jacky.state.repository import ServerRepository
 from jacky.state.summon import SummonWatcher
@@ -64,6 +64,7 @@ class ChannelNotifier:
         embed: "discord.Embed | None" = None,
         error: bool = False,
         text_channel_id: str | None = None,
+        playlist: str = "",
     ) -> bool:
         """Post to the guild's session text channel. Returns whether it
         actually posted — callers that exist only to announce need to know,
@@ -102,6 +103,8 @@ class ChannelNotifier:
                     embed = error_embed(text or "")
                 else:
                     embed = success_embed(text or "")
+                if playlist and getattr(self.bot, "feedback", None) is not None:
+                    view = playlist_view(playlist)      # "Good match?" 👍 / 👎
             if view is not None:
                 await channel.send(embed=embed, view=view)
             else:
@@ -127,6 +130,9 @@ class JackyBot(commands.Bot):
         # The track catalog (jacky/catalog). None when no path is set or the
         # file cannot be opened: the bot then looks every song up afresh.
         self.catalog = open_catalog(settings.catalog_path)
+        # The map of its songs, for members (jacky/state/catalog_map.py): set
+        # with the routes that hand it out, kept up by the catalog's worker.
+        self.catalog_map = None
         # What a press of 👍 / 👎 under "Now Playing" is handed to.
         self.feedback = FeedbackHandler(self.catalog) if self.catalog else None
 
@@ -172,7 +178,7 @@ class JackyBot(commands.Bot):
         if getattr(self, "feedback", None) is not None:
             # Registered once, by pattern: a button under a post from before
             # a restart still reaches its handler.
-            self.add_dynamic_items(FeedbackButton)
+            self.add_dynamic_items(FeedbackButton, PlaylistButton)
 
         for ext in EXTENSIONS:
             await self.load_extension(ext)
@@ -217,6 +223,7 @@ class JackyBot(commands.Bot):
             register_auth_routes(
                 health_app, oauth=oauth, token_store=self.token_store,
                 member_gate=member_gate,
+                web_origins=dashboard_origins(self.settings),
             )
             # ONE Announcer, built OUTSIDE the OpenAI guard: a voice-off bot
             # still has a working Post to Discord key. Handed to BOTH the
@@ -246,8 +253,10 @@ class JackyBot(commands.Bot):
                 # curator is the only component that pays for web searches;
                 # the builder is what rations them.
                 from jacky.ai_playlist import AiPlaylistBuilder
+                from jacky.api.catalog_models import RequestParser
                 from jacky.api.playlist_curator import OpenAIPlaylistCurator
                 from jacky.api.request_reader import RequestReader
+                from jacky.api.song_facts import ItunesFacts
 
                 playlist_builder = AiPlaylistBuilder(
                     self.service, self.repo,
@@ -266,9 +275,26 @@ class JackyBot(commands.Bot):
                         self.settings.openai_api_key,
                         self.settings.openai_intent_model,
                     ),
+                    # What the songs must be, read from all the user's words,
+                    # and where their release dates are confirmed.
+                    parser=RequestParser(
+                        self.http_session,
+                        self.settings.openai_api_key,
+                        self.settings.openai_intent_model,
+                    ),
+                    facts=ItunesFacts(self.http_session),
                 )
                 voice_dispatcher = VoiceIntentDispatcher(
                     self.service, self.repo, announcer, playlist_builder
+                )
+            listing = song_map = None
+            if getattr(self, "catalog", None) is not None:
+                from jacky.state.catalog_map import CatalogMap
+                from jacky.state.catalog_tracks import CatalogListing
+
+                listing = CatalogListing(self.catalog)
+                self.catalog_map = song_map = CatalogMap(
+                    self.catalog, self.settings.openai_embedding_model
                 )
             register_control_routes(
                 health_app, bot=self, service=self.service,
@@ -277,6 +303,7 @@ class JackyBot(commands.Bot):
                 voice_dispatcher=voice_dispatcher, announcer=announcer,
                 web_origins=dashboard_origins(self.settings),
                 web_voice_daily_limit=self.settings.web_voice_daily_limit,
+                catalog_listing=listing, catalog_map=song_map,
             )
         self._health_runner = await start_health_server(
             self, self.service, self.settings.health_port, app=health_app
@@ -351,8 +378,6 @@ class JackyBot(commands.Bot):
             )
             jobs["describe"] = enricher.job
         from jacky.state.catalog_jobs import CatalogRunWatcher, JobRuns
-        from jacky.state.catalog_map import CatalogMapPublisher
-        from jacky.state.catalog_tracks import CatalogTracksPublisher
         from jacky.state.grow_keywords import GrowKeywordWatcher, GrowStatusPublisher
 
         grower = Grower(
@@ -371,10 +396,9 @@ class JackyBot(commands.Bot):
             interval_hours=settings.catalog_grow_interval_hours,
         )
         jobs["publish-status"] = publisher.job
-        jobs["publish-tracks"] = CatalogTracksPublisher(self.repo, catalog).job
-        jobs["publish-map"] = CatalogMapPublisher(
-            self.repo, catalog, settings.openai_embedding_model
-        ).job
+        # Only where the dashboard can ask for it: working it out is not free.
+        if getattr(self, "catalog_map", None) is not None:
+            jobs["song-map"] = self.catalog_map.job
         self.catalog_worker = CatalogWorker(jobs)
         self.grow_keywords = GrowKeywordWatcher(
             self, self.repo, grower, self.catalog_worker

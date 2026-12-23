@@ -34,6 +34,9 @@ PLAYBOOK_MESSAGES = {
     "F6": ("🟠 **[F6] Silent playback (position frozen).**\n"
            "Automated: bot restarted — convergence resumes the track at position. "
            "If this repeats: `make restart s=lavalink`."),
+    "F10": ("🟡 **[F10] YouTube is not answering** — every request times out.\n"
+            "Usually passes by itself within the hour; nothing to restart. Until it "
+            "is resolved, searches fail and new AI playlists come out short or empty."),
     "UNKNOWN": ("🟡 **[F?] Canary failing with an unrecognized error.** "
                 "Check `make logs s=lavalink` and add the signature to "
                 "guardian/classify.py + the runbook."),

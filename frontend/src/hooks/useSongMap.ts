@@ -1,71 +1,54 @@
 import { useEffect, useRef, useState } from "react";
-import { collection, doc, getDoc, limit, onSnapshot, orderBy, query } from "firebase/firestore";
+import { collection, limit, onSnapshot, orderBy, query } from "firebase/firestore";
 import { db } from "../firebase";
-import { parsePages } from "../lib/catalogTracks";
-import { parsePlaces, parseRegions, type MapRegion, type SongPlace } from "../lib/songMap";
+import { fetchSongMap, type MemberAccess, type PublishedMap } from "../lib/memberAccess";
 import type { MusicHistoryEntry } from "../types";
 
-export interface PublishedMap {
-  regions: MapRegion[];
-  places: SongPlace[];
-}
+const REFRESH_MS = 2 * 60_000;
+const NOBODY: MemberAccess = { url: "", serverId: "", token: "" };
 
 /**
- * The map of the catalog's songs (catalogTracks/map and its pages), read the
- * way the list is: listen to the index, fetch the pages that changed.
- * `undefined` while loading; `null` when the bot publishes none, or it could
- * not be read whole — half a map would put songs in the wrong company.
+ * The map of the catalog's songs, from the bot itself, asked for the way the
+ * list is (useCatalogTracks). `undefined` while loading; `null` when the bot
+ * has none yet or could not be asked. A map once shown stays through a
+ * failed request; the list, asked for beside it, says what is wrong.
  */
-export function useSongMap(enabled: boolean): PublishedMap | null | undefined {
+export function useSongMap(access: MemberAccess | null): PublishedMap | null | undefined {
+  // Without a sign-in there is nobody to ask as: nothing is fetched.
+  const { url, serverId, token } = access ?? NOBODY;
   const [map, setMap] = useState<PublishedMap | null | undefined>(undefined);
-  const cache = useRef(new Map<string, { hash: string; places: SongPlace[] }>());
+  const tag = useRef("");
 
   useEffect(() => {
-    if (!enabled) return;
-    let latest = 0;
-    const unsubscribe = onSnapshot(
-      doc(db, "catalogTracks", "map"),
-      async (snap) => {
-        const turn = ++latest;
-        const index = snap.exists() ? snap.data() : null;
-        const pages = parsePages(index?.pages);
-        try {
-          await Promise.all(
-            pages.map(async ({ id, hash }) => {
-              if (cache.current.get(id)?.hash === hash) return;
-              const page = await getDoc(doc(db, "catalogTracks", id));
-              cache.current.set(id, { hash, places: parsePlaces(page.data()?.places) });
-            }),
-          );
-        } catch (e) {
-          console.warn("useSongMap: page not read", e);
-          if (turn === latest) setMap(null);
-          return;
-        }
-        if (turn !== latest) return;
-        const places = pages.flatMap(({ id }) => cache.current.get(id)?.places ?? []);
-        setMap(places.length ? { regions: parseRegions(index?.regions), places } : null);
-      },
-      (e) => {
-        console.warn("useSongMap: listen failed", e);
-        setMap(null);
-      },
-    );
-    return () => {
-      latest = -1;
-      unsubscribe();
+    if (!token) return;
+    const abort = new AbortController();
+    const load = async () => {
+      if (document.hidden && tag.current) return;
+      const answer = await fetchSongMap({ url, serverId, token }, tag.current, abort.signal);
+      if (abort.signal.aborted || "unchanged" in answer) return;
+      if ("problem" in answer) {
+        setMap((old) => old ?? null);
+      } else {
+        tag.current = answer.tag;
+        setMap(answer.map.places.length ? answer.map : null);
+      }
     };
-  }, [enabled]);
+    void load();
+    const timer = setInterval(() => void load(), REFRESH_MS);
+    return () => {
+      abort.abort();
+      clearInterval(timer);
+    };
+  }, [url, serverId, token]);
 
   return map;
 }
 
 /** This server's hundred most played songs, live: a play counts at once. */
-export function useTopPlays(serverId: string, enabled: boolean): MusicHistoryEntry[] {
+export function useTopPlays(serverId: string): MusicHistoryEntry[] {
   const [history, setHistory] = useState<MusicHistoryEntry[]>([]);
 
   useEffect(() => {
-    if (!enabled) return;
     return onSnapshot(
       query(
         collection(db, "servers", serverId, "musicHistory"),
@@ -75,7 +58,7 @@ export function useTopPlays(serverId: string, enabled: boolean): MusicHistoryEnt
       (snap) => setHistory(snap.docs.map((d) => ({ ...d.data(), id: d.id }) as MusicHistoryEntry)),
       (e) => console.warn("useTopPlays: listen failed", e),
     );
-  }, [serverId, enabled]);
+  }, [serverId]);
 
   return history;
 }

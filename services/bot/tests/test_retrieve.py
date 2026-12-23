@@ -258,11 +258,12 @@ def _picks(*numbers, note="Picked."):
 async def test_the_picker_shows_the_request_the_criteria_and_numbered_songs():
     http = _Http(_picks(2, 1))
     shortlist = [{"title": "A", "artist": "X"}, {"title": "B", "artist": "Y", "year": 2026}]
-    picks, note = await PlaylistPicker(http, "sk", "mini").pick(
+    picks, note, model = await PlaylistPicker(http, "sk", "mini").pick(
         topic="new kpop", prompt="play new kpop", criteria=["released in 2026"],
         shortlist=shortlist, want=2,
     )
     assert picks == [(1, "r2"), (0, "r1")] and note == "Picked."
+    assert model == "mini"
     user = http.calls[0][2]["json"]["messages"][1]["content"]
     assert "1. X - A\n2. Y - B (2026)" in user and "- released in 2026" in user
     assert "Choose up to 2 songs." in user
@@ -270,11 +271,11 @@ async def test_the_picker_shows_the_request_the_criteria_and_numbered_songs():
 
 async def test_a_refused_tier_model_falls_back_to_the_default():
     http = _Http(_Resp(404), _picks(1))
-    picks, _ = await PlaylistPicker(http, "sk", "mini").pick(
+    picks, _, model = await PlaylistPicker(http, "sk", "mini").pick(
         topic="t", prompt="", criteria=[], shortlist=[{"title": "A", "artist": "X"}],
         want=1, model="big",
     )
-    assert picks == [(0, "r1")]
+    assert picks == [(0, "r1")] and model == "mini"
     assert [c[2]["json"]["model"] for c in http.calls] == ["big", "mini"]
     # An outage is not a refusal: no second call is made for it.
     http = _Http(_Resp(500))
@@ -316,7 +317,7 @@ class FakePicker:
         if self.error:
             raise self.error
         take = want if self.take is None else min(self.take, want)
-        return [(i, f"fits #{i}") for i in range(min(take, len(shortlist)))], "Chosen by fit."
+        return [(i, f"fits #{i}") for i in range(min(take, len(shortlist)))], "Chosen by fit.", "mini"
 
 
 class FakeEmbedder:
@@ -631,7 +632,10 @@ async def test_no_answer_from_the_catalog_means_a_search_as_before(
 async def test_a_thorough_request_always_searches(builder, service, sid, guild_id):
     builder.librarian.answer = _answer([1, 2, 3, 4, 5, 6, 7])
     await builder.build(guild_id, _create(effort="thorough"))
-    assert builder.librarian.calls == [] and len(builder.curator.calls) == 1
+    # The catalog may give half of it; the rest is a real search's.
+    assert len(builder.curator.calls) == 1
+    numbers = [int(t["title"].split()[1]) for t in _saved(service.repo, sid)["tracks"]]
+    assert len(numbers) == 5 and sum(n < 200 for n in numbers) == 2
 
 
 async def test_a_topic_with_a_fresh_pool_is_served_from_it_not_the_catalog(

@@ -1,7 +1,9 @@
+/* First, or it is dropped: once Tailwind's import is expanded into rules, no
+   @import may follow it. */
+@import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600&family=Barlow:wght@400;500;600;700&family=Yellowtail&family=Noto+Sans+KR:wght@400;600&family=Noto+Sans+JP:wght@400;600&family=JetBrains+Mono:wght@400;500&display=swap');
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600&family=Barlow:wght@400;500;600;700&family=Yellowtail&family=Noto+Sans+KR:wght@400;600&family=Noto+Sans+JP:wght@400;600&family=JetBrains+Mono:wght@400;500&display=swap');
 @import "./components/jukebox/jukebox.css";
 
 @custom-variant dark (&:is(.dark *));
@@ -191,14 +193,19 @@
 .dream-land { animation: dream-land 0.4s cubic-bezier(0.2, 0.9, 0.3, 1.2) both; }
 .dream-rise { animation: dream-rise 0.35s ease-out both; }
 .dream-bob { animation: dream-bob 3.2s ease-in-out var(--dream-delay, 0s) infinite; }
-/* The cursor after the model's words while it is still writing. */
-/* Reduced motion: nothing drifts, bobs or scales. State still changes — a
+/* "Being worked on": the one thing here that must always be seen to move. */
+@keyframes dream-spin { to { transform: rotate(360deg); } }
+@keyframes dream-breathe { 50% { opacity: 0.25; } }
+.dream-spin { animation: dream-spin 0.9s linear infinite; }
+/* Reduced motion: nothing drifts, bobs, turns or scales. State still changes — a
    decided candidate simply disappears and a pick simply appears. */
 @media (prefers-reduced-motion: reduce) {
   .dream-drift, .dream-in, .dream-think, .dream-land, .dream-rise, .dream-bob {
     animation: none;
   }
   .dream-pop { animation: none; opacity: 0; }
+  /* A still spinner reads as "stuck": it fades in and out instead. */
+  .dream-spin { animation: dream-breathe 1.6s ease-in-out infinite; }
 }
 
 /* ── AI Listen button (components/VoiceListen.tsx) ─────────────────────────

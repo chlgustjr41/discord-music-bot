@@ -21,7 +21,7 @@ Plugin source: `streamdeck-plugin/` · Bot API: `services/bot/src/jacky/api/cont
      (only `/control/*` is forwarded — `/health` stays private); service
      `http://bot:8080` (HTTP — TLS terminates at Cloudflare).
 3. **Enable the sidecar** — uncomment `COMPOSE_PROFILES=control` in `deploy/.env`.
-4. Redeploy the stack (`make up` on the VM). `docker compose ps` should show
+4. Redeploy the stack (`make up` on the host). `docker compose ps` should show
    `cloudflared` running; its logs print `Registered tunnel connection`.
 
 ### Failure signature: empty/missing tunnel token
@@ -167,13 +167,16 @@ Once signed in, their authentication persists across restarts and key changes.
   - Works in every Voice-key language. Set the key's language to Korean and
     the request is transcribed in Korean, searched in Korean sources, and the
     playlist is named in Korean.
-  - Songs are pooled per topic, so asking for the same topic again is usually
-    free and draws the songs you have heard least. A pool is topped up with a
-    fresh search when it is a week old, after three playlists, or when it is
-    too small for the size asked for.
+  - Asking again in the same words is usually free and draws the songs you
+    have heard least; that list is topped up with a fresh search when it is a
+    week old, after three playlists, or when it is too small. A request about
+    time ("the last six months", "recent", "2010s") is always searched anew.
+  - Every song is checked against what you said — release date, artists,
+    female or male performers, language — and replaced when it fails. If too
+    few fit, the playlist is still made, and says it came out short and why.
   - **Cost and limits:** about $0.01–0.02 per web search, capped by
     `AI_PLAYLIST_DAILY_SEARCHES` (default 20 per server per day). When the cap
-    is reached, topics that already have a pool still work. One build runs
+    is reached, requests that already have a list still work, and the song catalog is used. One build runs
     per server at a time. `OPENAI_PLAYLIST_MODEL` picks the model (default
     `gpt-4o-mini`).
 
@@ -269,8 +272,9 @@ Once signed in, their authentication persists across restarts and key changes.
   opened read as speech nobody understood.
 - Voice commands appear in the dashboard's Command History with a Voice badge,
   showing both what was heard and the action it ran — one row per action, all
-  carrying the same utterance. **Transcripts are stored in Firestore** and
-  readable by anyone with the session dashboard; the audio itself is never
+  carrying the same utterance. **Transcripts are stored in Firestore**, where
+  no client can read them, and are shown to members of the Discord server
+  who sign in on the dashboard; the audio itself is never
   written to disk on either the plugin or the server, and the transcript is
   never written to container logs.
 - **The same voice commands from the dashboard.** The session dashboard has
@@ -366,7 +370,7 @@ Once signed in, their authentication persists across restarts and key changes.
   no live session it opens the site's entry page and flashes ⚠. The session
   code is read fresh on every press, so it always points at the current
   session.
-- Token revocation: run `j!unlink` in any activated server to revoke all your Stream Deck sign-ins (one command, all devices). Sign in again anytime. Env changes (`make up`) still apply for new deployments.
+- Token revocation: run `j!unlink` in any activated server to revoke all your sign-ins, Stream Deck and dashboard (one command, all devices). Sign in again anytime. Env changes (`make up`) still apply for new deployments.
 
 ## Known limitations / follow-ups
 

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import {
   collection,
   deleteDoc,
@@ -21,19 +21,35 @@ import {
 } from "@/components/ui/collapsible";
 import { ResizableList } from "./ResizableList";
 import { AiBuildRecord } from "./AiBuildRecord";
+import { PlaylistRating } from "./PlaylistRating";
+import { fetchRatings, useMemberLogin } from "../lib/memberAccess";
 import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  AlertTriangle,
   Sparkles,
   Trash2,
   ChevronDown,
   ChevronRight,
   Music,
   ListPlus,
+  Maximize2,
   Replace,
   ScrollText,
+  X,
 } from "lucide-react";
 
 interface Props {
   serverId: string;
+  /** The bot's members-only address; null when it has no Discord sign-in,
+   *  and playlists then cannot be rated here. */
+  membersUrl?: string | null;
 }
 
 // What the playlist was built from, as the row's subtitle. `topic` is the
@@ -79,6 +95,8 @@ interface RowProps {
   playlist: AiPlaylist;
   onLoad: (p: AiPlaylist, mode: "add" | "replace") => void;
   onDelete: (name: string) => void;
+  /** Its 👍 / 👎; null when they cannot be given here. */
+  rating: ReactNode;
 }
 
 // Icon-only actions get a 44px target and a visible focus ring.
@@ -91,13 +109,18 @@ const ACTION =
  * search, play history…) is part of that record and is shown when it is
  * opened, not on the row.
  */
-function AiPlaylistRow({ playlist: p, onLoad, onDelete }: RowProps) {
+function AiPlaylistRow({ playlist: p, onLoad, onDelete, rating }: RowProps) {
   const [tracksOpen, setTracksOpen] = useState(false);
   const [recordOpen, setRecordOpen] = useState(false);
+  const [fullScreen, setFullScreen] = useState(false);
   const tracksId = useId();
   const recordId = useId();
   const tracks = p.tracks ?? [];
-  const meta = [`${tracks.length} tracks`, describeSource(p), formatCreated(p.createdAt)].filter(
+  // Saved short on purpose: too few songs met the request. Said on the row,
+  // not only in the record, so nobody takes it for the full list.
+  const short = Boolean(p.shortfall) && tracks.length < (p.requestedCount ?? 0);
+  const count = short ? `${tracks.length} of ${p.requestedCount} tracks` : `${tracks.length} tracks`;
+  const meta = [count, describeSource(p), formatCreated(p.createdAt)].filter(
     Boolean,
   );
 
@@ -121,6 +144,15 @@ function AiPlaylistRow({ playlist: p, onLoad, onDelete }: RowProps) {
               <span className="text-sm font-medium">{p.name}</span>
               <span className="ml-2 text-xs text-muted-foreground">{meta.join(" · ")}</span>
             </span>
+            {short && (
+              <span className="flex items-start gap-1 text-xs text-foreground">
+                <AlertTriangle
+                  aria-hidden="true"
+                  className="mt-0.5 h-3 w-3 shrink-0 text-chart-3"
+                />
+                <span>Came out short. {p.shortfall}</span>
+              </span>
+            )}
           </span>
         </button>
         <div className="flex gap-1">
@@ -169,16 +201,66 @@ function AiPlaylistRow({ playlist: p, onLoad, onDelete }: RowProps) {
         </div>
       </div>
 
+      {rating && <div className="mb-1 ml-8 mr-2">{rating}</div>}
+
       <div id={recordId} hidden={!recordOpen} className="ml-8 mr-2 mb-2">
         {recordOpen && (
           <div className="rounded-md border border-border bg-muted/30 p-3">
-            <p className="mb-2 font-heading text-sm">How it was made</p>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <p className="font-heading text-sm">How it was made</p>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-11 gap-1.5"
+                aria-label={`Show how ${p.name} was made in full screen`}
+                onClick={() => setFullScreen(true)}
+              >
+                <Maximize2 aria-hidden="true" className="h-3.5 w-3.5" />
+                Full screen
+              </Button>
+            </div>
             <ResizableList defaultHeight={260} minHeight={100} maxHeight={520}>
               <AiBuildRecord playlist={p} />
             </ResizableList>
           </div>
         )}
       </div>
+
+      <Dialog open={fullScreen} onOpenChange={setFullScreen}>
+        <DialogContent
+          showCloseButton={false}
+          className="flex h-dvh w-screen max-w-none flex-col gap-0 rounded-none p-0 sm:max-w-none"
+        >
+          <DialogHeader className="shrink-0 flex-row items-start gap-3 border-b border-border px-4 py-3 sm:px-6">
+            <div className="min-w-0 flex-1">
+              <DialogTitle className="text-lg leading-snug [overflow-wrap:anywhere]">
+                How “{p.name}” was made
+              </DialogTitle>
+              <DialogDescription className="[overflow-wrap:anywhere]">
+                {meta.join(" · ")}
+              </DialogDescription>
+            </div>
+            <DialogClose
+              render={
+                <Button variant="ghost" className="size-11 shrink-0" aria-label="Exit full screen" />
+              }
+            >
+              <X aria-hidden="true" className="h-5 w-5" />
+            </DialogClose>
+          </DialogHeader>
+          <div
+            role="region"
+            aria-label="The record"
+            tabIndex={0}
+            className="min-h-0 flex-1 overflow-y-auto px-4 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent sm:px-6"
+          >
+            <div className="mx-auto max-w-4xl space-y-5">
+              {rating}
+              <AiBuildRecord playlist={p} large />
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <div id={tracksId} hidden={!tracksOpen}>
         {tracksOpen && (
@@ -227,10 +309,34 @@ function AiPlaylistRow({ playlist: p, onLoad, onDelete }: RowProps) {
  * one again or delete it. They are never edited here: Firestore rules let a
  * client read and delete an AI playlist, not write one.
  */
-export function AiPlaylists({ serverId }: Props) {
+export function AiPlaylists({ serverId, membersUrl = null }: Props) {
   const [expanded, setExpanded] = useState(false);
   const [playlists, setPlaylists] = useState<AiPlaylist[]>([]);
   const [actionMsg, setActionMsg] = useState("");
+  // What the person signed in here said about each, by `ratingKey`.
+  const token = useMemberLogin().login?.token ?? "";
+  const [held, setHeld] = useState<{ token: string; mine: Record<string, number> } | null>(null);
+  const mine = held && held.token === token ? held.mine : {};
+
+  useEffect(() => {
+    if (!expanded || !membersUrl || !token) return;
+    const abort = new AbortController();
+    void fetchRatings({ url: membersUrl, serverId, token }, "", abort.signal).then((said) => {
+      if (abort.signal.aborted || "problem" in said) return;
+      // A press made meanwhile is newer than this answer.
+      setHeld((was) => ({
+        token,
+        mine: { ...said.playlists, ...(was?.token === token ? was.mine : {}) },
+      }));
+    });
+    return () => abort.abort();
+  }, [expanded, membersUrl, serverId, token]);
+
+  const rated = (by: string, key: string, value: number) =>
+    setHeld((was) => ({
+      token: by,
+      mine: { ...(was?.token === by ? was.mine : {}), [key]: value },
+    }));
 
   // Subscribed while collapsed too: the badge is how a user who just spoke
   // the command sees that the playlist arrived.
@@ -324,6 +430,17 @@ export function AiPlaylists({ serverId }: Props) {
                     playlist={p}
                     onLoad={loadPlaylist}
                     onDelete={deletePlaylist}
+                    rating={
+                      membersUrl && (
+                        <PlaylistRating
+                          playlist={p}
+                          serverId={serverId}
+                          membersUrl={membersUrl}
+                          value={mine[p.ratingKey ?? ""] ?? 0}
+                          onRated={rated}
+                        />
+                      )
+                    }
                   />
                 ))}
               </ul>

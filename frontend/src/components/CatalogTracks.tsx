@@ -1,7 +1,8 @@
 import { useId, useMemo, useState } from "react";
-import type { CatalogTracksState } from "../hooks/useCatalog";
+import { useCatalogTracks, type CatalogTracksState } from "../hooks/useCatalog";
 import { safeArtworkUrl } from "../lib/artwork";
 import { sinceTime } from "../lib/catalog";
+import { PROBLEMS, type MemberAccess } from "../lib/memberAccess";
 import {
   TRACK_FILTERS,
   factsText,
@@ -13,6 +14,8 @@ import {
   type TrackFilter,
 } from "../lib/catalogTracks";
 import type { CatalogTrack } from "../types";
+import { MembersOnly, SectionStatus } from "./MembersOnly";
+import { SongMap } from "./SongMap";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -21,24 +24,73 @@ import { Music, Sprout, User } from "lucide-react";
 const PAGE = 50;
 
 interface Props {
-  /** The songs (useCatalogTracks), shared with the map. */
-  catalog: CatalogTracksState;
+  /** The bot's members-only address; null when it has none. */
+  membersUrl: string | null;
+  serverId: string;
+  /** How many songs the catalog holds: when it changes, the list has too. */
+  songs: number;
   /** Epoch seconds, kept fresh by the panel. */
   now: number;
-  /** The newest songs, by name only: shown when the bot publishes no list. */
-  fallback: { title: string; artist: string }[];
+  /** The link of the song playing now: marked on the map. */
+  playingUrl?: string;
 }
 
-/** Every song in the catalog, with what the bot knows about it. */
-export function CatalogTracks({ catalog, now, fallback }: Props) {
-  const { tracks, total, incomplete } = catalog;
+/** Every song in the catalog, with what the bot knows about it, and the map
+ *  of them. */
+export function CatalogTracks({ membersUrl, serverId, songs, now, playingUrl }: Props) {
+  const id = useId();
+  return (
+    <section aria-labelledby={`${id}-songs`} className="space-y-2">
+      <p id={`${id}-songs`} className="font-medium">
+        Songs in the catalog
+      </p>
+      <MembersOnly url={membersUrl} serverId={serverId} what="the songs">
+        {(access) => (
+          <Songs
+            access={access}
+            songs={songs}
+            now={now}
+            playingUrl={playingUrl}
+            labelledBy={`${id}-songs`}
+          />
+        )}
+      </MembersOnly>
+    </section>
+  );
+}
+
+interface SongsProps extends Pick<Props, "songs" | "now" | "playingUrl"> {
+  access: MemberAccess;
+  labelledBy: string;
+}
+
+function Songs({ access, songs, now, playingUrl, labelledBy }: SongsProps) {
+  const { tracks, total, problem } = useCatalogTracks(access, songs);
+  // Someone who has left the server stops seeing songs from before, too.
+  if (problem === "not-a-member" || tracks === undefined) {
+    return <SectionStatus problem={problem} />;
+  }
+  return (
+    <>
+      <SongList tracks={tracks} total={total} problem={problem} now={now} labelledBy={labelledBy} />
+      <SongMap access={access} tracks={tracks} playingUrl={playingUrl} />
+    </>
+  );
+}
+
+interface SongListProps extends CatalogTracksState {
+  tracks: CatalogTrack[];
+  now: number;
+  labelledBy: string;
+}
+
+function SongList({ tracks, total, problem, now, labelledBy }: SongListProps) {
   const [filter, setFilter] = useState<TrackFilter>("all");
   const [search, setSearch] = useState("");
   const [shown, setShown] = useState(PAGE);
-  const id = useId();
 
   const found = useMemo(
-    () => (tracks ?? []).filter((t) => matchesSearch(t, search)),
+    () => tracks.filter((t) => matchesSearch(t, search)),
     [tracks, search],
   );
   const listed = useMemo(
@@ -46,33 +98,8 @@ export function CatalogTracks({ catalog, now, fallback }: Props) {
     [found, filter, now],
   );
 
-  if (tracks === undefined) {
-    return <p className="text-muted-foreground">Loading songs…</p>;
-  }
-  if (tracks === null) {
-    if (fallback.length === 0) return null;
-    return (
-      <section aria-labelledby={`${id}-recent`} className="space-y-1">
-        <p id={`${id}-recent`} className="font-medium">
-          Recently added
-        </p>
-        <ul aria-labelledby={`${id}-recent`} className="space-y-0.5 text-xs">
-          {fallback.map((song, i) => (
-            <li key={i} className="truncate">
-              {song.title}
-              {song.artist && <span className="text-muted-foreground"> — {song.artist}</span>}
-            </li>
-          ))}
-        </ul>
-      </section>
-    );
-  }
-
   return (
-    <section aria-labelledby={`${id}-songs`} className="space-y-2">
-      <p id={`${id}-songs`} className="font-medium">
-        Songs in the catalog
-      </p>
+    <>
       <div role="group" aria-label="Show" className="flex flex-wrap gap-2">
         {TRACK_FILTERS.map(({ id: key, label }) => (
           <Button
@@ -114,7 +141,7 @@ export function CatalogTracks({ catalog, now, fallback }: Props) {
           aria-label="Song list"
           className="max-h-112 overflow-y-auto rounded-lg border focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
         >
-          <ul aria-labelledby={`${id}-songs`} className="divide-y">
+          <ul aria-labelledby={labelledBy} className="divide-y">
             {listed.slice(0, shown).map((track) => (
               <TrackRow key={track.id} track={track} now={now} />
             ))}
@@ -133,14 +160,14 @@ export function CatalogTracks({ catalog, now, fallback }: Props) {
           )}
         </div>
       )}
-      {(incomplete || total > tracks.length) && (
+      {(problem || total > tracks.length) && (
         <p className="text-xs text-muted-foreground">
-          {incomplete
-            ? "Some songs could not be loaded. Close and open this panel to try again."
+          {problem
+            ? PROBLEMS[problem]
             : `Only the newest ${tracks.length.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} songs are listed.`}
         </p>
       )}
-    </section>
+    </>
   );
 }
 

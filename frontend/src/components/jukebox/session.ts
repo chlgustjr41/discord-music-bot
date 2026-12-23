@@ -4,14 +4,16 @@ import {
   setDoc, updateDoc,
 } from "firebase/firestore";
 import { db } from "../../firebase";
-import { useCatalogTracks } from "../../hooks/useCatalog";
+import { useCatalogStatus, useCatalogTracks } from "../../hooks/useCatalog";
 import { useSongMap, useTopPlays } from "../../hooks/useSongMap";
 import { getIdentityName, useIdentity } from "../../lib/identity";
 import { cap, elapsedOf, many, moved, queueKeys, shuffled, without } from "../../lib/jukebox";
 import { land as landOf, tones as tonesOf, type Land } from "../../lib/mapBorders";
+import { safeMembersUrl, useMemberLogin, type MemberAccess, type MemberProblem } from "../../lib/memberAccess";
 import { addTracksToQueue, bumpMemberStat } from "../../lib/social";
 import { joinSongs, playsOf, predictSongs, type Lit, type MapRegion, type MapSong } from "../../lib/songMap";
-import type { CatalogTrack, CurrentTrack, MusicHistoryEntry, ServerState, Track } from "../../types";
+import type { LogEntry } from "../../hooks/useActivityToasts";
+import type { CatalogStatus, CatalogTrack, CurrentTrack, MusicHistoryEntry, ServerState, Track } from "../../types";
 import type { DiscSong } from "./Disc";
 
 /** A song as the dashboard shows it, wherever it came from. */
@@ -71,6 +73,19 @@ export interface Jukebox {
   connected: boolean;
   resetting: boolean;
 
+  /** Where the bot serves what only members may see; null when it has no Discord sign-in. */
+  membersUrl: string | null;
+  /** Who is asking, once signed in to Discord. The songs, the map, commands and ratings need it. */
+  access: MemberAccess | null;
+  /** Why the songs could not be fetched, when they could not. */
+  problem: MemberProblem | null;
+  /** What the bot's catalog holds; null when this bot has none. */
+  catalog: CatalogStatus | null | undefined;
+  /** Every song of the catalog, newest first; undefined until fetched. */
+  tracks: CatalogTrack[] | undefined;
+  /** What happened on this page since it was opened. */
+  log: LogEntry[];
+
   /** The songs on the map, with their tracks. Empty until it has loaded. */
   songs: MapSong[];
   regions: MapRegion[];
@@ -79,7 +94,7 @@ export interface Jukebox {
   /** The colour (0 … 4) of an area; -1 for none. */
   toneOf: (region: number) => number;
   land: Land | null;
-  /** The catalog has answered: loaded, or the bot has none. */
+  /** The songs have answered (or cannot be asked for): nothing more is coming. */
   mapReady: boolean;
   find: (track: Loose) => number;
   songOf: (track: Loose) => Song;
@@ -156,16 +171,25 @@ interface Wiring {
   sessionCode: string;
   state: ServerState;
   resetting: boolean;
+  log: LogEntry[];
   go: Jukebox["go"];
   edit: Jukebox["edit"];
 }
 
 /** Everything the dashboard's parts share: the data, and what can be done. */
-export function useSession({ serverId, sessionCode, state, resetting, go, edit }: Wiring): Jukebox {
+export function useSession({ serverId, sessionCode, state, resetting, log, go, edit }: Wiring): Jukebox {
   const me = useIdentity().name;
-  const { tracks } = useCatalogTracks(true);
-  const map = useSongMap(true);
-  const top = useTopPlays(serverId, true);
+  const membersUrl = safeMembersUrl(state.membersUrl);
+  const { login } = useMemberLogin();
+  const token = login?.token;
+  const access = useMemo<MemberAccess | null>(
+    () => (membersUrl && token ? { url: membersUrl, serverId, token } : null),
+    [membersUrl, serverId, token],
+  );
+  const catalog = useCatalogStatus(true);
+  const { tracks, problem } = useCatalogTracks(access, catalog?.songs ?? 0);
+  const map = useSongMap(access);
+  const top = useTopPlays(serverId);
   const recent = useRecentPlays(serverId);
   const [toast, setToast] = useState<Toast | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -418,7 +442,8 @@ export function useSession({ serverId, sessionCode, state, resetting, go, edit }
 
   return {
     serverId, sessionCode, state, me, connected: !!state.voiceChannelId, resetting,
-    songs, regions, areas, toneOf, land, mapReady: map !== undefined && tracks !== undefined,
+    membersUrl, access, problem, catalog, tracks, log,
+    songs, regions, areas, toneOf, land, mapReady: !access || !!problem || (map !== undefined && tracks !== undefined),
     find, songOf, songAt, top, recent, plays, likely, keys, toast, say, hideToast,
     add, addTracks, replace, remove, move, shuffle, clear, playNow, playNext,
     toggle, skip, loop, seek, setVolume, announce, go, edit,

@@ -1,9 +1,9 @@
 # Operator Runbook
 
-Guardian alerts carry a playbook ID (F1–F9). Find the ID below; run exactly
-what it says. All commands run on the VM from the repo root.
+Guardian alerts carry a playbook ID (F1–F10). Find the ID below; run exactly
+what it says. All commands run on the host from the repo root.
 
-> **Status:** v2 is PRODUCTION (cut over 2026-07-04). Alerts carry playbook
+> **Status:** v2 is in production, on the home NAS since 2026-11-29. Alerts carry playbook
 > IDs; automated responses run as described per ID. Live system state and
 > known degradations: [../STATUS.md](../STATUS.md).
 
@@ -11,6 +11,11 @@ what it says. All commands run on the VM from the repo root.
 > silence after a few seconds means no match) and starts from the last 100
 > lines. To search further back without following:
 > `docker compose -f deploy/docker-compose.yml --env-file deploy/.env logs --tail=1000 <svc> | grep -i <pattern>`
+
+> **`make restart` does not re-read `deploy/.env`.** After changing a value
+> there, run `make up`, which recreates the services it affects. Without
+> `make` (the NAS has none), use the raw command each target runs, listed in
+> the `Makefile`.
 
 ## Playbook index
 
@@ -25,6 +30,7 @@ what it says. All commands run on the VM from the repo root.
 | F7 | Host down / Docker dead | External heartbeat monitor that alerts when pings stop | External email/DM | Yes |
 | F8 | Firestore unreachable | Bot + guardian error rates | Continue from in-memory cache; queue writes, flush on recovery; alert if sustained | No |
 | F9 | Alert channel broken | Weekly guardian heartbeat message | — | Missing heartbeat noticed by operator |
+| F10 | YouTube not answering (slow, or throttling this address) | Canary: every YouTube client timed out | Alert only; "resolved" when it answers again | No |
 
 ## F1 — poToken stale or rejected
 
@@ -34,7 +40,7 @@ detection. Triggered token-minter; re-probing in 2 min.`
 **Confirm:** `make logs s=lavalink | grep -i "sign in to confirm"` shows
 bot-detection errors on track loads.
 
-**Fix:** normally none — the guardian (M4) triggers an immediate token-minter
+**Fix:** normally none — the guardian triggers an immediate token-minter
 run and re-probes. If the alert repeats:
 1. `make restart s=token-minter` — the minter mints immediately at startup and pushes to Lavalink at runtime (no Lavalink restart needed)
 2. `make restart s=lavalink` — only if the push failed; reloads tokens from the shared volume at cold start
@@ -71,15 +77,18 @@ sign-in-gated tracks fail.
 
 **Alert looks like:** `[F3] Signature extraction failing — youtube-source
 vX.Y.Z is stale. Bump YOUTUBE_PLUGIN_VERSION in deploy/.env and restart
-lavalink.` (The daily release watcher usually warns before breakage.)
+lavalink.` (Follow the steps below, not the alert's "restart". The daily release watcher usually warns before breakage.)
 
 **Confirm:** `make logs s=lavalink | grep -iE "cipher|signature"` shows
 extraction/decipher errors on every load.
 
 **Fix (~2 min):**
 1. Find the latest release at github.com/lavalink-devs/youtube-source/releases
-2. Edit `YOUTUBE_PLUGIN_VERSION` in `deploy/.env` (the only place the version lives)
-3. `make restart s=lavalink` — the entrypoint re-renders `application.yml` from the template, so config and jar cannot drift
+   — or, when no release works yet, a commit of its `master` that has a snapshot build
+2. In `deploy/.env` (the only place the version lives) set `YOUTUBE_PLUGIN_VERSION`
+   **and** `YOUTUBE_PLUGIN_SHA256`, the jar's checksum. With the old checksum
+   Lavalink refuses to start; `deploy/.env.example` says where to get it
+3. `make up` (a restart would keep the old values) — the entrypoint re-renders `application.yml` from the template, so config and jar cannot drift
 4. Verify: play a test track; canary passes on the next probe
 
 **While pending:** all YouTube loads fail; no auth layer helps against a
@@ -114,9 +123,9 @@ container limit is 1 GB (512 MB heap plus native memory) — and inspect
 your dev machine too** — if it fails there as well, the Maven repo is down
 globally and nothing on the host will fix it. This happened on 2026-08-09.
 
-**Fix:** switch to local-jar mode, which sources the jar from GitHub
-releases instead. In `deploy/.env`, set `YOUTUBE_PLUGIN_VERSION` to a
-**release tag** (GitHub has no snapshot builds) and set
+**Fix:** use a release in local-jar mode, which sources the jar from GitHub
+instead (a snapshot commit is always fetched from maven). In `deploy/.env`, set `YOUTUBE_PLUGIN_VERSION` to a
+**release tag** and set
 `YOUTUBE_PLUGIN_SHA256` to that jar's checksum, then `make up`. The
 entrypoint downloads, verifies, and fails closed on mismatch.
 
@@ -197,7 +206,7 @@ UNAVAILABLE/deadline-exceeded errors; check status.cloud.google.com for a
 Firestore incident.
 
 **Fix:** normally none — the bot continues from its in-memory cache and
-flushes queued writes when Firestore recovers (lands with the M3 bot). If
+flushes queued writes when Firestore recovers. If
 sustained beyond a GCP incident window:
 1. `make restart s=bot` after connectivity returns to force a clean state rebuild
 2. Verify: writes flush and the alert clears on the next probe
@@ -217,5 +226,26 @@ recommended).
 **Fix:**
 1. Re-create the webhook in the Discord admin channel (Server Settings → Integrations → Webhooks)
 2. Update `ALERT_WEBHOOK_URL` in `deploy/.env`
-3. `make restart s=guardian`
+3. `make up` (a restart would keep the old address)
 4. Verify: guardian posts its startup/heartbeat message to the channel
+
+## F10 — YouTube not answering
+
+**Alert looks like:** `[F10] YouTube is not answering — every request times
+out.`
+
+**Confirm:** `make logs s=lavalink | grep "timed out"` shows
+`Client [...] failed: java.net.SocketTimeoutException: Read timed out` for
+every client. Ordinary YouTube pages may still load normally from the host:
+it is the interface the plugin uses that is slow. Seen on 2026-12-22, for 14
+minutes, right after a burst of about 40 searches in a minute; throttling is
+the likely cause, not a proven one.
+
+**Fix:** normally none — wait for `[F10 resolved]`. Restarting Lavalink does
+not help and interrupts playback. If it lasts more than about an hour:
+1. Check the host's own connection to YouTube (`curl -sI https://www.youtube.com`)
+2. Look for a newer youtube-source release, as for F3
+
+**Impact while pending:** searches fail with "YouTube isn't answering", and
+an AI playlist stops after a few failed lookups and says so. Songs whose
+lookup failed are not remembered as missing.

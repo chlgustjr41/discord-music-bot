@@ -10,14 +10,23 @@ Three sources (voice_actions.PLAYLIST_SOURCES):
 - taste — the same, with the server's play history given to the model as a
   taste signal. Titles and artists only: never who requested a track.
 
-WHAT KEEPS THIS CHEAP is the topic pool, not the prompt. One paid search
-fetches far more candidates than one playlist needs; they are kept per topic
-and later requests draw from them for free. So that a topic does not go
-stale, a pool is REFRESHED — and the new candidates merged in, the model
-having been told what it already suggested — when it is old, when it has been
-drawn from a few times, or when it is too small for the count asked for.
-Within a pool, the least-served songs are drawn first, so two playlists on
-one topic overlap as little as the pool allows.
+THE REQUEST IS EVERYTHING THE USER SAID, not the short topic made from it. It
+is read once into conditions (_Brief: when, who, which language …), and
+those are used by every step after: the catalog is asked for them, the web
+search is told them, and each song is checked against them in code as it is
+drawn (playlist_guard.py). A song that fails is replaced by the next
+candidate. When there are not enough, songs held back and then one more
+search are tried — and then the playlist is saved SHORT, saying by how much
+and why. Too few songs is a result, not an error.
+
+WHAT KEEPS THIS CHEAP is the pool. One paid search fetches far more
+candidates than one playlist needs; they are kept, and the SAME request —
+the same words and conditions, never merely the same topic — draws from them
+for free. A pool is REFRESHED, the new candidates merged in, when it is old,
+when it has been drawn from a few times, or when it is too small for the
+count asked for; the least-served songs are drawn first. A request about
+time (a period, "recent", the charts) has no pool at all: it is searched for
+every time, and nothing an earlier search found is mixed in.
 
 Building takes longer than a key press may wait (a web search plus dozens of
 YouTube lookups), so `start` returns at once and the result is announced in
@@ -52,12 +61,15 @@ is this module's rules. Nothing in the record is invented after the fact.
 """
 
 import asyncio
+import contextlib
 import dataclasses
 import datetime
 import logging
 import random
+import re
+import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from jacky.api.catalog_models import ModelError
@@ -67,10 +79,21 @@ from jacky.api.playlist_curator import (
     CuratorSpentError,
     looks_like_link,
 )
+from jacky.api.song_facts import StoreBusy
 from jacky.api.voice_actions import DEFAULT_EFFORT, EFFORTS, MODEL_TIERS, Action
 from jacky.api.voice_grammar import normalize_playlist_name
 from jacky.audio.match import match_candidate
 from jacky.audio.match import norm as _norm
+from jacky.catalog.retrieve import PlaylistQuery
+from jacky.playlist_guard import (
+    Guard,
+    conditions_key,
+    digest,
+    grounded,
+    mentions_time,
+    spoken_window,
+    vaguely_recent,
+)
 
 log = logging.getLogger("jacky.ai_playlist")
 
@@ -91,7 +114,16 @@ AVOID_LIST_MAX = 100            # known songs the model is told to skip
 # A burst of searches from one home IP is the operational risk here, so the
 # fan-out is small and the total per build is bounded.
 RESOLVE_CONCURRENCY = 3
+LOOKUP_PAUSE_S = 1.0            # between one handful of lookups and the next
 MAX_CONSECUTIVE_ERRORS = 4
+
+# ── checking songs against the request ───────────────────────────────────
+# Release dates one build may ask the music store for. It allows about
+# twenty requests a minute from one address, and a song may take two.
+STORE_CHECKS_MAX = 12
+STORE_CHECK_TIMEOUT_S = 6
+# Candidates asked for by the one extra search a short playlist gets.
+TOP_UP_MIN, TOP_UP_PER_MISSING = 20, 3
 
 # ── taste digest ─────────────────────────────────────────────────────────
 DIGEST_TTL_S = 30 * 60
@@ -137,6 +169,40 @@ class BuildOutcome:
     name: str
     tracks: int
     queued: bool
+    # How many were asked for, and why there are fewer ("" when there are not).
+    requested: int = 0
+    shortfall: str = ""
+    # What its 👍 / 👎 are filed under; "" when there is nowhere to file them.
+    rating_key: str = ""
+
+
+@dataclass
+class _Brief:
+    """One request, as every step of its build uses it."""
+
+    guard: Guard
+    today: str
+    # The conditions, or None when nothing could read them.
+    query: PlaylistQuery | None = None
+    # About time: searched for anew, never from an earlier search's songs.
+    fresh: bool = False
+    # Where "Doesn't fit" votes on its songs are filed, and its pool ("" =
+    # it has none).
+    fit_key: str = ""
+    pool_key: str = ""
+    store_checks: int = STORE_CHECKS_MAX
+    # YouTube lookups are failing: looking further is pointless.
+    lookups_down: bool = False
+    # Candidates weighed so far, and those already turned away, which a later
+    # draw of the same build must not weigh again. By identity — and holding
+    # the entry itself, so that its id is not given to another meanwhile.
+    considered: int = 0
+    turned_away: dict[int, dict] = field(default_factory=dict)
+
+    def requirements(self) -> list[str]:
+        rules = self.guard.rules()
+        return [*rules, *(c for c in (self.query.criteria if self.query else ())
+                          if c not in rules)]
 
 
 def topic_key(topic: str) -> str:
@@ -237,8 +303,18 @@ def _pool_entries(pool: object) -> list[dict]:
             "reason": entry.get("reason") if isinstance(entry.get("reason"), str) else "",
             "dead": bool(entry.get("dead")) and track is None,
             "served": served if isinstance(served, int) and served >= 0 else 0,
+            **{
+                k: entry[k] if isinstance(entry.get(k), str) else ""
+                for k in ("released", "performer", "language")
+            },
         })
     return out
+
+
+def _counted(outcome: BuildOutcome, noun: str) -> str:
+    """"20 tracks", or "12 of 20 tracks" when it came out short."""
+    of = f" of {outcome.requested}" if outcome.shortfall else ""
+    return f"{outcome.tracks}{of} {noun}"
 
 
 def _effort_name(value: object) -> str:
@@ -292,6 +368,8 @@ class BuildProgress:
       considering  the songs being looked up on YouTube right now
       picked       tracks accepted so far, in playlist order
       skipped      candidates that had no acceptable match
+      rejected     candidates that did not meet the request
+      shortfall    why there are fewer songs than asked for, "" otherwise
 
     The document holds only what the finished playlist will hold anyway —
     the topic as spoken, song names, artwork links — and it is readable by
@@ -307,6 +385,8 @@ class BuildProgress:
             "status": "starting",
             "label": label,
             "topic": action.query,
+            # The words of the request as they were recognised.
+            "prompt": action.prompt,
             "source": action.source,
             "requestedCount": action.count,
             "effort": action.effort,
@@ -327,6 +407,8 @@ class BuildProgress:
             "considering": [],
             "picked": [],
             "skipped": 0,
+            "rejected": 0,
+            "shortfall": "",
             "name": "",
             "queued": False,
             "error": "",
@@ -335,6 +417,39 @@ class BuildProgress:
         # part of the live document: it is written once, at the end.
         self.started = now
         self.log: list[dict] = []
+        # How long each stage took and what it ran on; saved with the log.
+        self.timing: list[dict] = []
+
+    @contextlib.contextmanager
+    def timed(self, clock: Any, stage: str, **settings: Any) -> Any:
+        """Measure one stage of the build. `settings` say what it ran on —
+        `model`, `tier`, `effort`, … — and the caller may add to the entry
+        it is handed while the stage runs. Stages never overlap, so their
+        seconds add up to no more than the build's. Finding the songs
+        happens in turns, between searches; its turns are one entry."""
+        entry = {"stage": stage, "seconds": 0.0, "model": "", **settings}
+        began = clock()
+        try:
+            yield entry
+        except BaseException:
+            entry["failed"] = True
+            raise
+        finally:
+            seconds = max(0.0, clock() - began)
+            if stage == "pick":
+                for earlier in [e for e in self.timing if e["stage"] == stage]:
+                    seconds += earlier["seconds"]
+                    self.timing.remove(earlier)
+            entry["seconds"] = seconds
+            self.timing.append(entry)
+
+    def timings(self) -> list[dict]:
+        return [{**e, "seconds": round(e["seconds"], 1)} for e in self.timing]
+
+    def took(self, now: float) -> str:
+        """The build's time for the bot's own log. No topic, no song names."""
+        parts = ", ".join(f"{e['stage']} {e['seconds']:.1f}s" for e in self.timing)
+        return f"{max(0.0, now - self.started):.1f}s" + (f" ({parts})" if parts else "")
 
     def record(self, now: float, kind: str, **fields: Any) -> None:
         """Append one step to the playlist's build record. `t` is seconds
@@ -418,12 +533,18 @@ class AiPlaylistBuilder:
         *, daily_search_cap: int = 20, models: dict[str, str] | None = None,
         clock=time.time, rng: random.Random | None = None,
         librarian: Any = None, reader: Any = None,
+        parser: Any = None, facts: Any = None,
     ) -> None:
         self.service, self.repo, self.curator = service, repo, curator
         # Reads a topic request once before it is built from
         # (jacky/api/request_reader.py): corrects a misheard name, titles
         # the playlist. None: the topic is used and named exactly as heard.
         self.reader = reader
+        # Reads the user's whole words into conditions
+        # (api/catalog_models.RequestParser), and looks a song's release date
+        # up in a music store (api/song_facts.py). None: only a period said
+        # outright is known, and only the search's own dates.
+        self.parser, self.facts = parser, facts
         # Answers a request from the track catalog before a web search is
         # paid for (jacky/catalog/librarian.py). None: every build searches,
         # as before.
@@ -433,6 +554,7 @@ class AiPlaylistBuilder:
         # for a tier that is not here is served by the curator's default.
         self.models = dict(models or {})
         self.clock = clock
+        self.sleep = asyncio.sleep
         self.rng = rng or random.Random()
         self._tasks: dict[int, asyncio.Task] = {}
         self._digests: dict[str, tuple[float, list[str]]] = {}
@@ -483,14 +605,19 @@ class AiPlaylistBuilder:
             )
             return
         tail = "added to the queue" if outcome.queued else "saved"
-        await self._say(
-            guild_id,
-            f"🎶 AI playlist **{outcome.name}** — {outcome.tracks} tracks, {tail}.",
-        )
+        text = f"🎶 AI playlist **{outcome.name}** — {_counted(outcome, 'tracks')}, {tail}."
+        if outcome.shortfall:
+            text += f"\n⚠️ It came out short. {outcome.shortfall}"
+        await self._say(guild_id, text, playlist=outcome.rating_key)
 
-    async def _say(self, guild_id: int, text: str, *, error: bool = False) -> None:
+    async def _say(
+        self, guild_id: int, text: str, *, error: bool = False, playlist: str = "",
+    ) -> None:
+        """`playlist` is a playlist's rating key: the post then has 👍 / 👎."""
         try:
-            await self.service.notifier.send(guild_id, text=text, error=error)
+            await self.service.notifier.send(
+                guild_id, text=text, error=error, playlist=playlist
+            )
         except Exception:  # noqa: BLE001 — the build's result does not depend on it
             log.warning("ai playlist announcement failed to post")
 
@@ -509,22 +636,30 @@ class AiPlaylistBuilder:
         try:
             outcome = await self._build(guild_id, action, progress)
         except BuildError as exc:
+            log.info("ai playlist stopped after %s", progress.took(self.clock()))
             progress.step("end", f"Stopped: {exc}")
             await progress.update(status="failed", considering=[], error=str(exc))
             raise
         except Exception:
+            log.info("ai playlist stopped after %s", progress.took(self.clock()))
             progress.step("end", "Stopped: something went wrong.")
             await progress.update(
                 status="failed", considering=[], error="something went wrong."
             )
             raise
+        log.info(
+            "ai playlist built in %s: %d of %d tracks",
+            progress.took(self.clock()), outcome.tracks, outcome.requested,
+        )
         progress.step(
             "end",
-            f"Saved as “{outcome.name}” — {outcome.tracks} songs"
+            f"Saved as “{outcome.name}” — {_counted(outcome, 'songs')}"
             + (", added to the queue" if outcome.queued else ""),
+            outcome.shortfall,
         )
         await progress.update(
-            status="done", considering=[], name=outcome.name, queued=outcome.queued
+            status="done", considering=[], name=outcome.name, queued=outcome.queued,
+            shortfall=outcome.shortfall,
         )
         return outcome
 
@@ -553,21 +688,25 @@ class AiPlaylistBuilder:
 
     async def _understand(
         self, sid: str, action: Action, progress: BuildProgress,
-    ) -> tuple[Action, str]:
+    ) -> tuple[Action, str, str]:
         """Read the request once: (the action to build from — its topic
-        corrected where a name was misheard — and the playlist's title, ""
-        when there is none). Never raises: a reading that fails leaves the
-        request exactly as heard."""
+        corrected where a name was misheard — the playlist's title, "" when
+        there is none, and the user's words with the same corrections made).
+        Never raises: a reading that fails leaves the request exactly as
+        heard."""
         if not self._reads(action):
-            return action, ""
+            return action, "", action.prompt
         try:
-            reading = await self.reader.read(
-                topic=action.query, prompt=action.prompt, language=action.language,
-                known=await self._known_names(sid),
-                today=datetime.datetime.fromtimestamp(
-                    self.clock(), datetime.UTC
-                ).strftime("%Y-%m-%d"),
-            )
+            with progress.timed(
+                self.clock, "understand", model=getattr(self.reader, "model", ""),
+            ):
+                reading = await self.reader.read(
+                    topic=action.query, prompt=action.prompt, language=action.language,
+                    known=await self._known_names(sid),
+                    today=datetime.datetime.fromtimestamp(
+                        self.clock(), datetime.UTC
+                    ).strftime("%Y-%m-%d"),
+                )
         except ModelError as exc:
             # Transcript-safe: ModelError carries a status or an exception type.
             log.warning("ai playlist request not read (%s)", exc)
@@ -578,7 +717,7 @@ class AiPlaylistBuilder:
         if reading is None:
             progress.step("request", f"Making a playlist of {clean_name(action.query)}")
             await progress.update()
-            return action, ""
+            return action, "", action.prompt
         title = clean_name(reading.title)
         heard = action.query if reading.changed else ""
         progress.record(
@@ -602,15 +741,81 @@ class AiPlaylistBuilder:
             topic=reading.topic, heard=heard, title=title, summary=reading.summary,
             label=title or self.label(dataclasses.replace(action, query=reading.topic)),
         )
-        return dataclasses.replace(action, query=reading.topic), title
+        words = action.prompt
+        for said, meant in reading.corrections:
+            words = re.sub(re.escape(said), lambda _, m=meant: m, words, flags=re.IGNORECASE)
+        return dataclasses.replace(action, query=reading.topic), title, words
+
+    async def _brief(
+        self, sid: str, action: Action, words: str, progress: BuildProgress,
+    ) -> _Brief:
+        """The request's conditions, read from ALL the user's words. Never
+        raises. What cannot be read makes the build more careful, not less:
+        a request that may be about time is searched for anew."""
+        today = datetime.datetime.fromtimestamp(
+            self.clock(), datetime.UTC
+        ).strftime("%Y-%m-%d")
+        query: PlaylistQuery | None = None
+        if self.parser is not None and (action.query or words):
+            try:
+                with progress.timed(
+                    self.clock, "conditions", model=getattr(self.parser, "model", ""),
+                ):
+                    query = await self.parser.parse(
+                        topic=action.query, prompt=words, today=today
+                    )
+            except Exception as exc:  # noqa: BLE001 — the build does not depend on it
+                # Type only: the request is transcribed speech.
+                log.warning("ai playlist conditions not read: %s", type(exc).__name__)
+        said = f"{action.query} {words}"
+        unread = self.parser is not None and query is None
+        # "The last six months" is arithmetic, and is done as such — also
+        # when the model did it, and when it missed that there was any.
+        window = spoken_window(words or action.query, today)
+        if query is not None:
+            query = grounded(query, said)
+            if query.artists and vaguely_recent(said):
+                window = None
+        if window and (query is None or not query.date_to or query.date_to >= today):
+            query = dataclasses.replace(
+                query or PlaylistQuery(), date_from=window[0], date_to=window[1]
+            )
+        guard = Guard(query, today=today)
+        fresh = unread or mentions_time(said) or bool(query and (
+            query.date_from or query.date_to or query.needs_web
+        ))
+        key = topic_key(action.query)
+        if action.source == "taste":
+            # Per server: chosen from ITS history.
+            key = f"s{sid}_{key or 't_'}"
+        conditions = conditions_key(guard.query, today)
+        fit_key = f"{key}_{conditions}" if key and conditions else key
+        pool_key = "" if fresh else fit_key
+        if pool_key and action.prompt:
+            # The same words, not merely the same topic: a condition that
+            # nothing above understood still tells two requests apart.
+            pool_key += f"_{digest(_norm(action.prompt))}"
+        if query is not None:
+            progress.record(
+                self.clock(), "conditions", filters=query.filters(),
+                criteria=list(query.criteria), checks=guard.rules(), fresh=fresh,
+            )
+        if rules := guard.rules():
+            progress.step("conditions", "Every song must fit", "\n".join(rules))
+            await progress.update()
+        return _Brief(
+            guard, today, query=query, fresh=fresh, fit_key=fit_key, pool_key=pool_key,
+        )
 
     async def _build(
         self, guild_id: int, action: Action, progress: BuildProgress
     ) -> BuildOutcome:
         sid = str(guild_id)
         count = action.count
+        brief: _Brief | None = None
         if action.source in ("history_top", "history_recent"):
-            tracks = await self._history_tracks(sid, action.source, count)
+            with progress.timed(self.clock, "history"):
+                tracks = await self._history_tracks(sid, action.source, count)
             base = "Most Played" if action.source == "history_top" else "Recently Played"
             # Nothing was weighed or looked up: the history IS the playlist.
             progress.record(
@@ -634,11 +839,23 @@ class AiPlaylistBuilder:
                 ],
             )
         else:
-            action, title = await self._understand(sid, action, progress)
-            tracks = await self._curated_tracks(sid, action, count, progress)
+            action, title, words = await self._understand(sid, action, progress)
+            brief = await self._brief(sid, action, words, progress)
+            tracks = await self._curated_tracks(sid, action, count, progress, brief)
             base = title or clean_name(action.query) or "For You"
         if not tracks:
-            raise BuildError("no playable songs were found.")
+            # The one shortfall there is nothing to save for.
+            if brief is not None and brief.lookups_down:
+                raise BuildError(
+                    "YouTube isn't answering song searches right now. "
+                    "Try again in a few minutes."
+                )
+            raise BuildError(
+                "none of the songs found met the request."
+                if brief is not None and brief.guard.rejected
+                else "no playable songs were found."
+            )
+        shortfall = self._judge(tracks, count, brief, progress)
 
         taken = [
             str(p.get("name") or "")
@@ -648,7 +865,11 @@ class AiPlaylistBuilder:
             ]
         ]
         name = unique_name(base, taken)
-        await self.repo.save_ai_playlist(sid, name, {
+        # What ratings of this playlist are filed under: its name can be
+        # used again once it is deleted.
+        rating_key = secrets.token_hex(12)
+        saved = {
+            "ratingKey": rating_key,
             "tracks": tracks,
             "createdBy": CREATED_BY,
             "topic": action.query,
@@ -663,23 +884,67 @@ class AiPlaylistBuilder:
             "prompt": action.prompt,
             "effort": action.effort,
             "model": action.model if action.model in MODEL_TIERS else "",
+            # Why it holds fewer songs than asked for; "" when it does not.
+            "shortfall": shortfall,
             # How it was made: every step, and the totals.
             "log": progress.log,
+            # Each stage's seconds, with the model and effort it ran on.
+            "timing": progress.timings(),
             "basis": list(progress.data["basis"]),
             "stats": {
                 "searched": bool(progress.data["searched"]),
                 "found": int(progress.data["found"]),
                 "picked": len(tracks),
                 "skipped": int(progress.data["skipped"]),
+                "rejected": int(progress.data["rejected"]),
                 "seconds": round(max(0.0, self.clock() - progress.started), 1),
             },
-        })
-        if action.source not in ("history_top", "history_recent"):
+        }
+        await self.repo.save_ai_playlist(sid, name, saved)
+        if self.catalog is not None:
+            await self.catalog.file_playlist(rating_key, sid, name, saved)
+        if brief is not None:
             # Before queueing: by the time a track plays, the catalog must
             # know which request it was chosen for ("Doesn't fit").
-            await self._note_served(sid, action, tracks)
+            await self._note_served(sid, action, tracks, brief)
         queued = await self._queue(guild_id, sid, tracks)
-        return BuildOutcome(name, len(tracks), queued)
+        return BuildOutcome(
+            name, len(tracks), queued, count, shortfall,
+            rating_key if self.catalog is not None else "",
+        )
+
+    def _judge(
+        self, tracks: list[dict], count: int, brief: _Brief | None,
+        progress: BuildProgress,
+    ) -> str:
+        """Record what the songs were checked for and how that went. Returns
+        why there are fewer than asked for, "" when there are not."""
+        missing = max(0, count - len(tracks))
+        if brief is None:
+            return "The play history holds no more songs." if missing else ""
+        guard = brief.guard
+        shortfall = ""
+        if missing:
+            shortfall = (
+                "Looking songs up on YouTube stopped working partway."
+                if brief.lookups_down
+                else guard.why_short(int(progress.data["skipped"]))
+            )
+        rules, turned_away = guard.rules(), sum(guard.rejected.values())
+        if rules or turned_away or missing:
+            progress.record(
+                self.clock(), "check", rules=rules, passed=len(tracks),
+                rejected=dict(guard.rejected), confirmed=guard.confirmed,
+                missing=missing, note=shortfall,
+            )
+        if rules or turned_away:
+            progress.step(
+                "check",
+                f"Checked every song — {turned_away} did not fit"
+                if turned_away else "Checked every song — all fit",
+                "\n".join(rules),
+            )
+        return shortfall
 
     @property
     def catalog(self) -> Any:
@@ -687,10 +952,12 @@ class AiPlaylistBuilder:
         bot (or a test) that has none simply has none."""
         return getattr(self.service, "catalog", None)
 
-    async def _note_served(self, sid: str, action: Action, tracks: list[dict]) -> None:
+    async def _note_served(
+        self, sid: str, action: Action, tracks: list[dict], brief: _Brief,
+    ) -> None:
         if self.catalog is not None:
             await self.catalog.serve(
-                sid, self._pool_key(sid, action) or f"s{sid}_t_",
+                sid, brief.fit_key or f"s{sid}_t_",
                 clean_name(action.query) or "For You",
                 [t["url"] for t in tracks],
             )
@@ -735,15 +1002,9 @@ class AiPlaylistBuilder:
 
     # ── curated sources: pool, refresh, resolve ──────────────────────────
 
-    def _pool_key(self, sid: str, action: Action) -> str:
-        key = topic_key(action.query)
-        if action.source == "taste":
-            # Taste pools are per server: they were chosen from ITS history.
-            return f"s{sid}_{key or 't_'}"
-        return key
-
     async def _curated_tracks(
-        self, sid: str, action: Action, count: int, progress: BuildProgress
+        self, sid: str, action: Action, count: int, progress: BuildProgress,
+        brief: _Brief,
     ) -> list[dict]:
         taste: list[str] = []
         if action.source == "taste":
@@ -759,7 +1020,7 @@ class AiPlaylistBuilder:
                     f"{len(taste)} songs it plays most and most recently steer the choice.",
                 )
                 await progress.update(basis=progress.based_on("history"))
-        key = self._pool_key(sid, action)
+        key = brief.pool_key
         stored = await self.repo.get_topic_pool(key) if key else None
         entries = _pool_entries(stored)
         refreshed_at = stored.get("refreshedAt") if isinstance(stored, dict) else None
@@ -794,12 +1055,20 @@ class AiPlaylistBuilder:
             ))
         )
         # A search is due. Before paying for one, ask the catalog: the songs
-        # this bot already knows, described and dated, may answer the
-        # request outright. Whatever it cannot fill is still searched for.
+        # this bot already knows, described and dated, may answer the request
+        # outright, and whatever it cannot fill is searched for. A request
+        # that calls for a real search — about time, "thorough", or for more
+        # than its pool was found with — gets one: the catalog then fills no
+        # more than half, and its other songs are kept in reserve.
         have: list[dict] = []
         have_names: list[str] = []
-        if wants_refresh and self._catalog_first(action, upgrade):
-            have, have_names = await self._from_catalog(sid, action, count, key, progress)
+        reserve: list[dict] = []
+        if wants_refresh and self._catalog_first(action):
+            must_search = brief.fresh or upgrade or action.effort == "thorough"
+            have, reserve, have_names = await self._from_catalog(
+                sid, action, count, count // 2 if must_search else count,
+                progress, brief,
+            )
             if len(have) >= count:
                 return have
         fresh = None
@@ -808,10 +1077,10 @@ class AiPlaylistBuilder:
             try:
                 fresh = await self._refresh(
                     sid, action, count - len(have), taste, entries, progress,
-                    also_avoid=have_names,
+                    brief, also_avoid=have_names,
                 )
             except BuildError:
-                if not have:
+                if not have and not reserve:
                     raise
                 # The search failed, but the catalog's songs are in hand: a
                 # shorter playlist beats none.
@@ -837,19 +1106,9 @@ class AiPlaylistBuilder:
                     "tier": max((tier, pool_tier or ""), key=_tier_rank),
                     "model": result.model,
                 }
-                progress.record(
-                    self.clock(), "search",
-                    queries=list(result.queries), sources=list(result.sources),
-                    note=result.note, reasoning=list(result.reasoning),
-                    criteria=list(result.criteria), effort=action.effort,
-                    # The tier asked for, and the model that answered. They
-                    # differ when the tier's model was refused and the
-                    # default stood in — which the record then says.
-                    tier=tier, model=result.model,
-                    fellBack=bool(tier) and result.model != self.models.get(tier),
-                    searches=max(1, result.searches),
-                    found=len(result.candidates),
-                    added=len(merged) - before, taste=bool(taste),
+                self._record_search(
+                    progress, action, result, added=len(merged) - before,
+                    taste=bool(taste),
                 )
                 entries, refreshed_at, uses = merged, now, 0
                 searches = max(1, result.searches)
@@ -865,11 +1124,9 @@ class AiPlaylistBuilder:
                         "Read: " + ", ".join(result.sources) if result.sources else "",
                     ])),
                 )
-            elif not entries and not have:
+            elif not entries and not have and not reserve:
                 raise BuildError("the daily AI search limit has been reached.")
-        if fresh is None and not entries:
-            return have             # the catalog's songs are all there is
-        if fresh is None:
+        if fresh is None and entries:
             # Drawn from songs an earlier search found: say which one.
             progress.based_on("pool")
             progress.step(
@@ -899,10 +1156,25 @@ class AiPlaylistBuilder:
                 tier=pool_tier if pool_tier in MODEL_TIERS else "",
                 model=str(last_search.get("model") or ""),
             )
-        progress.data["note"] = str(last_search.get("note") or "")
+        if entries:
+            progress.data["note"] = str(last_search.get("note") or "")
 
-        tracks = await self._draw(entries, count, progress, topic=key, chosen=have)
-        if key:
+        tracks = have
+        if entries:
+            tracks = await self._draw(entries, count, progress, brief, chosen=have)
+        if len(tracks) < count and reserve:
+            # Songs the catalog also had, held back in favour of the search.
+            before = len(tracks)
+            tracks = await self._draw(
+                reserve, count, progress, brief, chosen=tracks, ordered=True,
+            )
+            if len(tracks) > before:
+                progress.based_on("catalog")
+        if len(tracks) < count and fresh is not None and not brief.lookups_down:
+            tracks, entries = await self._top_up(
+                sid, action, count, taste, entries, progress, brief, tracks,
+            )
+        if key and entries:
             await self.repo.save_topic_pool(key, {
                 "topic": action.query,
                 "entries": entries[-POOL_MAX_ENTRIES:],
@@ -913,15 +1185,64 @@ class AiPlaylistBuilder:
             })
         return tracks
 
+    async def _top_up(
+        self, sid: str, action: Action, count: int, taste: list[str],
+        entries: list[dict], progress: BuildProgress, brief: _Brief,
+        tracks: list[dict],
+    ) -> tuple[list[dict], list[dict]]:
+        """One more search, for a playlist its first search could not fill.
+        Exactly one: a request that few songs meet comes out short, and says
+        so. Returns (the tracks, all entries)."""
+        progress.step(
+            "more", f"Only {len(tracks)} of {count} songs fit — searching once more"
+        )
+        missing = count - len(tracks)
+        try:
+            again = await self._refresh(
+                sid, action, count, taste, entries, progress, brief,
+                want=max(TOP_UP_MIN, TOP_UP_PER_MISSING * missing),
+                also_avoid=[f"{t['artist']} - {t['title']}".strip(" -") for t in tracks],
+            )
+        except BuildError:          # what there is, stands
+            again = None
+        if again is None:
+            return tracks, entries
+        merged, result = again
+        new = merged[len(entries):]
+        self._record_search(progress, action, result, added=len(new), taste=bool(taste))
+        if new:
+            tracks = await self._draw(new, count, progress, brief, chosen=tracks)
+        return tracks, merged
+
+    def _record_search(
+        self, progress: BuildProgress, action: Action, result: Any,
+        *, added: int, taste: bool,
+    ) -> None:
+        tier = action.model if action.model in self.models else ""
+        progress.record(
+            self.clock(), "search",
+            queries=list(result.queries), sources=list(result.sources),
+            note=result.note, reasoning=list(result.reasoning),
+            criteria=list(result.criteria), effort=action.effort,
+            # The tier asked for, and the model that answered. They differ
+            # when the tier's model was refused and the default stood in —
+            # which the record then says.
+            tier=tier, model=result.model,
+            fellBack=bool(tier) and result.model != self.models.get(tier),
+            searches=max(1, result.searches),
+            found=len(result.candidates), added=added, taste=taste,
+        )
+
     async def _refresh(
         self, sid: str, action: Action, count: int,
         taste: list[str], entries: list[dict], progress: BuildProgress,
-        *, also_avoid: list[str] | None = None,
+        brief: _Brief, *, also_avoid: list[str] | None = None, want: int = 0,
     ) -> tuple[list[dict], Any] | None:
         """One paid search, merged into `entries`: (merged entries, the
         curator's result). None when it could not run or failed — the caller
         then draws from what it already has, if anything. `also_avoid` are
-        songs already chosen for this playlist ("Artist - Title")."""
+        songs already chosen for this playlist ("Artist - Title"), `want` a
+        number of candidates other than the usual."""
         day = datetime.datetime.fromtimestamp(
             self.clock(), datetime.UTC
         ).strftime("%Y-%m-%d")
@@ -938,7 +1259,7 @@ class AiPlaylistBuilder:
         await progress.update(
             status="searching", searched=True, basis=progress.based_on("web")
         )
-        want = min(POOL_FETCH_MAX, max(POOL_FETCH_MIN, 2 * count))
+        want = min(POOL_FETCH_MAX, want or max(POOL_FETCH_MIN, 2 * count))
         avoid = [
             *(f"{e['artist']} - {e['title']}".strip(" -") for e in entries),
             *(also_avoid or []),
@@ -961,17 +1282,28 @@ class AiPlaylistBuilder:
                 shown_at[0] = now
                 await progress.update(queries=queries)
 
+        tier = action.model if action.model in self.models else ""
         try:
-            result = await self.curator.curate(
-                action.query, want=want, language=action.language,
-                taste=taste, avoid=avoid,
-                effort=action.effort, prompt=action.prompt,
-                # A thorough search may run several; never more than today
-                # has left.
-                max_searches=self.daily_search_cap - spent,
-                model=self.models.get(action.model),
-                on_progress=show,
-            )
+            with progress.timed(
+                self.clock, "search", effort=_effort_name(action.effort), tier=tier,
+                model=self.models.get(tier) or getattr(self.curator, "model", ""),
+            ) as timed:
+                result = await self.curator.curate(
+                    action.query, want=want, language=action.language,
+                    taste=taste, avoid=avoid,
+                    effort=action.effort, prompt=action.prompt,
+                    # A thorough search may run several; never more than today
+                    # has left.
+                    max_searches=self.daily_search_cap - spent,
+                    model=self.models.get(action.model),
+                    on_progress=show,
+                    today=brief.today, requirements=brief.requirements(),
+                )
+                timed.update(
+                    model=result.model, thinking=result.thinking,
+                    searches=max(1, result.searches),
+                    fellBack=bool(tier) and result.model != self.models.get(tier),
+                )
         except CuratorSpentError as exc:
             # Billed, though nothing usable came back.
             await self.repo.set_ai_usage(sid, day, spent + max(1, exc.searches))
@@ -1005,6 +1337,8 @@ class AiPlaylistBuilder:
                 "title": cand.title, "artist": cand.artist,
                 "reason": cand.reason,
                 "track": None, "dead": False, "served": 0,
+                "released": cand.released, "performer": cand.performer,
+                "language": cand.language,
             })
         if self.catalog is not None and new_songs:
             # Every song a paid search found is kept — all of them, not just
@@ -1015,34 +1349,41 @@ class AiPlaylistBuilder:
 
     # ── the catalog, before the web ──────────────────────────────────────
 
-    def _catalog_first(self, action: Action, upgrade: bool) -> bool:
-        """Is this a build the catalog should be asked first?
-
-        Not a "thorough" one, and not one that asks for more effort or a
-        stronger model than the topic was last searched with: both are a
-        request for a real search. Not a taste playlist either — that is
-        chosen from this server's history, which the catalog does not hold.
-        """
+    def _catalog_first(self, action: Action) -> bool:
+        """Is this a build the catalog should be asked first? Not a taste
+        playlist: that is chosen from this server's history, which the
+        catalog does not hold."""
         return (
             self.librarian is not None and self.catalog is not None
             and action.source == "web" and bool(action.query)
-            and action.effort != "thorough" and not upgrade
         )
 
     async def _from_catalog(
-        self, sid: str, action: Action, count: int, key: str, progress: BuildProgress,
-    ) -> tuple[list[dict], list[str]]:
-        """(tracks chosen from the catalog, their names as "Artist - Title").
-        Both empty when the catalog had no answer; the reason is recorded."""
+        self, sid: str, action: Action, count: int, share: int,
+        progress: BuildProgress, brief: _Brief,
+    ) -> tuple[list[dict], list[dict], list[str]]:
+        """(up to `share` tracks chosen from the catalog, the songs it also
+        chose, and the names of the ones used as "Artist - Title"). All empty
+        when the catalog had no answer; the reason is recorded."""
         progress.step("catalog", "Checking the song catalog")
         await progress.update()
         # A few more than needed: a link may since have died or been voted
         # down.
-        answer = await self.librarian.ask(
-            topic=action.query, prompt=action.prompt,
-            want=count + max(2, count // 5), server_id=sid, topic_key=key,
-            model=self.models.get(action.model),
-        )
+        tier = action.model if action.model in self.models else ""
+        with progress.timed(self.clock, "catalog") as timed:
+            answer = await self.librarian.ask(
+                topic=action.query, prompt=action.prompt,
+                want=count + max(2, count // 5), server_id=sid,
+                topic_key=brief.fit_key, model=self.models.get(action.model),
+                query=brief.query if self.parser is not None else None, partial=True,
+            )
+            if answer.model:
+                timed.update(
+                    model=answer.model, tier=tier,
+                    fellBack=bool(tier) and answer.model != self.models.get(tier),
+                )
+            if answer.outcome == "failed":
+                timed["failed"] = True
         progress.record(
             self.clock(), "catalog", outcome=answer.outcome, size=answer.size,
             matched=answer.matched, considered=answer.considered,
@@ -1055,7 +1396,7 @@ class AiPlaylistBuilder:
                 "catalog", "The song catalog does not have enough that fits yet",
                 f"{answer.matched} of its {answer.size} described songs matched.",
             )
-            return [], []
+            return [], [], []
         progress.step(
             "catalog",
             f"Song catalog: chose {len(answer.picks)} of {answer.matched} songs that fit",
@@ -1068,19 +1409,43 @@ class AiPlaylistBuilder:
              "track": None, "dead": False, "served": 0}
             for p in answer.picks
         ]
-        tracks = await self._draw(entries, count, progress, topic=key, ordered=True)
+        tracks = await self._draw(entries, share, progress, brief, ordered=True)
         if not tracks:
-            # None of its songs could be played: this playlist owes the
+            # None of its songs is used (yet): this playlist owes the
             # catalog nothing, and must not say otherwise.
             progress.data["basis"].remove("catalog")
             progress.data["note"] = ""
-        return tracks, [f"{e['artist']} - {e['title']}".strip(" -") for e in entries]
+        used = [e for e in entries if e["served"]]
+        reserve = [
+            e for e in entries if not e["served"] and not e["dead"]
+        ] if share < count else []
+        return tracks, reserve, [
+            f"{e['artist']} - {e['title']}".strip(" -")
+            for e in (used if share < count else entries)
+        ]
 
     async def _draw(
         self, entries: list[dict], count: int, progress: BuildProgress,
-        *, topic: str = "", chosen: list[dict] | None = None, ordered: bool = False,
+        brief: _Brief, *, chosen: list[dict] | None = None, ordered: bool = False,
     ) -> list[dict]:
-        """Pick `count` playable tracks from the pool, least-served first.
+        """Pick the songs (see _pick), and measure how long it takes."""
+        with progress.timed(self.clock, "pick"):
+            return await self._pick(
+                entries, count, progress, brief, chosen=chosen, ordered=ordered,
+            )
+
+    async def _pick(
+        self, entries: list[dict], count: int, progress: BuildProgress,
+        brief: _Brief, *, chosen: list[dict] | None, ordered: bool,
+    ) -> list[dict]:
+        """Pick `count` playable tracks that meet the request from the pool,
+        least-served first.
+
+        Each candidate is checked (playlist_guard.py) before it is looked up,
+        and a release date nobody but the search vouches for is confirmed
+        with the music store while the build has checks left. One that fails
+        is passed over for the next. An artist's third song waits until there
+        is nothing else.
 
         `chosen` are tracks this playlist already has (from the catalog):
         they come first, count toward `count`, and are not picked twice.
@@ -1097,6 +1462,7 @@ class AiPlaylistBuilder:
         remembered link since marked as the wrong version is forgotten, so
         the song is looked up again (and gets its next-best match).
         """
+        guard, topic = brief.guard, brief.fit_key
         unfit: set[str] = set()
         if self.catalog is not None:
             rejected = await self.catalog.rejected()
@@ -1107,15 +1473,24 @@ class AiPlaylistBuilder:
                 unfit = await self.catalog.unfit(topic)
         order = [
             e for e in entries
-            if not e["dead"] and candidate_key(e["title"], e["artist"]) not in unfit
+            if not e["dead"] and id(e) not in brief.turned_away
+            and candidate_key(e["title"], e["artist"]) not in unfit
         ]
+        brief.considered += len(order)
         if not ordered:
             self.rng.shuffle(order)
             order.sort(key=lambda e: e["served"])   # stable: ties stay shuffled
+        known: dict[int, dict] = {}
+        if self.catalog is not None and order:
+            found = await self.catalog.facts([(e["title"], e["artist"]) for e in order])
+            known = {id(e): f for e, f in zip(order, found, strict=True)}
+        guard.survey(order)
+        order = guard.spread(order, lambda e: known.get(id(e), {}))
 
         chosen = list(chosen or [])
         seen_urls: set[str] = {t["url"] for t in chosen}
         skipped = int(progress.data["skipped"])    # a second draw carries on
+        failed = 0                  # lookups YouTube did not answer
 
         def take(entry: dict, how: str) -> None:
             """Accept an entry's track. `how` is the ground it was matched
@@ -1133,12 +1508,30 @@ class AiPlaylistBuilder:
                 )
                 return
             seen_urls.add(track["url"])
+            facts = known.get(id(entry), {})
+            guard.accept(entry, facts)
             chosen.append({k: track.get(k, "") for k in _TRACK_KEYS})
             entry["served"] += 1
             progress.record(
                 self.clock(), "pick", candidate=candidate, reason=reason,
                 track=_brief(track["title"], track["artist"]), how=how,
+                released=facts.get("release_date") or entry.get("released") or "",
             )
+
+        def fits(entry: dict) -> bool:
+            """Does it meet the request, as far as is known now? Says so in
+            the record when it does not."""
+            problem = guard.problem(entry, known.get(id(entry)))
+            if problem is None:
+                return True
+            why, detail = problem
+            guard.reject(why)
+            brief.turned_away[id(entry)] = entry
+            progress.record(
+                self.clock(), "skip", candidate=_brief(entry["title"], entry["artist"]),
+                reason=entry.get("reason") or "", why=why, detail=detail,
+            )
+            return False
 
         def picked() -> list[dict]:
             return [
@@ -1150,54 +1543,92 @@ class AiPlaylistBuilder:
             progress.step(
                 "pick", "Finding each song on YouTube",
                 f"{len(chosen)} of {count} found"
-                + (f", {skipped} had no acceptable match" if skipped else "") + ".",
+                + (f", {skipped} had no acceptable match" if skipped else "")
+                + (f", {failed} could not be looked up" if failed else "")
+                + (f", {rejected()} did not fit the request" if rejected() else "") + ".",
             )
+
+        def rejected() -> int:
+            return sum(guard.rejected.values())
 
         going()
         await progress.update(
-            status="picking", found=len(order), basis=list(progress.data["basis"]),
+            status="picking", found=brief.considered, basis=list(progress.data["basis"]),
             candidates=[
                 _brief(e["title"], e["artist"])
                 for e in order[:PROGRESS_CANDIDATES_MAX]
             ],
         )
 
-        lookups_left = 2 * count + 10
+        # Once YouTube has stopped answering, only songs whose link is
+        # already known can still be added.
+        lookups_left = 0 if brief.lookups_down else 2 * count + 10
+        asked = False
         errors_in_a_row = 0
-        position = 0
-        while len(chosen) < count and position < len(order):
+        crowd: list[dict] = []      # an artist's third song and later
+        waiting = list(order)
+        while len(chosen) < count and (waiting or crowd):
+            if not waiting:
+                # Nothing else is left: more by the same artists it is.
+                waiting, crowd, guard.per_artist = crowd, [], 0
             batch: list[dict] = []
+            to_confirm: list[dict] = []
             while (
-                position < len(order)
-                and len(batch) < RESOLVE_CONCURRENCY
+                waiting and len(batch) < RESOLVE_CONCURRENCY
                 and len(chosen) + len(batch) < count
             ):
-                entry = order[position]
-                position += 1
-                if entry["track"]:
+                entry = waiting.pop(0)
+                if guard.crowded(entry):
+                    crowd.append(entry)
+                elif not fits(entry):
+                    continue
+                elif self._unconfirmed(brief, known.get(id(entry), {})):
+                    brief.store_checks -= 1
+                    to_confirm.append(entry)
+                    batch.append(entry)
+                elif entry["track"]:
                     take(entry, "remembered")
                 elif lookups_left > 0:
-                    lookups_left -= 1
                     batch.append(entry)
             if not batch:
-                # The scan above only stops short of a full batch at the end
-                # of the pool or once enough tracks are chosen.
-                break
+                continue
             # The progress write rides alongside the lookups it describes
             # rather than in front of them: it costs the build no time.
-            _, *results = await asyncio.gather(
+            await asyncio.gather(
                 progress.update(
                     considering=[_brief(e["title"], e["artist"]) for e in batch],
-                    picked=picked(), skipped=skipped,
+                    picked=picked(), skipped=skipped, rejected=rejected(),
                 ),
-                *(self._resolve(e) for e in batch),
-                return_exceptions=True,
+                *(self._confirm(e, known, brief) for e in to_confirm),
             )
-            for entry, result in zip(batch, results, strict=True):
+            # Checked again with what the store said, and against the rest
+            # of the batch only once taken: two of it may be one song.
+            batch = [e for e in batch if fits(e)]
+            to_find = [e for e in batch if not e["track"]][:max(0, lookups_left)]
+            lookups_left -= len(to_find)
+            if to_find:
+                if asked:
+                    await self.sleep(LOOKUP_PAUSE_S)
+                asked = True
+            results = await asyncio.gather(
+                *(self._resolve(e) for e in to_find), return_exceptions=True,
+            )
+            answers = {id(e): r for e, r in zip(to_find, results, strict=True)}
+            for entry in batch:
+                if entry["track"]:
+                    if guard.crowded(entry):
+                        crowd.append(entry)
+                    elif fits(entry):
+                        take(entry, "remembered")
+                    continue
+                if id(entry) not in answers:
+                    continue                # no lookups left for it
+                result = answers[id(entry)]
                 candidate = _brief(entry["title"], entry["artist"])
                 reason = entry.get("reason") or ""
                 if isinstance(result, BaseException):
                     errors_in_a_row += 1
+                    failed += 1
                     # Not a verdict on the song: the lookup itself failed.
                     progress.record(
                         self.clock(), "skip", candidate=candidate, reason=reason,
@@ -1212,17 +1643,51 @@ class AiPlaylistBuilder:
                         self.clock(), "skip", candidate=candidate, reason=reason,
                         why="no-match",
                     )
-                else:
-                    entry["track"], how = result
+                    continue
+                entry["track"], how = result
+                if guard.crowded(entry):
+                    crowd.append(entry)     # found, and kept for later
+                elif fits(entry):
                     take(entry, how)
             going()
             if errors_in_a_row >= MAX_CONSECUTIVE_ERRORS:
                 # Lavalink (or YouTube behind it) is failing, not the songs.
                 # Stop asking rather than mark a whole pool dead.
+                brief.lookups_down = True
                 break
         going()
-        await progress.update(considering=[], picked=picked(), skipped=skipped)
+        await progress.update(
+            considering=[], picked=picked(), skipped=skipped, rejected=rejected(),
+        )
         return chosen
+
+    def _unconfirmed(self, brief: _Brief, facts: dict) -> bool:
+        """Is this a date to ask the music store about?"""
+        return (
+            self.facts is not None and brief.guard.dated and brief.store_checks > 0
+            and not facts.get("release_date")
+        )
+
+    async def _confirm(self, entry: dict, known: dict[int, dict], brief: _Brief) -> None:
+        """Ask the music store when a song came out, if that is not known,
+        and keep the answer. Best-effort: no answer leaves the date the
+        search gave."""
+        facts = known.get(id(entry), {})
+        try:
+            found = await asyncio.wait_for(
+                self.facts.lookup(entry["title"], entry["artist"]), STORE_CHECK_TIMEOUT_S
+            )
+        except StoreBusy:
+            brief.store_checks = 0          # asked too often: not again this build
+            return
+        except Exception as exc:  # noqa: BLE001 — optional step
+            log.warning("release date not confirmed: %s", type(exc).__name__)
+            return
+        if found is None:
+            return
+        known[id(entry)] = {**facts, **{k: v for k, v in found.as_dict().items() if v}}
+        if self.catalog is not None:
+            await self.catalog.save_facts(entry["title"], entry["artist"], found.as_dict())
 
     async def _resolve(self, entry: dict) -> tuple[dict, str] | None:
         """One candidate -> (track data, the ground it was matched on), or

@@ -6,7 +6,7 @@ Lavalink at runtime (`POST /youtube`, no restart), and persists them to the
 tokens volume for Lavalink cold starts. Contract with pot-provider is
 pinned in ADR-0004.
 
-**Status:** Active since M2.
+**Status:** production.
 
 **Run:** `pip install -e ".[dev]" && python -m minter` · Tests: `pytest`
 
