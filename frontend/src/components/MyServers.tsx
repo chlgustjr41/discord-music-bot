@@ -15,18 +15,8 @@ import { RememberLoginCheckbox } from "./RememberLoginCheckbox";
 import { safeArtworkUrl } from "../lib/artwork";
 import { isSnowflake } from "../lib/limits";
 import type { KnownVoiceChannel, ServerState } from "../types";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import {
-  ExternalLink,
-  Loader2,
-  LogIn,
-  LogOut,
-  Music,
-  Plus,
-  Volume2,
-} from "lucide-react";
+import { Loader2, LogIn, LogOut, Music, Plus, Volume2 } from "lucide-react";
+import "./site.css";
 
 interface LiveServer {
   id: string;
@@ -147,172 +137,163 @@ export function MyServers() {
 
   if (authLoading) {
     return (
-      <div className="flex min-h-screen items-center justify-center">
-        <Loader2 className="h-8 w-8 animate-spin text-primary" />
+      <div className="jb site">
+        <div className="site-busy" role="status">
+          <Loader2 size={28} className="animate-spin" aria-hidden="true" />
+          <span className="sr">Loading</span>
+        </div>
       </div>
     );
   }
 
   if (!user) {
     return (
-      <div className="flex min-h-screen items-center justify-center p-4">
-        <Card className="w-full max-w-md">
-          <CardHeader className="text-center">
-            <CardTitle className="text-2xl font-bold">My Servers</CardTitle>
-            <CardDescription>
-              Sign in to see your servers, summon the bot, and jump into live
-              sessions. No account? Enter a session code instead.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <Button onClick={signInWithGoogle} className="w-full" size="lg">
-              <LogIn className="mr-2 h-4 w-4" />
+      <div className="jb site">
+        <main className="site-centre">
+          <header className="site-centre-head">
+            <h1 className="site-title">My servers</h1>
+            <p className="soft">
+              Sign in to see your servers, summon the bot, and jump into live sessions. No
+              account? Enter a session code instead.
+            </p>
+          </header>
+          <div className="site-well site-stack">
+            <button type="button" className="btn main site-full" onClick={signInWithGoogle}>
+              <LogIn size={20} aria-hidden="true" />
               Sign in with Google
-            </Button>
+            </button>
             <RememberLoginCheckbox />
             {authError && (
-              <p className="text-center text-sm text-destructive">{authError}</p>
+              <p className="site-error" role="alert">
+                {authError}
+              </p>
             )}
-            <Button variant="ghost" className="w-full" onClick={() => navigate("/app")}>
+            <button type="button" className="btn site-full" onClick={() => navigate("/app")}>
               Use a session code instead
-            </Button>
-          </CardContent>
-        </Card>
+            </button>
+          </div>
+        </main>
       </div>
     );
   }
 
   return (
-    <>
-      <header className="border-b bg-card/50 backdrop-blur supports-backdrop-filter:bg-card/60">
-        <div className="mx-auto flex max-w-3xl items-center px-4 py-3">
-          <button
-            type="button"
-            onClick={() => navigate("/")}
-            className="-mx-2 flex items-center gap-2 rounded-md px-2 py-1 text-sm font-semibold transition-colors hover:bg-muted/50"
-          >
-            <img src="/favicon.svg" alt="" className="h-6 w-6" />
-            <span>Jacky Music</span>
+    <div className="jb site">
+      <header className="site-bar site-bar-doc">
+        <button type="button" className="site-home" onClick={() => navigate("/")}>
+          <span className="site-wordmark">Jacky Music</span>
+        </button>
+        <div className="site-bar-end">
+          <span className="site-bar-mail cut">{user.email}</span>
+          <button type="button" className="btn plain" onClick={logout}>
+            <LogOut size={18} aria-hidden="true" />
+            Sign out
           </button>
-          <div className="ml-auto flex items-center gap-2">
-            <span className="hidden text-xs text-muted-foreground sm:inline">{user.email}</span>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="text-muted-foreground hover:text-foreground"
-              onClick={logout}
-            >
-              <LogOut className="mr-1 h-3 w-3" />
-              Sign out
-            </Button>
-          </div>
         </div>
       </header>
 
-      <div className="mx-auto max-w-3xl space-y-4 p-4">
-        <div className="flex items-center justify-between">
-          <h1 className="text-xl font-bold">My Servers</h1>
-          <Button size="sm" variant="outline" onClick={() => navigate("/activate")}>
-            <Plus className="mr-1 h-3 w-3" />
+      <main className="site-doc">
+        <div className="site-doc-head">
+          <h1 className="site-title">My servers</h1>
+          <button type="button" className="btn" onClick={() => navigate("/activate")}>
+            <Plus size={18} aria-hidden="true" />
             Activate a server
-          </Button>
+          </button>
         </div>
 
-        {error && <p className="text-sm text-destructive">{error}</p>}
+        {error && (
+          <p className="site-error" role="alert" style={{ marginBottom: 12 }}>
+            {error}
+          </p>
+        )}
 
         {loading ? (
-          <div className="flex items-center justify-center py-10 text-muted-foreground">
-            <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading your servers…
+          <div className="site-busy" role="status">
+            <Loader2 size={20} className="animate-spin" aria-hidden="true" />
+            Loading your servers…
           </div>
         ) : servers.length === 0 ? (
-          <Card>
-            <CardContent className="space-y-3 p-6 text-center">
-              <p className="text-sm text-muted-foreground">
-                No servers are activated for this account yet.
-              </p>
-              <Button onClick={() => navigate("/activate")}>
-                <Plus className="mr-2 h-4 w-4" />
-                Activate your first server
-              </Button>
-            </CardContent>
-          </Card>
+          <div className="empty blank">
+            <p>No servers are activated for this account yet.</p>
+            <button type="button" className="btn main" onClick={() => navigate("/activate")}>
+              <Plus size={20} aria-hidden="true" />
+              Activate your first server
+            </button>
+          </div>
         ) : (
-          servers.map(({ id, state }) => {
-            const live = !!state?.sessionCode;
-            const channels = state?.knownVoiceChannels ?? [];
-            const icon = safeArtworkUrl(state?.serverIcon);
-            return (
-              <Card key={id}>
-                <CardContent className="space-y-3 p-4">
-                  <div className="flex items-center gap-3">
-                    {icon ? (
-                      <img src={icon} alt="" className="h-10 w-10 rounded-full" />
-                    ) : (
-                      <div className="flex h-10 w-10 items-center justify-center rounded-full bg-primary/10">
-                        <Music className="h-5 w-5 text-primary" />
-                      </div>
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate font-medium">{state?.serverName || id}</p>
-                      <div className="mt-0.5 flex items-center gap-2">
-                        <div
-                          className={`h-2 w-2 rounded-full ${live ? "bg-green-500" : "bg-muted-foreground/40"}`}
-                        />
-                        <span className="text-xs text-muted-foreground">
+          <ul className="site-servers">
+            {servers.map(({ id, state }) => {
+              const live = !!state?.sessionCode;
+              const channels = state?.knownVoiceChannels ?? [];
+              const icon = safeArtworkUrl(state?.serverIcon);
+              return (
+                <li key={id} className="site-server">
+                  <div className="site-row">
+                    <span className="site-avatar site-avatar-lg">
+                      {icon ? (
+                        <img src={icon} alt="" />
+                      ) : (
+                        <Music size={20} aria-hidden="true" />
+                      )}
+                    </span>
+                    <div className="site-grow">
+                      <h2 className="cut">{state?.serverName || id}</h2>
+                      <div className="site-status">
+                        <span className={live ? "site-dot site-dot-live" : "site-dot"} aria-hidden="true" />
+                        <span>
                           {live
                             ? `Live in ${state?.voiceChannelName ?? "voice"}`
                             : "No active session"}
                         </span>
-                        {live && (
-                          <Badge variant="secondary" className="font-mono text-[10px]">
-                            {state?.sessionCode}
-                          </Badge>
-                        )}
+                        {live && <span className="site-codechip">{state?.sessionCode}</span>}
                       </div>
                     </div>
                     {live && (
-                      <Button size="sm" onClick={() => navigate(`/dashboard/${state!.sessionCode}`)}>
-                        <ExternalLink className="mr-1 h-3 w-3" />
+                      <button
+                        type="button"
+                        className="btn main"
+                        onClick={() => navigate(`/dashboard/${state!.sessionCode}`)}
+                      >
                         Join
-                      </Button>
+                      </button>
                     )}
                   </div>
 
                   {!live &&
                     (channels.length > 0 ? (
-                      <div className="flex flex-wrap gap-2">
+                      <div className="site-row" style={{ flexWrap: "wrap", gap: 8 }}>
                         {channels.map((channel) => {
                           const key = `${id}:${channel.id}`;
                           return (
-                            <Button
+                            <button
                               key={channel.id}
-                              size="sm"
-                              variant="outline"
+                              type="button"
+                              className="btn"
                               disabled={pending !== null}
                               onClick={() => summon(id, channel)}
                             >
                               {pending === key ? (
-                                <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                                <Loader2 size={18} className="animate-spin" aria-hidden="true" />
                               ) : (
-                                <Volume2 className="mr-1 h-3 w-3" />
+                                <Volume2 size={18} aria-hidden="true" />
                               )}
                               {channel.name}
-                            </Button>
+                            </button>
                           );
                         })}
                       </div>
                     ) : (
-                      <p className="text-xs text-muted-foreground">
+                      <p className="site-note">
                         No visited voice channels yet — run{" "}
-                        <span className="font-mono">j!start</span> once and they'll appear here.
+                        <code className="site-code">j!start</code> once and they'll appear here.
                       </p>
                     ))}
-                </CardContent>
-              </Card>
-            );
-          })
+                </li>
+              );
+            })}
+          </ul>
         )}
-      </div>
-    </>
+      </main>
+    </div>
   );
 }

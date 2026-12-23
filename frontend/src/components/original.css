@@ -1,0 +1,15 @@
+/* The original dashboard's lettering, while it is the side that is up. Set on
+   <html> by OriginalDashboard, since its dialogs open outside its own tree. */
+@import url('https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&display=swap');
+@import "@fontsource-variable/geist";
+@layer base {
+  html.original { font-family: 'Geist Variable', sans-serif; }
+  html.original :is(h1, h2, h3) { font-family: 'Syne', 'Geist Variable', sans-serif; letter-spacing: -0.01em; }
+}
+@layer utilities {
+  html.original .font-heading { font-family: 'Syne', 'Geist Variable', sans-serif; }
+}
+/* The account button is shared with the other pages; here it has its old size. */
+html.original .acct { font-family: 'Geist Variable', sans-serif; }
+html.original .acct-signin { gap: 6px; min-height: 0; padding: 8px 14px; font: 500 13px/1.5 'Geist Variable', sans-serif; }
+html.original .acct-signin svg { width: 14px; height: 14px; }

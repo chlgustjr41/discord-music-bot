@@ -96,6 +96,7 @@ export interface CatalogTracksState {
 }
 
 const REFRESH_MS = 2 * 60_000;
+const NOBODY: MemberAccess = { url: "", serverId: "", token: "" };
 
 /**
  * The catalog's songs, newest first, from the bot itself. Asked for again
@@ -104,15 +105,26 @@ const REFRESH_MS = 2 * 60_000;
  * changes. An unchanged list is not downloaded twice.
  */
 export function useCatalogTracks(
-  { url, serverId, token }: MemberAccess,
+  access: MemberAccess | null,
   songs: number,
 ): CatalogTracksState {
+  // Without a sign-in there is nobody to ask as: nothing is fetched.
+  const { url, serverId, token } = access ?? NOBODY;
   const [state, setState] = useState<CatalogTracksState>({
     tracks: undefined, total: 0, problem: null,
   });
   const tag = useRef("");
 
+  // Another sign-in, or none: nothing of the last one's stays.
+  useEffect(
+    () => () => {
+      tag.current = "";
+      setState({ tracks: undefined, total: 0, problem: null });
+    },
+    [token],
+  );
   useEffect(() => {
+    if (!token) return;
     const abort = new AbortController();
     const load = async () => {
       if (document.hidden && tag.current) return;

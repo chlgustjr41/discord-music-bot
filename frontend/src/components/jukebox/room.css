@@ -1,0 +1,40 @@
+/* The room: what the mockup did not have a rule for. The rest is in jukebox.css.
+   Imported after it, by index.css. */
+@layer components {
+.jb {
+  /* The page cuts off what leaves it: room for the focus rings at its edges. */
+  .panel > .room { padding-left: 4px; margin-left: -4px; }
+  .room .later:not(:first-child) { margin-top: 26px; } .room .saying { text-wrap: balance; }
+  .room .apartrow .plain { padding: 0 12px; }
+  .room .whole { grid-column: 1 / -1; min-width: 0; }
+  .room .wrong { color: var(--coral); font-size: 15px; }
+  .room .btn[aria-disabled=true] { opacity: .45; cursor: not-allowed; } .room .btn[aria-disabled=true]:hover { background: none; }
+
+  .room .disc img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+  .room .disc.away img { opacity: .5; }
+  .room .fact strong.cut { display: block; }
+  .room .fact.code { padding-bottom: 14px; }
+  .room .renaming, .room .newword { flex: 1; display: flex; gap: 8px; min-width: 0; } .room .newword { margin-bottom: 6px; }
+  .room .renaming .field, .room .newword .field { flex: 1; } .room .newword .field, .room .sift .field { background: var(--cabinet); }
+  /* The sign-in says how it went under its button, over the row's whole width. */
+  .room .members { flex-wrap: wrap; } .room .members > div:first-child { flex: 1 1 220px; }
+  .room .members > .signin { display: contents; } .room .signin > p { flex: 1 0 100%; } .room .signin > p:empty { display: none; }
+
+  .room .likely { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); column-gap: 28px; }
+  .room .likely li { padding: 4px 0; } .room .likely .why { color: var(--soft); font-size: 15px; line-height: 19px; }
+
+  .room .chip.set { gap: 8px; } .room .chip.set small { color: var(--soft); font-size: 14px; }
+  .room .sift { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
+  .room .sift .racks { margin: 0; } .room .sift .field { flex: 1 1 260px; max-width: 380px; margin-left: auto; }
+  .room .track a { text-underline-offset: 4px; } .room .track a:hover { text-decoration: underline; }
+  .room .btn.more { width: 100%; margin-top: 10px; }
+
+  @media (max-width: 1240px) { .room .likely { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+  @media (max-width: 700px) {
+    .panel > .room { padding-right: 4px; margin-right: -4px; }
+    .room .likely { grid-template-columns: minmax(0,1fr); }
+    .room .apartrow { gap: 4px; } .room .apartrow .plain { padding: 0 6px; }
+    .room .sift .field { max-width: none; margin: 0; flex-basis: 100%; }
+  }
+}
+}

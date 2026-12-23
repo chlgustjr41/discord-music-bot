@@ -5,16 +5,8 @@ import { useAuth } from "../hooks/useAuth";
 import { RememberLoginCheckbox } from "./RememberLoginCheckbox";
 import { isSnowflake } from "../lib/limits";
 import { useNavigate } from "react-router-dom";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Button } from "@/components/ui/button";
 import { CheckCircle, LogIn, LogOut, ArrowLeft, Loader2 } from "lucide-react";
+import "./site.css";
 
 const TAKEN_MESSAGE =
   "This server has already been activated by another account. " +
@@ -100,130 +92,116 @@ export function ActivateServer() {
 
   if (authLoading) {
     return (
-      <div className="flex min-h-screen items-center justify-center">
-        <Loader2 className="h-8 w-8 animate-spin text-primary" />
+      <div className="jb site">
+        <div className="site-busy" role="status">
+          <Loader2 size={28} className="animate-spin" aria-hidden="true" />
+          <span className="sr">Loading</span>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center p-4">
-      <Card className="w-full max-w-md">
-        <CardHeader className="text-center">
-          <CardTitle className="text-2xl font-bold">
-            Activate Your Server
-          </CardTitle>
-          <CardDescription>
+    <div className="jb site">
+      <main className="site-centre">
+        <header className="site-centre-head">
+          <h1 className="site-title">Activate your server</h1>
+          <p className="soft">
             {!user
               ? "Sign in with Google to activate Jacky Music for your Discord server."
               : status === "done"
                 ? "Your server is now activated!"
                 : "Enter your Discord Server ID to activate."}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
+          </p>
+        </header>
+
+        <div className="site-well site-stack">
           {!user ? (
             <>
-              <Button onClick={signInWithGoogle} className="w-full" size="lg">
-                <LogIn className="mr-2 h-4 w-4" />
+              <button type="button" className="btn main site-full" onClick={signInWithGoogle}>
+                <LogIn size={20} aria-hidden="true" />
                 Sign in with Google
-              </Button>
+              </button>
               <RememberLoginCheckbox />
               {authError && (
-                <p className="text-sm text-destructive text-center">
+                <p className="site-error" role="alert">
                   {authError}
                 </p>
               )}
             </>
           ) : status === "done" ? (
-            <div className="space-y-4 text-center">
-              <CheckCircle className="mx-auto h-12 w-12 text-primary" />
-              <p className="text-foreground">
-                Server{" "}
-                <span className="font-mono font-bold">{serverId}</span> has
-                been activated!
+            <div className="site-stack site-stack-centre">
+              <CheckCircle size={40} className="site-ok" aria-hidden="true" />
+              <p>
+                Server <strong className="site-id">{serverId}</strong> has been activated!
               </p>
-              <p className="text-sm text-muted-foreground">
-                Jacky Music will now respond to commands in your server.
-              </p>
-              <Button onClick={() => navigate("/me")} className="w-full">
+              <p className="soft">Jacky Music will now respond to commands in your server.</p>
+              <button type="button" className="btn main site-full" onClick={() => navigate("/me")}>
                 Go to My Servers
-              </Button>
-              <Button
-                onClick={() => navigate("/")}
-                variant="outline"
-                className="w-full"
-              >
-                <ArrowLeft className="mr-2 h-4 w-4" />
+              </button>
+              <button type="button" className="btn site-full" onClick={() => navigate("/")}>
+                <ArrowLeft size={18} aria-hidden="true" />
                 Back to Home
-              </Button>
+              </button>
             </div>
           ) : (
             <>
-              <div className="flex items-center justify-between">
-                <p className="text-sm text-muted-foreground">
-                  Signed in as{" "}
-                  <span className="font-medium text-foreground">
-                    {user.email}
-                  </span>
+              <div className="site-row">
+                <p className="soft site-grow cut">
+                  Signed in as <strong>{user.email}</strong>
                 </p>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="text-muted-foreground hover:text-foreground"
-                  onClick={logout}
-                >
-                  <LogOut className="mr-1 h-3 w-3" />
+                <button type="button" className="btn plain" onClick={logout}>
+                  <LogOut size={18} aria-hidden="true" />
                   Sign Out
-                </Button>
+                </button>
               </div>
-              <div className="space-y-2">
-                <Input
-                  type="text"
-                  value={serverId}
-                  onChange={(e) => setServerId(e.target.value)}
-                  placeholder="Discord Server ID"
-                  className="font-mono"
-                />
-                <p className="text-xs text-muted-foreground">
-                  Right-click your server name in Discord → Copy Server ID.
-                  Enable Developer Mode in Discord settings if you don't see
-                  this option.
+              <div className="site-stack" style={{ gap: 8 }}>
+                <div className="field site-field-mono">
+                  <input
+                    type="text"
+                    aria-label="Discord Server ID"
+                    aria-describedby="activate-help"
+                    value={serverId}
+                    onChange={(e) => setServerId(e.target.value)}
+                    placeholder="Discord Server ID"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </div>
+                <p id="activate-help" className="site-note">
+                  Right-click your server name in Discord → Copy Server ID. Enable Developer
+                  Mode in Discord settings if you don't see this option.
                 </p>
               </div>
-              <Button
+              <button
+                type="button"
+                className="btn main site-full"
                 onClick={handleActivate}
                 disabled={status === "saving" || !serverId.trim()}
-                className="w-full"
               >
                 {status === "saving" ? (
                   <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    <Loader2 size={20} className="animate-spin" aria-hidden="true" />
                     Activating...
                   </>
                 ) : (
                   "Activate Server"
                 )}
-              </Button>
+              </button>
               {errorMsg && (
-                <p className="text-sm text-destructive text-center">
+                <p className="site-error" role="alert">
                   {errorMsg}
                 </p>
               )}
             </>
           )}
+        </div>
 
-          <Button
-            variant="ghost"
-            size="sm"
-            className="w-full text-muted-foreground"
-            onClick={() => navigate("/")}
-          >
-            <ArrowLeft className="mr-2 h-4 w-4" />
-            Back
-          </Button>
-        </CardContent>
-      </Card>
+        <button type="button" className="btn plain site-back" onClick={() => navigate("/")}>
+          <ArrowLeft size={18} aria-hidden="true" />
+          Back
+        </button>
+      </main>
     </div>
   );
 }

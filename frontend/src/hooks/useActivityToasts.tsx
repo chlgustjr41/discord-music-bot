@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from "react";
-import { toast } from "sonner";
+import { toast as popUp } from "sonner";
 import type { ServerState, Track } from "../types";
 
 /* ------------------------------------------------------------------ */
@@ -118,6 +118,12 @@ function formatTime(s: number): string {
 /*  Batch toast helper                                                */
 /* ------------------------------------------------------------------ */
 
+// The Jukebox dashboard says its own changes itself, under the queue; with
+// `quiet` the changes are still noted for the log, without a pop-up for each.
+let quiet = false;
+const toast: typeof popUp = ((...args: Parameters<typeof popUp>) =>
+  quiet ? "" : popUp(...args)) as typeof popUp;
+
 function showBatchToast(
   title: string,
   tracks: { name: string; position?: number }[]
@@ -142,7 +148,13 @@ export interface LogEntry {
 const BATCH_DEBOUNCE = 1500;
 let logIdCounter = 0;
 
-export function useActivityToasts(state: ServerState | null) {
+export function useActivityToasts(state: ServerState | null, silent = false) {
+  useEffect(() => {
+    quiet = silent;
+    return () => {
+      quiet = false;
+    };
+  }, [silent]);
   const prevRef = useRef<ServerState | null>(null);
   const initialized = useRef(false);
   const [logEntries, setLogEntries] = useState<LogEntry[]>([]);
