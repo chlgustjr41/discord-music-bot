@@ -103,10 +103,6 @@ web app (Google sign-in) before commands work.
 | `j!nowplaying` · `j!reset` — rebuild the voice session, queue preserved | | `j!status` — bot and audio health |
 | | | `j!unlink` — revoke your Stream Deck and dashboard sign-ins |
 
-Local audio nodes (`j!localnode …`) are not part of v2 yet — see
-[FUTURE.md](docs/roadmap/FUTURE.md); the `NodeProvider` seam for them
-already exists.
-
 ## Web Dashboard
 
 Joining voice generates a 6-character session code (also shown in the

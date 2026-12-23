@@ -20,17 +20,12 @@ const FEATURES = [
   {
     icon: Headphones,
     title: "Music playback",
-    desc: "Play from YouTube, SoundCloud, and more via Discord commands or the web dashboard.",
+    desc: "Play from YouTube and SoundCloud via Discord commands or the web dashboard.",
   },
   {
     icon: Globe,
     title: "Web dashboard",
     desc: "Real-time controls, queue management, search, and playlists — all from your browser.",
-  },
-  {
-    icon: Volume2,
-    title: "Local audio node",
-    desc: "Run the audio engine on your own machine for lower latency. No port forwarding needed.",
   },
   {
     icon: BookOpen,
@@ -256,12 +251,13 @@ export function SetupGuide() {
             <CommandTable
               title="Playback"
               commands={[
-                { cmd: "j!play <song>", aliases: "j!p", desc: "Play a song or add to queue (name or URL)" },
+                { cmd: "j!play <song>", aliases: "j!p", desc: "Play a song or add to queue (name, or a YouTube or SoundCloud link)" },
                 { cmd: "j!start", aliases: "j!join", desc: "Join voice channel and get a web session code" },
                 { cmd: "j!pause", desc: "Pause the current track" },
                 { cmd: "j!resume", aliases: "j!unpause", desc: "Resume paused playback" },
                 { cmd: "j!skip", aliases: "j!s", desc: "Skip to the next track" },
-                { cmd: "j!stop", aliases: "j!leave, j!dc", desc: "Stop playback and leave voice" },
+                { cmd: "j!stop", aliases: "j!leave, j!disconnect, j!dc", desc: "Stop playback, clear the queue, and leave voice" },
+                { cmd: "j!reset", desc: "Rejoin voice when playback goes silent; the queue is kept" },
                 { cmd: "j!volume <0-100>", aliases: "j!vol", desc: "Set playback volume" },
                 { cmd: "j!loop", desc: "Cycle loop mode: off \u2192 track \u2192 queue" },
                 { cmd: "j!nowplaying", aliases: "j!np", desc: "Show the currently playing track" },
@@ -270,7 +266,7 @@ export function SetupGuide() {
             <CommandTable
               title="Queue"
               commands={[
-                { cmd: "j!queue", aliases: "j!q", desc: "Show the current queue" },
+                { cmd: "j!queue [page]", aliases: "j!q", desc: "Show the current queue" },
                 { cmd: "j!remove <position>", desc: "Remove a track by its position in the queue" },
                 { cmd: "j!move <from> <to>", desc: "Move a track to a new position" },
                 { cmd: "j!shuffle", desc: "Shuffle the queue" },
@@ -279,10 +275,10 @@ export function SetupGuide() {
             <CommandTable
               title="Playlists"
               commands={[
-                { cmd: "j!playlist save <name>", desc: "Save the current queue as a playlist" },
-                { cmd: "j!playlist load <name>", desc: "Load a saved playlist into the queue" },
+                { cmd: "j!playlist save <name>", aliases: "j!pl save", desc: "Save the current queue as a playlist" },
+                { cmd: "j!playlist load <name>", aliases: "j!pl load", desc: "Load a saved playlist into the queue" },
                 { cmd: "j!playlist list", aliases: "j!pl ls", desc: "List all saved playlists" },
-                { cmd: "j!playlist delete <name>", aliases: "j!pl del", desc: "Delete a saved playlist" },
+                { cmd: "j!playlist delete <name>", aliases: "j!pl del, j!pl rm", desc: "Delete a saved playlist" },
               ]}
             />
             <CommandTable
@@ -290,6 +286,8 @@ export function SetupGuide() {
               commands={[
                 { cmd: "j!session", desc: "Show the current web dashboard session code" },
                 { cmd: "j!history", desc: "Show recent play sessions" },
+                { cmd: "j!status", aliases: "j!health", desc: "Check the bot and its audio" },
+                { cmd: "j!unlink", desc: "Revoke your Discord sign-ins on the Stream Deck, Creative Console, and dashboard" },
                 { cmd: "j!help", desc: "Show all available commands" },
               ]}
             />
@@ -314,82 +312,7 @@ export function SetupGuide() {
             <li>Reorder or remove queue items</li>
             <li>Save and load playlists</li>
             <li>View command history and listening history</li>
-            <li>Connect or disconnect a local audio node</li>
           </ul>
-        </section>
-
-        {/* ───────── Local Audio Node ───────── */}
-        <section className="site-part">
-          <h2>Local audio node (optional)</h2>
-          <p>
-            By default, the bot uses a cloud-hosted audio engine. If you want lower latency,
-            you can run the audio engine locally on your own machine. The bot stays in the
-            cloud — only the audio processing runs locally, resulting in a shorter path to
-            Discord's voice servers.
-          </p>
-
-          <div className="site-well site-stack">
-            <h3>Setup</h3>
-            <ol className="site-ol">
-              <li>
-                Install{" "}
-                <a
-                  href="https://docs.docker.com/get-docker/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="site-link"
-                >
-                  Docker Desktop
-                </a>{" "}
-                on your machine.
-              </li>
-              <li>
-                Clone and run the setup script from{" "}
-                <a
-                  href="https://github.com/chlgustjr41/jacky-music-local"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="site-link"
-                >
-                  jacky-music-local
-                </a>
-                :
-                <div className="site-stack">
-                  <pre className="site-pre">
-                    git clone https://github.com/chlgustjr41/jacky-music-local.git
-                  </pre>
-                  <pre className="site-pre">cd jacky-music-local && bash setup.sh</pre>
-                  <p className="site-note">
-                    On Windows PowerShell, use <code className="site-code">.\setup.ps1</code>{" "}
-                    instead.
-                  </p>
-                </div>
-              </li>
-              <li>
-                The script prints a tunnel URL and password. Connect via Discord or the web
-                dashboard:
-                <div className="site-stack">
-                  <p className="soft">
-                    <strong>Discord:</strong>{" "}
-                    <code className="site-code">
-                      j!localnode connect &lt;url&gt; &lt;password&gt;
-                    </code>
-                  </p>
-                  <p className="soft">
-                    <strong>Web dashboard:</strong> Click the{" "}
-                    <span className="site-tag">Cloud</span> badge in the header and enter the
-                    URL and password.
-                  </p>
-                </div>
-              </li>
-            </ol>
-            <p className="soft">
-              The local node auto-shuts down after 15 minutes of inactivity. If the connection
-              drops, the bot automatically falls back to the cloud engine and will attempt to
-              reconnect in the background. To permanently disconnect, use{" "}
-              <code className="site-code">j!localnode disconnect</code> or the web dashboard.
-            </p>
-          </div>
         </section>
 
         {/* ───────── Troubleshooting ───────── */}

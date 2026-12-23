@@ -4,11 +4,8 @@ import {
   Globe,
   List,
   BookOpen,
-  Zap,
   Hash,
-  ArrowRight,
   ExternalLink,
-  Terminal,
   Bot,
   GitFork,
   Headphones,
@@ -20,12 +17,7 @@ const BOT_INVITE_URL = BOT_CLIENT_ID
   ? `https://discord.com/oauth2/authorize?client_id=${BOT_CLIENT_ID}&permissions=3230720&scope=bot`
   : "https://discord.com/developers/applications";
 
-// Gate for the local-node feature. Set VITE_SHOW_LOCAL_NODE="true" in the
-// frontend env and rebuild to show the Local Audio Node feature card, its
-// j!localnode commands, nav link, hero CTA, and dedicated setup section.
-const SHOW_LOCAL_NODE = import.meta.env.VITE_SHOW_LOCAL_NODE === "true";
 const GITHUB_BOT = "https://github.com/chlgustjr41/discord-music-bot";
-const GITHUB_LOCAL = "https://github.com/chlgustjr41/jacky-music-local";
 
 const FEATURES = [
   {
@@ -48,15 +40,6 @@ const FEATURES = [
     title: "Playlists and history",
     desc: "Save any queue as a named playlist. Import from YouTube playlist URLs or load from history.",
   },
-  ...(SHOW_LOCAL_NODE
-    ? [
-        {
-          icon: Zap,
-          title: "Local audio node",
-          desc: "Run Lavalink on your machine via Cloudflare tunnel. Lower latency, no port forwarding, auto-shutdown.",
-        },
-      ]
-    : []),
   {
     icon: Hash,
     title: "Session codes",
@@ -66,10 +49,12 @@ const FEATURES = [
 
 const COMMANDS: [string, string][] = [
   ["j!play <query/URL>", "Play or queue a track"],
+  ["j!start", "Join and start a web session"],
   ["j!pause", "Pause playback"],
   ["j!resume", "Resume playback"],
   ["j!skip", "Skip the current track"],
-  ["j!stop", "Stop and disconnect"],
+  ["j!stop", "Stop, clear the queue, and leave"],
+  ["j!reset", "Fix silent playback, queue kept"],
   ["j!nowplaying", "Current track info"],
   ["j!volume <0–100>", "Set volume level"],
   ["j!loop", "Cycle: off → track → queue"],
@@ -78,17 +63,14 @@ const COMMANDS: [string, string][] = [
   ["j!remove <pos>", "Remove track by position"],
   ["j!move <from> <to>", "Reorder a track"],
   ["j!playlist save <name>", "Save queue as playlist"],
-  ["j!playlist load <name>", "Load a saved playlist"],
+  ["j!playlist load <name>", "Queue a saved playlist"],
   ["j!playlist list", "List all saved playlists"],
+  ["j!playlist delete <name>", "Delete a saved playlist"],
   ["j!history", "Recent play sessions"],
   ["j!session", "Show session code + link"],
-  ...(SHOW_LOCAL_NODE
-    ? ([
-        ["j!localnode connect <url> <pw>", "Connect local audio node"],
-        ["j!localnode disconnect", "Switch back to cloud"],
-        ["j!localnode status", "Show audio backend"],
-      ] as [string, string][])
-    : []),
+  ["j!status", "Check the bot and its audio"],
+  ["j!unlink", "Revoke your Discord sign-ins"],
+  ["j!help", "Show all commands"],
 ];
 
 interface StepLink {
@@ -126,31 +108,6 @@ const BOT_STEPS: BotStep[] = [
     code: "j!session",
     cta: { label: "Enter Session Code", href: "/app", external: false },
   },
-];
-
-const LOCAL_STEPS = [
-  {
-    title: "Clone the repo",
-    desc: "Download the local audio node setup. Requires Docker Desktop installed and running.",
-    code: "git clone https://github.com/chlgustjr41/jacky-music-local.git\ncd jacky-music-local",
-  },
-  {
-    title: "Run setup",
-    desc: "One command starts Lavalink, opens a Cloudflare tunnel, and prints your connection command.",
-    code: "# Windows PowerShell\n.\\setup.ps1\n\n# macOS / Linux / Git Bash\nbash setup.sh",
-  },
-  {
-    title: "Connect in Discord",
-    desc: "Paste the j!localnode connect command printed by the setup script into your Discord server.",
-    code: "j!localnode connect https://xxxx.trycloudflare.com <password>",
-  },
-];
-
-const LOCAL_PATH = [
-  { label: "Your Machine", sub: "Lavalink audio" },
-  { label: "Cloudflare Tunnel", sub: "Secure exposure" },
-  { label: "Jacky Music Bot", sub: "GCP cloud" },
-  { label: "Discord Voice", sub: "Audio stream" },
 ];
 
 const TECH = ["Python 3.11", "discord.py", "Lavalink v4", "React 19", "Firebase", "Cloudflare"];
@@ -257,11 +214,6 @@ export function LandingPage() {
             <a href="#setup" className="site-nav-link">
               Setup
             </a>
-            {SHOW_LOCAL_NODE && (
-              <a href="#setup-local" className="site-nav-link">
-                Local Node
-              </a>
-            )}
             <a
               href={BOT_INVITE_URL}
               target="_blank"
@@ -298,12 +250,6 @@ export function LandingPage() {
                 <ExternalLink size={16} aria-hidden="true" />
                 <span className="sr">(opens in a new tab)</span>
               </a>
-              {SHOW_LOCAL_NODE && (
-                <a href="#setup-local" className="btn">
-                  <Terminal size={18} aria-hidden="true" />
-                  Local Audio Setup
-                </a>
-              )}
               <button type="button" onClick={() => goTo("/app")} className="btn">
                 Open Dashboard
               </button>
@@ -402,75 +348,6 @@ export function LandingPage() {
               })}
             </ol>
           </section>
-
-          {/* ── SETUP: LOCAL NODE ── */}
-          {SHOW_LOCAL_NODE && (
-            <section id="setup-local" className="site-section">
-              <div className="site-section-head">
-                <h2 className="site-h2">Lower latency with a local node</h2>
-                <p className="site-sub">
-                  Run the audio engine on your own machine. A Cloudflare tunnel exposes it
-                  securely — no port forwarding or firewall changes needed.
-                </p>
-              </div>
-
-              {/* Architecture diagram */}
-              <div className="site-well">
-                <h3>Audio path with local node</h3>
-                <ol className="site-flow">
-                  {LOCAL_PATH.map((node, i) => (
-                    <li key={node.label}>
-                      {i > 0 && <ArrowRight size={18} aria-hidden="true" />}
-                      <div>
-                        <strong>{node.label}</strong>
-                        <span>{node.sub}</span>
-                      </div>
-                    </li>
-                  ))}
-                </ol>
-              </div>
-
-              <ol className="site-localsteps">
-                {LOCAL_STEPS.map((step, i) => (
-                  <li key={step.title}>
-                    <span className="site-num" aria-hidden="true">
-                      {i + 1}
-                    </span>
-                    <h3>
-                      <span className="sr">Step {i + 1}: </span>
-                      {step.title}
-                    </h3>
-                    <p>{step.desc}</p>
-                    <pre className="site-pre">
-                      {step.code.split("\n").map((line, n) => (
-                        <span key={n}>
-                          {line.startsWith("#") ? (
-                            <span className="site-pre-quiet">{line}</span>
-                          ) : (
-                            <>
-                              {/* A shell line gets a prompt; a Discord command does not. */}
-                              {line !== "" && !line.startsWith("j!") && (
-                                <span className="site-pre-quiet">$ </span>
-                              )}
-                              {line}
-                            </>
-                          )}
-                          {"\n"}
-                        </span>
-                      ))}
-                    </pre>
-                  </li>
-                ))}
-              </ol>
-
-              <a href={GITHUB_LOCAL} target="_blank" rel="noopener noreferrer" className="btn">
-                <GitFork size={18} aria-hidden="true" />
-                jacky-music-local on GitHub
-                <ExternalLink size={16} aria-hidden="true" />
-                <span className="sr">(opens in a new tab)</span>
-              </a>
-            </section>
-          )}
         </div>
       </main>
 
@@ -497,15 +374,6 @@ export function LandingPage() {
               >
                 <GitFork size={16} aria-hidden="true" />
                 discord-music-bot
-              </a>
-              <a
-                href={GITHUB_LOCAL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="site-foot-link"
-              >
-                <GitFork size={16} aria-hidden="true" />
-                jacky-music-local
               </a>
               <button type="button" onClick={() => goTo("/app")} className="site-foot-link">
                 Open Dashboard
