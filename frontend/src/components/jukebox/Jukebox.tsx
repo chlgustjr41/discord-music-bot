@@ -5,8 +5,7 @@ import { useAiBuild } from "../../hooks/useAiBuild";
 import { isFinished } from "../../lib/aiBuild";
 import { many } from "../../lib/jukebox";
 import { isAllowedPhotoUrl, isAnonymousId, type Participant } from "../../lib/presence";
-import type { ServerState } from "../../types";
-import type { LogEntry } from "../../hooks/useActivityToasts";
+import type { DesignProps } from "../design";
 import { Disc } from "./Disc";
 import { typing, useMedia } from "./feel";
 import { Dialog } from "./kit";
@@ -31,24 +30,6 @@ const PLACES: [Place, string, LucideIcon][] = [
   ["room", "The room", Users],
 ];
 
-export interface JukeboxProps {
-  serverId: string;
-  sessionCode: string;
-  state: ServerState;
-  people: Participant[];
-  /** Which of the people is this browser. */
-  selfId: string | null;
-  resetting: boolean;
-  /** What happened on this page since it was opened. */
-  log: LogEntry[];
-  onReset: () => void;
-  onEnd: () => void;
-  /** Turn over to the original design; rejects when it could not be loaded. */
-  onTurn: () => Promise<void>;
-  /** The pointer is on the way there: a moment to load it ahead of the press. */
-  onNearTurn: () => void;
-}
-
 const TURN_MS = 7000;
 /** About how wide a name is in the sign's lettering, in ems; Korean, Japanese
  *  and Chinese characters take more than twice the room of a Latin letter. */
@@ -58,7 +39,7 @@ const emsOf = (name: string) => [...name].reduce((sum, c) => sum + (c >= "\u2e80
  * The name over the door: "‹server› Radio", turning every few seconds to
  * "‹voice channel› Radio" and back. Pointing at the name (or focusing it)
  * holds it still and shows both in full. "Radio" itself turns the whole
- * dashboard over to its original design.
+ * dashboard over to its next design.
  */
 function Sign({ server, channel, onTurn, onNearTurn }: {
   server?: string;
@@ -178,7 +159,7 @@ function Dock({ onOpen }: { onOpen: () => void }) {
 }
 
 /** The whole dashboard: the player and queue on one side, the places on the other. */
-export function Jukebox({ serverId, sessionCode, state, people, selfId, resetting, log, onReset, onEnd, onTurn, onNearTurn }: JukeboxProps) {
+export function Jukebox({ serverId, sessionCode, state, people, selfId, resetting, log, onReset, onEnd, onTurn, onNearTurn }: DesignProps) {
   const phone = useMedia("(max-width: 1000px)");
   const mid = useMedia("(max-width: 1240px)");
   const cols = mid ? 2 : 3;
@@ -331,7 +312,7 @@ export function Jukebox({ serverId, sessionCode, state, people, selfId, resettin
         <img src="/favicon.svg" alt="" width={36} height={36} />
       </Link>
       <Sign server={state.serverName} channel={state.voiceChannelName} onNearTurn={onNearTurn}
-        onTurn={() => void onTurn().catch(() => jb.say("The original design could not be loaded. Refresh the page and try again."))} />
+        onTurn={() => void onTurn().catch(() => jb.say("The next design could not be loaded. Refresh the page and try again."))} />
       <Crowd people={people} selfId={selfId} max={faces} />
     </header>
   );

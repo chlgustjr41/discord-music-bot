@@ -12,6 +12,8 @@ export interface Rating {
   message: string;
   needsSignIn: boolean;
   signedIn: (token: string) => void;
+  /** Gives up the press that waits for a sign-in. */
+  cancel: () => void;
 }
 
 /**
@@ -41,5 +43,6 @@ export function useRating(membersUrl: string, serverId: string): Rating {
     signedIn: (token) => {
       if (waiting) void send(waiting, token);
     },
+    cancel: () => setWaiting(null),
   };
 }

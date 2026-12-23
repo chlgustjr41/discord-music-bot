@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { Ban, Check, Repeat, Repeat1, SkipForward, ThumbsDown, ThumbsUp, VideoOff, Volume2, VolumeX } from "lucide-react";
-import { useRating } from "../../hooks/useRating";
+import { useVotes } from "../../hooks/useVotes";
 import {
   ARM_REST, DIAL_KEYS, TAIL, angleAt, armAt, armHeld, dialTurned, isLong, recordSeconds,
   many, recordTurn, shortTurn, time,
 } from "../../lib/jukebox";
-import { NO_OPINION, fetchRatings, rateTrack } from "../../lib/memberAccess";
-import type { TrackFeedback, TrackOpinion, TrackVerdict } from "../../types";
+import type { TrackFeedback, TrackVerdict } from "../../types";
 import { Disc } from "./Disc";
 import { Menu, Range } from "./kit";
 import { RatingNote } from "./Members";
@@ -236,30 +235,7 @@ function Dial({ value, set, name }: { value: number; set: (value: number) => voi
  */
 function Votes({ url, feedback, membersUrl }: { url: string; feedback: TrackFeedback; membersUrl: string }) {
   const { serverId } = useJukebox();
-  const rating = useRating(membersUrl, serverId);
-  const { token, press } = rating;
-  // Whose answers these are, too: another sign-in starts from nothing.
-  const [held, setHeld] = useState<{ token: string; mine: TrackOpinion } | null>(null);
-  const mine = held && held.token === token ? held.mine : NO_OPINION;
-  const pressed = useRef(false);
-  useEffect(() => {
-    if (!token) return;
-    const abort = new AbortController();
-    pressed.current = false;
-    void fetchRatings({ url: membersUrl, serverId, token }, url, abort.signal).then((said) => {
-      // Older than a press made meanwhile: that press has its own answer.
-      if (abort.signal.aborted || pressed.current || "problem" in said) return;
-      setHeld({ token, mine: said.track });
-    });
-    return () => abort.abort();
-  }, [token, membersUrl, serverId, url]);
-  const give = (verdict: TrackVerdict, on: boolean) =>
-    press(async (access) => {
-      pressed.current = true;
-      const said = await rateTrack(access, url, verdict, on);
-      if (said.track) setHeld({ token: access.token, mine: said.track });
-      return said.text;
-    });
+  const { rating, mine, give } = useVotes(membersUrl, serverId, url);
   const unfit = feedback.label ? `Doesn't fit “${feedback.label}”` : "Doesn't fit the playlist";
   const choices: ([TrackVerdict, typeof ThumbsUp, string, boolean, number] | "-")[] = [
     ["like", ThumbsUp, "I like this song", mine.value === 1, feedback.up],

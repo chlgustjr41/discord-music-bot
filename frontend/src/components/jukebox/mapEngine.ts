@@ -1,5 +1,5 @@
 import { still } from "./feel";
-import { MAP_FONT, SHINE_MS, layOut, mostZoom, paint, placer, type Scene, type View } from "./mapView";
+import { MAP_FONT, SHINE_MS, layOut, mostZoom, paint, placer, styleOf, type Scene, type View } from "./mapView";
 
 export interface MapHooks {
   /** A song is pointed at, at this spot of the canvas; -1 for none. */
@@ -8,7 +8,12 @@ export interface MapHooks {
   onPick: (index: number) => void;
   /** How far in one is now, and whether there is further to go. */
   onZoom: (k: number, most: number) => void;
+  /** An area's name is pressed; without this it is like any empty spot. */
+  onSign?: (area: number) => void;
 }
+
+/** How long the map takes to glide to another view. */
+const GLIDE_MS = 420;
 
 /** Whether two scenes look alike. Their lists are made anew only when they change. */
 const same = (a: Scene, b: Scene) =>
@@ -28,6 +33,7 @@ export class MapEngine {
   private laid: ReturnType<typeof layOut> | null = null;
   private since = 0;
   private frame = 0;
+  private gliding = 0;
   private hands = new Map<number, [number, number]>();
   private moved = 0;
   private watch: ResizeObserver | null = null;
@@ -56,6 +62,7 @@ export class MapEngine {
 
   destroy(): void {
     cancelAnimationFrame(this.frame);
+    cancelAnimationFrame(this.gliding);
     this.watch?.disconnect();
     const c = this.canvas;
     c.removeEventListener("wheel", this.wheel);
@@ -72,6 +79,9 @@ export class MapEngine {
     const was = this.scene;
     if (was && same(was, scene)) return;
     this.scene = scene;
+    if (scene.style && scene.style !== was?.style) {
+      document.fonts?.load(scene.style.signFont).then(() => this.redraw(), () => {});
+    }
     if (was?.shine?.key !== scene.shine?.key) this.since = performance.now();
     if (was && scene.chosen >= 0 && scene.chosen !== was.chosen) this.reveal(scene.chosen);
     this.redraw();
@@ -102,6 +112,55 @@ export class MapEngine {
     this.zoomed();
   }
 
+  /** The same, gliding there; a factor below a tenth shows the whole map. */
+  glide(factor: number): void {
+    const [W, H] = this.size();
+    const { k, x, y } = this.view;
+    const to = Math.max(1, Math.min(this.most(), k * factor));
+    const [cx, cy] = this.scene && this.scene.chosen >= 0 ? this.spot(this.scene.chosen) : [W / 2, H / 2];
+    this.glideTo({ k: to, x: cx - ((cx - x) / k) * to, y: cy - ((cy - y) / k) * to });
+  }
+
+  /** Go so close to an area that it fills the frame. Its few songs that lie far off do not count. */
+  enter(area: number): void {
+    if (!this.scene) return;
+    const [W, H] = this.size();
+    const whole = { k: 1, x: 0, y: 0 };
+    const spots = this.scene.songs.flatMap((s, i) => (s.region === area ? [this.spot(i, whole)] : []));
+    if (!spots.length) return;
+    const span = (axis: 0 | 1) => {
+      const all = spots.map((p) => p[axis]).sort((a, b) => a - b);
+      const cut = Math.floor(all.length * 0.06);
+      return [all[cut], all[all.length - 1 - cut]];
+    };
+    const [l, r] = span(0);
+    const [t, b] = span(1);
+    const k = Math.max(1.5, Math.min(this.most(), 3.2, 0.8 * Math.min(W / (r - l + 60), H / (b - t + 60))));
+    this.glideTo({ k, x: W / 2 - ((l + r) / 2) * k, y: H / 2 - ((t + b) / 2) * k });
+  }
+
+  /** The song at a spot of the page, or -1. */
+  at(e: { clientX: number; clientY: number }): number {
+    return this.hit(e, 24);
+  }
+
+  private glideTo(to: View): void {
+    cancelAnimationFrame(this.gliding);
+    const from = { ...this.view };
+    const since = performance.now();
+    const step = (now: number) => {
+      const p = still() ? 1 : Math.min(1, Math.max(0, (now - since) / GLIDE_MS));
+      const e = 1 - (1 - p) ** 3;
+      this.view = {
+        k: from.k + (to.k - from.k) * e, x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e,
+      };
+      this.keepIn();
+      this.zoomed();
+      if (p < 1) this.gliding = requestAnimationFrame(step);
+    };
+    this.gliding = requestAnimationFrame(step);
+  }
+
   private most = () => mostZoom(this.scene?.songs.length ?? 1);
   private size = (): [number, number] => [this.canvas.clientWidth, this.canvas.clientHeight];
 
@@ -120,9 +179,9 @@ export class MapEngine {
   }
 
   private spot(index: number, view = this.view): [number, number] {
-    const { songs, phone } = this.scene!;
+    const { songs } = this.scene!;
     const [W, H] = this.size();
-    return placer(view, W, H, phone)(songs[index].x, songs[index].y);
+    return placer(view, W, H, styleOf(this.scene!))(songs[index].x, songs[index].y);
   }
 
   /** Bring a song into sight if it is out of it. */
@@ -154,7 +213,7 @@ export class MapEngine {
     }
     g.setTransform(sharp, 0, 0, sharp, 0, 0);
     this.laid ??= layOut(g, scene, this.view, W, H);
-    const t = still() || !scene.shine ? Infinity : performance.now() - this.since;
+    const t = still() || !scene.shine || !styleOf(scene).light ? Infinity : performance.now() - this.since;
     paint(g, scene, this.laid, this.view, W, H, t);
     if (t < SHINE_MS) this.frame = requestAnimationFrame(this.draw);
   };
@@ -166,11 +225,11 @@ export class MapEngine {
     return [e.clientX - b.left, e.clientY - b.top];
   }
 
-  private hit(e: PointerEvent, reach: number): number {
+  private hit(e: { clientX: number; clientY: number }, reach: number): number {
     if (!this.scene) return -1;
     const [x, y] = this.inside(e);
     const [W, H] = this.size();
-    const place = placer(this.view, W, H, this.scene.phone);
+    const place = placer(this.view, W, H, styleOf(this.scene));
     let best = -1;
     let d = reach;
     this.scene.songs.forEach((s, i) => {
@@ -184,19 +243,29 @@ export class MapEngine {
     return best;
   }
 
+  private signAt(e: { clientX: number; clientY: number }): number {
+    if (!this.hooks.onSign) return -1;
+    const [x, y] = this.inside(e);
+    return this.laid?.signs.find((s) => Math.abs(s.x - x) < s.half && Math.abs(s.y - y) < s.tall + 6)?.area ?? -1;
+  }
+
   private pointAt(index: number): void {
     if (index < 0) this.hooks.onPoint(-1, 0, 0);
     else this.hooks.onPoint(index, ...this.spot(index));
   }
 
   private wheel = (e: WheelEvent): void => {
+    // The whole map is in sight and one goes on scrolling: that is for the page.
+    if (this.view.k <= 1 && e.deltaY > 0 && !e.ctrlKey) return;
     e.preventDefault();
+    cancelAnimationFrame(this.gliding);
     const by = Math.max(-120, Math.min(120, e.deltaY * (e.deltaMode ? 16 : 1)));
     this.zoom(Math.exp(-by / (e.ctrlKey ? 120 : 700)), this.inside(e));
   };
 
   private down = (e: PointerEvent): void => {
     if (e.button) return;
+    cancelAnimationFrame(this.gliding);
     this.canvas.setPointerCapture?.(e.pointerId);
     this.hands.set(e.pointerId, [e.clientX, e.clientY]);
     // A second finger is a pinch, never a press.
@@ -231,7 +300,10 @@ export class MapEngine {
   private up = (e: PointerEvent): void => {
     if (!this.hands.delete(e.pointerId)) return;
     if (this.moved > 6 || e.type !== "pointerup") return;
-    this.hooks.onPick(this.hit(e, this.scene?.phone ? 32 : 24));
+    const index = this.hit(e, this.scene?.phone ? 32 : 24);
+    const area = index < 0 ? this.signAt(e) : -1;
+    if (area >= 0) this.hooks.onSign?.(area);
+    else this.hooks.onPick(index);
     this.pointAt(-1);
   };
 

@@ -1,8 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
-import { deleteDoc, doc, onSnapshot, serverTimestamp, setDoc } from "firebase/firestore";
 import { Copy } from "lucide-react";
 import { Link } from "react-router-dom";
-import { db } from "../../firebase";
 import { useAuth } from "../../hooks/useAuth";
 import { safeArtworkUrl } from "../../lib/artwork";
 import { ANONYMOUS_NAME, getIdentityName, setNickname, useIdentity } from "../../lib/identity";
@@ -15,6 +13,7 @@ import {
 import { Switch } from "./kit";
 import { DiscordSignIn } from "./Members";
 import { useMost, type MemberStat } from "./RoomStats";
+import { useSaved } from "./saved";
 import { useJukebox } from "./session";
 
 const KEEP = `Keep me signed in for ${describeIdleLimit(REMEMBERED_LIMIT_MS)}`;
@@ -269,39 +268,12 @@ function Session({ onReset }: Pick<HereProps, "onReset">) {
  * does not change: anyone in the session may save it, to call the bot later.
  */
 function Saved() {
-  const { serverId, state, say } = useJukebox();
-  const { user } = useAuth();
-  const uid = user?.uid;
-  // Whose answer it is goes with it, so that none outlives its account.
-  const [answer, setAnswer] = useState<{ uid: string; on: boolean } | null>(null);
-  useEffect(() => {
-    if (!uid) return;
-    return onSnapshot(
-      doc(db, "users", uid, "pinnedServers", serverId),
-      (snap) => setAnswer({ uid, on: snap.exists() }),
-      () => setAnswer(null),
-    );
-  }, [uid, serverId]);
-  const known = !!uid && answer?.uid === uid;
-  const on = known && answer.on;
-
-  const flip = async () => {
-    if (!uid) return;
-    const ref = doc(db, "users", uid, "pinnedServers", serverId);
-    try {
-      if (on) await deleteDoc(ref);
-      else await setDoc(ref, { serverName: state.serverName || serverId, pinnedAt: serverTimestamp() });
-      say(on ? "Taken off My servers" : "Saved to My servers");
-    } catch {
-      say("That could not be saved. Check your connection and try again.");
-    }
-  };
-
+  const { signedIn, known, on, flip } = useSaved();
   return (
     <div className="fact">
       <div>
         <strong>Save to My servers</strong>
-        <p>{uid ? "Bring the bot back later without a code." : "Sign in with Google to bring the bot back later."}</p>
+        <p>{signedIn ? "Bring the bot back later without a code." : "Sign in with Google to bring the bot back later."}</p>
       </div>
       <Switch label="Save to My servers" on={on} disabled={!known} set={() => void flip()} />
     </div>

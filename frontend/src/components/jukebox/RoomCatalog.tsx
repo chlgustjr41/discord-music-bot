@@ -1,27 +1,20 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
-import { addDoc, collection, deleteDoc, doc, serverTimestamp, setDoc } from "firebase/firestore";
+import { useId, useMemo, useState } from "react";
 import { Plus, Search, X } from "lucide-react";
-import { db } from "../../firebase";
-import { useCatalogJobs, useGrowKeywords } from "../../hooks/useCatalog";
-import { KEYWORD_MAX, checkKeyword, everyText, keywordStatusText, sinceTime } from "../../lib/catalog";
+import { useCatalogJobs } from "../../hooks/useCatalog";
+import { KEYWORD_MAX, everyText, keywordStatusText, sinceTime } from "../../lib/catalog";
 import {
   TRACK_FILTERS, factsText, inFilter, matchesSearch, originText, safeTrackUrl, stateText, type TrackFilter,
 } from "../../lib/catalogTracks";
-import { getIdentityName } from "../../lib/identity";
 import { many } from "../../lib/jukebox";
 import { PROBLEMS } from "../../lib/memberAccess";
-import type { CatalogJob, CatalogJobName, CatalogStatus, CatalogTrack, GrowKeyword } from "../../types";
+import type { CatalogJob, CatalogJobName, CatalogStatus, CatalogTrack } from "../../types";
+import { JOBS, count, lower, plain, useJob, useWords } from "./catalogWork";
 import { Disc } from "./Disc";
 import { drop } from "./feel";
 import { Menu } from "./kit";
 import { Members } from "./Members";
 import { colourOf, songItems } from "./parts";
 import { useJukebox, useNow } from "./session";
-
-const count = (n: number) => n.toLocaleString("en-US");
-/** The shared texts are lists set with dots; here they read as a sentence. */
-const plain = (text: string) => text.replaceAll(" · ", ", ").replaceAll(" — ", ": ");
-const lower = (text: string) => (text ? text[0].toLowerCase() + text.slice(1) : text);
 
 /** The bot's own list of songs, and what it goes looking for to make it longer. */
 export function RoomCatalog() {
@@ -69,62 +62,9 @@ export function RoomCatalog() {
 // ── words to look for ──────────────────────────────────────────────────
 
 function Words({ status, now }: { status: CatalogStatus | null; now: number }) {
-  const { serverId, say } = useJukebox();
-  const words = useGrowKeywords(serverId, true);
-  const [typed, setTyped] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const field = useRef<HTMLInputElement>(null);
-  const id = useId();
+  const { words, typed, type, error, busy, full, limit, left, field, add, remove } = useWords(status);
   const schedule = status?.schedule;
-  const limit = schedule?.perServerLimit ?? 10;
-  const full = words.length >= limit;
-
-  const add = async (e: FormEvent) => {
-    e.preventDefault();
-    if (busy) return;
-    const checked = full
-      ? { error: `This server already has ${many(limit, "word")}. Take one off to add another.` }
-      : checkKeyword(typed, words.map((w) => w.keyword));
-    if ("error" in checked) {
-      setError(checked.error);
-      field.current?.focus();
-      return;
-    }
-    setBusy(true);
-    setError("");
-    try {
-      await addDoc(collection(db, "servers", serverId, "growKeywords"), {
-        keyword: checked.keyword, addedBy: getIdentityName().slice(0, 128), addedAt: serverTimestamp(),
-      });
-      setTyped("");
-      say(`The bot will look for ${checked.keyword}`);
-    } catch (e) {
-      console.warn("RoomCatalog: word not added", e);
-      setError("The word could not be saved. Check your connection and try again.");
-      field.current?.focus();
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const remove = async (word: GrowKeyword) => {
-    const ref = doc(db, "servers", serverId, "growKeywords", word.id);
-    try {
-      await deleteDoc(ref);
-      // Put back as a new word: when it was last searched is the bot's to say.
-      say(`Stopped looking for ${word.keyword}`, () => setDoc(ref, {
-        keyword: word.keyword, addedBy: word.addedBy ?? "", addedAt: serverTimestamp(),
-      }));
-      // The pressed button is gone with its row: keep the focus close by.
-      field.current?.focus({ preventScroll: true });
-    } catch (e) {
-      console.warn("RoomCatalog: word not removed", e);
-      say(`${word.keyword} could not be taken off. Try again.`);
-    }
-  };
-
-  const left = schedule ? Math.max(0, schedule.dailySearches - schedule.searchesToday) : 0;
+  const id = useId();
   return (
     <>
       <h2 className="later">Words to look for</h2>
@@ -134,15 +74,16 @@ function Words({ status, now }: { status: CatalogStatus | null; now: number }) {
           : "Searches are switched off on this bot, so words are saved but not searched. ")}
         {words.length} of {limit} words used.
       </p>
-      <form className="newword" onSubmit={add} noValidate>
+      <form className="newword" noValidate
+        onSubmit={(e) => {
+          e.preventDefault();
+          void add();
+        }}>
         <div className="field">
           <input ref={field} aria-label="New word to look for" placeholder="A genre, an artist, a game"
             value={typed} maxLength={KEYWORD_MAX} autoComplete="off" disabled={full}
             aria-invalid={error ? true : undefined} aria-describedby={error ? `${id}-error` : undefined}
-            onChange={(e) => {
-              setTyped(e.target.value);
-              if (error) setError("");
-            }} />
+            onChange={(e) => type(e.target.value)} />
         </div>
         <button className="btn" disabled={busy || full || !typed.trim()}>Add word</button>
       </form>
@@ -170,36 +111,6 @@ function Words({ status, now }: { status: CatalogStatus | null; now: number }) {
 
 // ── jobs ───────────────────────────────────────────────────────────────
 
-/** How long the bot is given to pick a request up before it is said it didn't. */
-const ANSWER_MS = 30_000;
-
-const JOBS: { name: CatalogJobName; label: string; does: string; off: string }[] = [
-  {
-    name: "grow-playlists",
-    label: "Read the chart playlists",
-    does: "Adds the songs that are new on them. Runs daily.",
-    off: "No chart playlists are set up on this bot.",
-  },
-  {
-    name: "grow-keywords",
-    label: "Search for a word",
-    does: "Looks for the word that has waited longest, from any server.",
-    off: "Searches for words are switched off on this bot.",
-  },
-  {
-    name: "find-links",
-    label: "Find missing links",
-    does: "Looks up songs known only by name. Runs every few minutes.",
-    off: "Looking up links is switched off on this bot.",
-  },
-  {
-    name: "describe",
-    label: "Describe songs",
-    does: "Fills in dates, genres, moods and languages, 25 songs at a time. Runs every few minutes.",
-    off: "This bot has no model key to describe songs with.",
-  },
-];
-
 function Jobs({ schedule }: { schedule: CatalogStatus["schedule"] }) {
   const jobs = useCatalogJobs(true);
   const known = JOBS.filter(({ name }) => jobs?.[name]);
@@ -222,55 +133,16 @@ function Jobs({ schedule }: { schedule: CatalogStatus["schedule"] }) {
 function JobRow({ name, label, does, off, job }: {
   name: CatalogJobName; label: string; does: string; off: string; job: CatalogJob;
 }) {
-  const { serverId } = useJukebox();
-  // The bot's state when the button was pressed; a different one is its answer.
-  const [askedAt, setAskedAt] = useState<number | null>(null);
-  const [problem, setProblem] = useState("");
-  const now = useNow(10_000) / 1000;
+  const { text, wrong, since, busy, resting, blocked, run } = useJob(name, job, off);
   const id = useId();
-  const asking = askedAt !== null && askedAt === job.at;
-  const busy = asking || job.state === "queued" || job.state === "running";
-  const resting = !busy && now < job.readyAt;
-  const blocked = !job.available || busy || resting;
-
-  useEffect(() => {
-    if (!asking) return;
-    const timer = setTimeout(() => {
-      setAskedAt(null);
-      setProblem("The bot has not answered. It may be offline; try again later.");
-    }, ANSWER_MS);
-    return () => clearTimeout(timer);
-  }, [asking]);
-
-  const run = async () => {
-    if (blocked) return;
-    setProblem("");
-    setAskedAt(job.at);
-    try {
-      await setDoc(doc(db, "servers", serverId, "catalogRuns", name), { at: serverTimestamp() });
-    } catch (e) {
-      console.warn("RoomCatalog: run not requested", e);
-      setAskedAt(null);
-      setProblem("The request could not be sent. Check your connection and try again.");
-    }
-  };
-
-  const text = !job.available ? off
-    : asking ? "Asking the bot…"
-      : job.state === "queued" ? "Waiting for the job running now to finish"
-        : job.state === "running" ? "Running now…"
-          : problem || job.text;
-  const finished = !busy && !problem && (job.state === "done" || job.state === "failed");
   return (
     <div className="fact">
       <div>
         <strong>{label}</strong>
         <p id={`${id}-does`}>{does}</p>
         <p>
-          <span aria-live="polite" className={!busy && (problem || job.state === "failed") ? "wrong" : undefined}>
-            {text}
-          </span>
-          {finished && job.available && `${text ? ", " : ""}${sinceTime(job.at, now)}`}
+          <span aria-live="polite" className={wrong ? "wrong" : undefined}>{text}</span>
+          {since && `${text ? ", " : ""}${since}`}
         </p>
       </div>
       {/* Stays focusable while it cannot be pressed, so a press does not throw the focus away. */}

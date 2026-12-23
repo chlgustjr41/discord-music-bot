@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Check, ChevronLeft, CircleDot, CircleX } from "lucide-react";
 import {
-  REVEAL_STEP_MS, buildSteps, buildTitle, isFinished, latestQuery, phaseSentence, statusLine, thoughtText,
+  buildSteps, buildTitle, isFinished, latestQuery, phaseSentence, statusLine, thoughtText,
 } from "../../lib/aiBuild";
+import { useRevealed } from "../../hooks/useAiBuild";
 import { isLong } from "../../lib/jukebox";
 import type { AiBuild } from "../../types";
 import { Disc } from "./Disc";
@@ -11,17 +12,6 @@ import { toneClass, type Rack } from "./parts";
 import type { Listed } from "./playlistData";
 import { useJukebox } from "./session";
 import { Strips } from "./Strips";
-
-/** The bot may bring many songs at once; they are printed one by one. */
-function usePrinted(count: number): number {
-  const [printed, setPrinted] = useState(count);
-  useEffect(() => {
-    if (printed >= count) return;
-    const timer = setTimeout(() => setPrinted((n) => (still() ? count : n + 1)), still() ? 0 : REVEAL_STEP_MS);
-    return () => clearTimeout(timer);
-  }, [printed, count]);
-  return Math.min(printed, count);
-}
 
 /** The blank strips fit without scrolling up to here, on a wide screen. */
 const FIT = 16;
@@ -43,7 +33,7 @@ export function BuildView({ build, made, back, openMade, phone, cols }: {
   const [page, setPage] = useState(0);
   const [choosing, setChoosing] = useState(false);
   const picks = build.picked ?? [];
-  const printed = usePrinted(picks.length);
+  const printed = useRevealed(picks.length);
   const failed = build.status === "failed";
   const ended = build.status === "done";
   // The last strips are still being printed when the bot is done already.

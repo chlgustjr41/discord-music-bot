@@ -1,112 +1,34 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { deleteDoc, doc, updateDoc } from "firebase/firestore";
+import { useState, type ReactNode } from "react";
 import { Check, Info, Mic, Plus, RotateCcw, Terminal, Trash2, X } from "lucide-react";
-import { db } from "../../firebase";
 import { ago, cap, many } from "../../lib/jukebox";
-import {
-  PROBLEMS, deleteCommands, fetchCommands, type MemberAccess, type MemberProblem,
-} from "../../lib/memberAccess";
-import type { CommandHistoryEntry, MusicHistoryEntry } from "../../types";
-import type { LogEntry } from "../../hooks/useActivityToasts";
+import { PROBLEMS } from "../../lib/memberAccess";
 import { Disc } from "./Disc";
 import { drop } from "./feel";
+import {
+  AGAIN, FORGET_ALL_COMMANDS, FROM, askToForget, kindOf, nameOf, typed, useHappened, type Forget, type Happening,
+} from "./happened";
 import { Dialog, Menu } from "./kit";
 import { Members } from "./Members";
 import { colourOf, songItems } from "./parts";
-import { millisOf, useJukebox, useNow, whoOf } from "./session";
-
-// The bot answers from memory unless a command was run since.
-const REFRESH_MS = 10_000;
+import { useJukebox, useNow, whoOf } from "./session";
 
 type Kind = "all" | "songs" | "commands" | "notes";
 const KINDS: [Kind, string][] = [
   ["all", "Everything"], ["songs", "Songs"], ["commands", "Commands"], ["notes", "Notes"],
 ];
 
-type Event =
-  | { key: string; at: number; song: MusicHistoryEntry }
-  | { key: string; at: number; command: CommandHistoryEntry }
-  | { key: string; at: number; note: LogEntry };
-
-/** What the bot can be asked to do again. */
-const AGAIN = new Set(["play", "skip", "pause", "resume", "loop", "volume"]);
-
-const typed = ({ command, args }: CommandHistoryEntry) => `j!${command}${args ? ` ${args}` : ""}`;
-const heardOr = (c: CommandHistoryEntry) => (c.source === "voice" && c.transcript ? `“${c.transcript}”` : typed(c));
-
-const FROM: Record<string, string> = {
-  voice: "out loud", web: "from the dashboard", dashboard: "from the dashboard", streamdeck: "from the Stream Deck",
-};
-
-/** The commands, as the bot tells them to a member; asked for again every few seconds. */
-function useCommands(access: MemberAccess | null) {
-  const { url, serverId, token } = access ?? { url: "", serverId: "", token: "" };
-  // The sign-in goes with the answer, so that none outlives it.
-  const [state, setState] = useState<{
-    token: string; commands?: CommandHistoryEntry[]; problem: MemberProblem | null;
-  }>({ token: "", problem: null });
-  // Bumped after deleting: ask again now rather than at the next turn.
-  const [asked, setAsked] = useState(0);
-  useEffect(() => {
-    if (!token) return;
-    const abort = new AbortController();
-    const load = async () => {
-      if (document.hidden) return;
-      const answer = await fetchCommands({ url, serverId, token }, abort.signal);
-      if (abort.signal.aborted) return;
-      setState((old) => {
-        if ("commands" in answer) return { token, commands: answer.commands, problem: null };
-        // Someone who has left the server stops seeing what was there, too.
-        const keep = answer.problem !== "not-a-member" && old.token === token;
-        return { token, commands: keep ? old.commands : undefined, problem: answer.problem };
-      });
-    };
-    void load();
-    const timer = setInterval(() => void load(), REFRESH_MS);
-    return () => {
-      abort.abort();
-      clearInterval(timer);
-    };
-  }, [url, serverId, token, asked]);
-  const mine = !!token && state.token === token;
-  return {
-    commands: mine ? state.commands : undefined,
-    problem: mine ? state.problem : null,
-    reload: () => setAsked((n) => n + 1),
-  };
-}
-
-/** Something to forget for good, waiting for a yes. */
-interface Forget {
-  title: string;
-  text: string;
-  songs: string[];
-  commands: string[] | "all";
-}
-
-const FOR_GOOD = "This cannot be undone.";
-const UNCOUNTED = "Its plays stop counting for the room's taste.";
-
 /** The songs, the commands and the notes, newest first. */
 export function RoomHappened() {
   const jb = useJukebox();
-  const { serverId, recent, log, access, me, say } = jb;
-  const { commands, problem, reload } = useCommands(access);
+  const { recent, access, me } = jb;
+  const { events: all, commands, problem, member, busy, forget, again } = useHappened();
   const now = useNow(30_000);
   const [kind, setKind] = useState<Kind>("all");
   const [picked, setPicked] = useState<string[] | null>(null);
   const [asking, setAsking] = useState<Forget | null>(null);
-  const [busy, setBusy] = useState(false);
 
-  // The bot has answered, so whoever asks is a member: the notes are theirs too.
-  const member = commands !== undefined;
-  const all = ([
-    ...recent.map((song) => ({ key: `s${song.id}`, at: millisOf(song.addedAt), song })),
-    ...(commands ?? []).map((command) => ({ key: `c${command.id}`, at: command.timestamp, command })),
-    ...(member ? log : []).map((note) => ({ key: `n${note.id}`, at: note.timestamp.getTime(), note })),
-  ] satisfies Event[]).sort((a, b) => b.at - a.at) as Event[];
   const shown = all.filter((e) =>
-    (kind === "all" || ("song" in e ? "songs" : "command" in e ? "commands" : "notes") === kind) &&
+    (kind === "all" || kindOf(e) === kind) &&
     !(picked && "note" in e));
   // What was deleted elsewhere meanwhile is not chosen any more.
   const chosen = shown.filter((e) => picked?.includes(e.key));
@@ -114,59 +36,15 @@ export function RoomHappened() {
   const flip = (key: string) =>
     setPicked((p) => p && (p.includes(key) ? p.filter((k) => k !== key) : [...p, key]));
 
-  const forget = async ({ songs, commands: which }: Forget) => {
-    setBusy(true);
-    let wrong = "";
-    if (which.length && access) {
-      const trouble = await deleteCommands(access, which);
-      if (trouble) wrong = PROBLEMS[trouble];
-      reload();
-    }
-    try {
-      await Promise.all(songs.map((id) => deleteDoc(doc(db, "servers", serverId, "musicHistory", id))));
-    } catch (e) {
-      console.warn("RoomHappened: songs not deleted", e);
-      wrong ||= "That could not be deleted. Check your connection and try again.";
-    }
-    setBusy(false);
+  const ask = (events: Happening[]) => setAsking(askToForget(events));
+  const yes = async (what: Forget) => {
+    await forget(what);
     setAsking(null);
     setPicked(null);
-    say(wrong || (which === "all" ? "Command history cleared" : `Forgot ${counted(songs.length, which.length)}`));
   };
 
-  const askSongs = (song: MusicHistoryEntry) => setAsking({
-    title: `Forget ${song.title}?`, text: `${UNCOUNTED} ${FOR_GOOD}`, songs: [song.id], commands: [],
-  });
-  const askCommand = (command: CommandHistoryEntry) => setAsking({
-    title: "Forget this command?", text: `${heardOr(command)} goes from the history for everyone. ${FOR_GOOD}`,
-    songs: [], commands: [command.id],
-  });
-  const askChosen = () => {
-    const songs = chosen.flatMap((e) => ("song" in e ? [e.song.id] : []));
-    const which = chosen.flatMap((e) => ("command" in e ? [e.command.id] : []));
-    setAsking({
-      title: `Forget ${counted(songs.length, which.length)}?`,
-      text: `${songs.length ? `${songs.length === 1 ? UNCOUNTED : "Their plays stop counting for the room's taste."} ` : ""}${FOR_GOOD}`,
-      songs, commands: which,
-    });
-  };
-
-  const again = async (command: CommandHistoryEntry) => {
-    try {
-      await updateDoc(doc(db, "servers", serverId), {
-        retriggerCommand: {
-          command: command.command, args: command.args, triggeredAt: new Date().toISOString(),
-        },
-      });
-      say(`Asked the bot to run ${typed(command)} again`);
-    } catch (e) {
-      console.warn("RoomHappened: command not run again", e);
-      say("The request could not be sent. Check your connection and try again.");
-    }
-  };
-
-  const row = (e: Event): ReactNode => {
-    const name = "song" in e ? e.song.title : "command" in e ? heardOr(e.command) : "";
+  const row = (e: Happening): ReactNode => {
+    const name = nameOf(e);
     const on = !!picked?.includes(e.key);
     const box = picked && (
       <input type="checkbox" aria-label={`Choose ${name}`} checked={on}
@@ -203,7 +81,7 @@ export function RoomHappened() {
               </button>
               <Menu label={`More for ${song.title}`}
                 items={songItems(jb, song, [
-                  "-", { icon: Trash2, text: "Forget this", apart: true, run: () => askSongs(e.song) },
+                  "-", { icon: Trash2, text: "Forget this", apart: true, run: () => ask([e]) },
                 ]).slice(1)} />
             </span>
           )}
@@ -236,7 +114,7 @@ export function RoomHappened() {
                 </button>
               )}
               <button type="button" className="ico" aria-label={`Forget ${name}`} title="Forget this"
-                onClick={() => askCommand(c)}>
+                onClick={() => ask([e])}>
                 <X aria-hidden="true" size={20} />
               </button>
             </span>
@@ -285,7 +163,7 @@ export function RoomHappened() {
               onClick={() => setPicked(chosen.length === shown.length ? [] : shown.map((e) => e.key))}>
               {chosen.length === shown.length && shown.length ? "Choose none" : "Choose all"}
             </button>
-            <button type="button" className="btn" disabled={!chosen.length} onClick={askChosen}>Forget</button>
+            <button type="button" className="btn" disabled={!chosen.length} onClick={() => ask(chosen)}>Forget</button>
             <button type="button" className="btn plain" onClick={() => setPicked(null)}>Done</button>
           </>
         ) : (
@@ -303,11 +181,7 @@ export function RoomHappened() {
                   setPicked([]);
                 } },
                 "-",
-                { icon: Trash2, text: "Clear all commands", apart: true, off: !commands?.length, run: () => setAsking({
-                  title: "Clear all commands?",
-                  text: `The command history of this server is emptied for everyone. ${FOR_GOOD}`,
-                  songs: [], commands: "all",
-                }) },
+                { icon: Trash2, text: "Clear all commands", apart: true, off: !commands?.length, run: () => setAsking(FORGET_ALL_COMMANDS) },
               ]} />
           </>
         )}
@@ -320,7 +194,7 @@ export function RoomHappened() {
             <p>{asking.text}</p>
             <footer>
               <button type="button" className="btn" autoFocus onClick={() => setAsking(null)}>Keep</button>
-              <button type="button" className="btn end" disabled={busy} onClick={() => void forget(asking)}>
+              <button type="button" className="btn end" disabled={busy} onClick={() => void yes(asking)}>
                 {asking.commands === "all" ? "Clear all" : "Forget"}
               </button>
             </footer>
@@ -330,6 +204,3 @@ export function RoomHappened() {
     </>
   );
 }
-
-const counted = (songs: number, commands: number) =>
-  [songs && many(songs, "song"), commands && many(commands, "command")].filter(Boolean).join(" and ");
