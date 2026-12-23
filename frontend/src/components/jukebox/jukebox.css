@@ -222,7 +222,7 @@ html.jb-open, html.jb-open body { height: 100%; overflow: hidden; }
   .grip { position: absolute; left: 0; top: 4px; bottom: 0; width: 66px; display: grid; place-items: center; background: var(--card); opacity: 0; color: var(--on-soft); }
   .row:hover .grip, .row:focus-within .grip { opacity: 1; } .row :focus-visible { outline-offset: -3px; }
   .row.dragging { z-index: 3; position: relative; } .row.dragging .strip { box-shadow: 0 8px 22px rgba(0,0,0,.5); }
-  .row.fresh .strip { animation: jb-lit 1.4s ease-out; }
+  .row.fresh .strip { --on-soft: #a6a5c8; animation: jb-lit 1.4s ease-out; }
   .row.picked .when { background: var(--tint); }
   .row.picking .strip { cursor: pointer; }
   .empty { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; color: var(--soft); max-width: 46ch; }

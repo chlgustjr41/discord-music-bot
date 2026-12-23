@@ -3,7 +3,7 @@ import { ChevronDown, Disc3, ListMusic, Map as MapIcon, Music, Search, SkipForwa
 import { useAiBuild } from "../../hooks/useAiBuild";
 import { isFinished } from "../../lib/aiBuild";
 import { many } from "../../lib/jukebox";
-import { isAllowedPhotoUrl, type Participant } from "../../lib/presence";
+import { isAllowedPhotoUrl, isAnonymousId, type Participant } from "../../lib/presence";
 import type { ServerState } from "../../types";
 import type { LogEntry } from "../../hooks/useActivityToasts";
 import { Disc } from "./Disc";
@@ -80,6 +80,11 @@ function Sign({ server, channel }: { server?: string; channel?: string }) {
   );
 }
 
+/** A person's letter; for one without a name, the number they go by, since a
+ *  row of "Anonymous" would otherwise be the same letter over and over. */
+const letterOf = (p: Participant) =>
+  (isAnonymousId(p.uid) && /^Anonymous (\d+)$/.exec(p.name)?.[1]) || (p.name.trim()[0] ?? "?").toUpperCase();
+
 /** Who is in the room, as a row of small records. */
 function Crowd({ people, selfId }: { people: Participant[]; selfId: string | null }) {
   if (!people.length) return null;
@@ -92,7 +97,7 @@ function Crowd({ people, selfId }: { people: Participant[]; selfId: string | nul
           {isAllowedPhotoUrl(p.photoURL) ? (
             <img src={p.photoURL!} alt="" referrerPolicy="no-referrer"
               style={{ width: "100%", height: "100%", borderRadius: "50%", objectFit: "cover" }} />
-          ) : (p.name.trim()[0] ?? "?").toUpperCase()}
+          ) : letterOf(p)}
         </span>
       ))}
       {people.length > 6 && <span className="disc away" title={`${people.length - 6} more`}>+{people.length - 6}</span>}
@@ -297,7 +302,7 @@ export function Jukebox({ serverId, sessionCode, state, people, selfId, resettin
       {phone ? (
         <div className="phone">
           {marquee}
-          <div className="find">{search}<Listen /></div>
+          <div className="find">{search}<Listen build={build} /></div>
           <main className="place">{place}</main>
           <Toast />
           <Dock onOpen={() => setSheet(true)} />
@@ -344,7 +349,7 @@ export function Jukebox({ serverId, sessionCode, state, people, selfId, resettin
                 ))}
               </nav>
               {search}
-              <Listen />
+              <Listen build={build} />
             </div>
             {place}
           </main>

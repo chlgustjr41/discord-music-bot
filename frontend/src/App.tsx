@@ -21,10 +21,13 @@ function App() {
         gap={8}
         toastOptions={{
           style: {
-            background: "hsl(var(--card))",
-            color: "hsl(var(--card-foreground))",
-            border: "1px solid hsl(var(--border))",
-            boxShadow: "0 4px 12px rgba(0,0,0,0.4)",
+            background: "#1a1c24",
+            color: "var(--card-foreground)",
+            border: "1px solid rgba(108, 99, 255, 0.45)",
+            borderRadius: 8,
+            fontFamily: "Barlow, system-ui, sans-serif",
+            fontSize: 15,
+            boxShadow: "0 12px 40px rgba(0,0,0,0.55)",
           },
         }}
       />

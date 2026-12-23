@@ -7,7 +7,7 @@ import { db } from "../../firebase";
 import { useCatalogStatus, useCatalogTracks } from "../../hooks/useCatalog";
 import { useSongMap, useTopPlays } from "../../hooks/useSongMap";
 import { getIdentityName, useIdentity } from "../../lib/identity";
-import { cap, elapsedOf, many, moved, queueKeys, shuffled, without } from "../../lib/jukebox";
+import { cap, elapsedOf, hash, many, moved, queueKeys, shuffled, without } from "../../lib/jukebox";
 import { land as landOf, tones as tonesOf, type Land } from "../../lib/mapBorders";
 import { safeMembersUrl, useMemberLogin, type MemberAccess, type MemberProblem } from "../../lib/memberAccess";
 import { addTracksToQueue, bumpMemberStat } from "../../lib/social";
@@ -252,7 +252,8 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
     return {
       title: track.title, artist: track.artist ?? "", url: track.url ?? "",
       thumbnail: track.thumbnail ?? "", duration: track.duration ?? 0,
-      region, index, tone: toneOf(region), genre: track.genres?.[0], catalog: track,
+      region, index, genre: track.genres?.[0], catalog: track,
+      tone: land ? toneOf(region) : hash((track.artist || track.title).toLowerCase()) % 5,
     };
   };
   const songOf = (track: Loose): Song => {
@@ -262,7 +263,10 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
       title: track.title || "Unknown", artist: track.artist ?? "", url: track.url ?? known?.track.url ?? "",
       thumbnail: track.thumbnail || known?.track.thumbnail || "",
       duration: track.duration || known?.track.duration || 0,
-      region: known?.region ?? -1, index, tone: known ? toneOf(known.region) : -1,
+      region: known?.region ?? -1, index,
+      // Without a map (nobody signed in, or none made yet) colours mean no area:
+      // each artist simply keeps one, so the room is not all grey.
+      tone: land ? toneOf(known?.region ?? -1) : hash((track.artist || track.title || "").toLowerCase()) % 5,
       genre: known?.track.genres?.[0], catalog: known?.track,
     };
   };

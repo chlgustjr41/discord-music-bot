@@ -32,7 +32,9 @@
 .site-nav-links { display: flex; align-items: center; gap: 4px; margin-left: auto; }
 .site-nav-link { display: inline-flex; align-items: center; min-height: 42px; padding: 0 12px; border-radius: 8px; color: var(--soft); font-weight: 600; text-decoration: none; transition: background .12s, color .12s; }
 .site-nav-link:hover { color: var(--paper); background: rgba(182,180,220,.08); }
+/* A shade deeper than the other main buttons: at this size white needs it to read well. */
 .site-nav .btn.main { font-size: 16px; margin: 0 6px 0 8px; }
+.site-nav .btn.main:not(:hover) { background: #645bf7; border-color: #645bf7; }
 
 /* ── landing: hero ─────────────────────────────────────────────────── */
 .site-hero { display: grid; grid-template-columns: minmax(0, 1fr) clamp(260px, 30vw, 360px); gap: 56px; align-items: center; padding-top: 72px; padding-bottom: 88px; }
