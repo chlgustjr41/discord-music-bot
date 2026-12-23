@@ -1,6 +1,6 @@
 from aiohttp import web
 
-from guardian.probe import frozen_guilds, probe_bot, probe_canary
+from guardian.probe import ALL_CLIENTS_TIMED_OUT, frozen_guilds, probe_bot, probe_canary
 
 
 async def test_canary_ok_on_search_results(serve, http_session):
@@ -24,6 +24,27 @@ async def test_canary_error_surfaces_message_and_cause(serve, http_session):
     result = await probe_canary(http_session, url, "pw", "ytsearch:x")
     assert result.reachable and not result.ok
     assert "Sign in to confirm" in result.error
+
+
+async def test_canary_says_when_every_client_timed_out(serve, http_session):
+    """The reason is only in the stack trace (shape seen live 2026-12-22)."""
+    timed_out = "failed: java.net.SocketTimeoutException: Read timed out\n\tat x.Y(Y.java:1)"
+    generic = "Something went wrong while looking up the track."
+    trace = [f"Client [WEB] {timed_out}\n\nClient [ANDROID_VR] {timed_out}"]
+
+    async def loadtracks(request):
+        return web.json_response({"loadType": "error", "data": {
+            "message": generic, "cause": f"FriendlyException: {generic}",
+            "causeStackTrace": f"FriendlyException: {generic}\n\n{trace[0]}",
+        }})
+
+    url = await serve([web.get("/v4/loadtracks", loadtracks)])
+    result = await probe_canary(http_session, url, "pw", "ytsearch:x")
+    assert ALL_CLIENTS_TIMED_OUT in result.error
+    # One client failing for another reason: not claimed to be an outage.
+    trace[0] += "\n\nClient [TV] failed: This video requires login."
+    result = await probe_canary(http_session, url, "pw", "ytsearch:x")
+    assert ALL_CLIENTS_TIMED_OUT not in result.error
 
 
 async def test_canary_empty_results_is_failure(serve, http_session):

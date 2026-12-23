@@ -4,7 +4,7 @@
 
 ### Repository Structure
 - `services/bot/` — Python Discord bot v2 (`src/jacky/`): owned Lavalink client, Firestore state, j! commands, control API (`api/`), song catalog (`catalog/`, docs/architecture/TRACK-CATALOG.md); `evals/` scores the catalog's search
-- `services/guardian/` — supervisor: probe/classify/act/alert (playbooks F1–F9)
+- `services/guardian/` — supervisor: probe/classify/act/alert (playbooks F1–F10)
 - `services/token-minter/` — poToken refresh via pot-provider sidecar (ADR-0004)
 - `services/lavalink/` — templated Lavalink config
 - `deploy/` — docker-compose.yml + .env contract; `deploy/nas/` — host firewall for the home NAS (docs/operations/NAS-SETUP.md)

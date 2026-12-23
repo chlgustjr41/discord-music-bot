@@ -44,6 +44,19 @@ MUSIC_FAILURES_BEFORE_REST = 3
 MUSIC_REST_S = 10 * 60
 
 
+class LookupFailed(RuntimeError):
+    """YouTube could not be searched: nothing was learned about the song.
+
+    Lavalink reports this as an ordinary answer (loadType "error"), with no
+    tracks in it, so it must be told apart from "searched, found nothing"
+    here. The message is shown to people; it never holds what they asked."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "YouTube isn't answering searches right now. Try again in a few minutes."
+        )
+
+
 def lead_with(result: LoadResult, track: dict) -> LoadResult:
     """`result` with `track` moved to the front, so `result.first` is it."""
     rest = [t for t in result.tracks if t is not track]
@@ -60,6 +73,14 @@ class SongFinder:
         self.clock = clock
         self._music_failures = 0
         self._music_rest_until = 0.0
+
+    async def _videos(self, text: str) -> LoadResult:
+        """The video search. Raises LookupFailed when it could not be made."""
+        result = await self.search(text, music=False)
+        if result.kind == "error":
+            log.warning("video search failed")
+            raise LookupFailed
+        return result
 
     async def _music(self, text: str) -> list:
         """Results of a music search, or [] when it is resting, failed, or
@@ -101,7 +122,7 @@ class SongFinder:
         )
         if found is not None:
             return found
-        result = await self.search(text, music=False)
+        result = await self._videos(text)
         if result.unsupported or not result.tracks:
             return None
         found = match_candidate(
@@ -120,7 +141,8 @@ class SongFinder:
     ) -> tuple[LoadResult, Match | None]:
         """Search results for free text someone asked to play, with the
         track to play first, and the match that put it there (None when the
-        search found nothing, or refused the text)."""
+        search found nothing, or refused the text). Raises when the video
+        search itself fails."""
         blocked = set(blocked)
         songs: list = []
         if not asks_for_a_version(query):
@@ -130,7 +152,7 @@ class SongFinder:
                 return lead_with(
                     LoadResult(kind="search", tracks=songs), found.track
                 ), found
-        result = await self.search(query, music=False)
+        result = await self._videos(query)
         # A song the videos agree on, listed as a song under another name?
         found = bridge_query(query, songs, result.tracks, blocked=blocked)
         if found is not None:

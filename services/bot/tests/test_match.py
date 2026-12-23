@@ -3,7 +3,7 @@ and the order the two searches are asked in (audio/finder.py)."""
 
 import pytest
 
-from jacky.audio.finder import MUSIC_FAILURES_BEFORE_REST, SongFinder
+from jacky.audio.finder import MUSIC_FAILURES_BEFORE_REST, LookupFailed, SongFinder
 from jacky.audio.match import (
     MUSIC,
     VIDEO,
@@ -338,6 +338,22 @@ async def test_a_broken_music_search_costs_nothing_and_is_left_alone_for_a_while
     now[0] += 11 * 60
     search.music_error = None
     assert (await finder.find_query("IU Blueming")).first is BLUEMING_SONGS[0]
+
+
+async def test_a_search_youtube_did_not_answer_is_not_no_such_song():
+    """What Lavalink really sends then: HTTP 200, loadType "error"."""
+    async def search(text, *, music=False):
+        return LoadResult.from_response({"loadType": "error", "data": {
+            "message": "Something went wrong while looking up the track.",
+            "severity": "fault", "cause": "FriendlyException",
+        }})
+
+    with pytest.raises(LookupFailed):
+        await SongFinder(search).find_candidate("Blueming", "IU")
+    with pytest.raises(LookupFailed) as failure:
+        await SongFinder(search).find_query("IU Blueming")
+    # Shown to people, and logged: never what was asked for.
+    assert "Blueming" not in str(failure.value)
 
 
 async def test_a_failing_video_search_is_the_lookups_failure():

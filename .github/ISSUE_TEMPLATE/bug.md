@@ -10,6 +10,6 @@ labels: type:bug
 
 ## Playbook ID (if from a guardian alert)
 
-<!-- F1-F9, see docs/operations/RUNBOOK.md -->
+<!-- F1-F10, see docs/operations/RUNBOOK.md -->
 
 ## Logs / evidence

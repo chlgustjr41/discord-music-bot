@@ -7,6 +7,11 @@ import pytest
 from jacky.audio.models import LoadResult
 
 
+@pytest.fixture(autouse=True)
+def _no_waiting_between_lookups(monkeypatch):
+    monkeypatch.setattr("jacky.ai_playlist.LOOKUP_PAUSE_S", 0)
+
+
 class FakeNotFound(Exception):
     """Mirrors discord.NotFound semantics for FakeGuild.fetch_member."""
 
