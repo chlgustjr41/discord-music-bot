@@ -17,11 +17,13 @@ import time
 from datetime import timezone
 from typing import Any
 
+from jacky.audio.finder import SongFinder
 from jacky.audio.models import LoadResult, is_url, to_identifier, to_track_data
 from jacky.audio.node import NodeError
 from jacky.audio.provider import NodeProvider
 from jacky.audio.stats import AudioStats, classify_frame_loss
 from jacky.state.repository import ServerRepository, generate_session_code
+from jacky.state.track_feedback import publish_track_feedback
 from jacky.state.untrusted import as_discord_id, as_volume, shape
 
 log = logging.getLogger("jacky.player")
@@ -31,6 +33,10 @@ FAIL_WINDOW_SECONDS = 60.0     # rolling window for the failure breaker
 FAIL_THRESHOLD = 3             # failures in window -> stop auto-advance
 SEARCH_ATTEMPTS = 3
 SEARCH_RETRY_DELAY = 2.0
+# Lavalink's label for a failure that is expected and final for the track
+# itself (removed, private, blocked in this country). Asking again cannot
+# change the answer, so these are never retried.
+PERMANENT_SEVERITY = "common"
 
 
 class PlayerService:
@@ -42,6 +48,7 @@ class PlayerService:
         settings: Any,
         notifier: Any,
         listener_factory: Any = None,
+        catalog: Any = None,
     ) -> None:
         self.bot = bot
         self.provider = provider
@@ -65,7 +72,18 @@ class PlayerService:
         self._failures: dict[int, list[float]] = {}
         self._last_recovery: dict[int, float] = {}
         self._last_reconcile: dict[int, float] = {}
+        # Retry-once bookkeeping for a track whose playback failed
+        # (_retry_failed_track). All of it is a cache: losing it on a restart
+        # costs at most one extra retry.
+        self._retried: dict[int, tuple] = {}         # guild -> the play already retried
+        self._last_exception: dict[int, str] = {}    # guild -> severity of its last failure
+        self._issued_position: dict[int, int] = {}   # guild -> position of the last play sent
+        self._position_fresh: dict[int, bool] = {}   # guild -> positions[] is this track's
         self.search_retry_delay = SEARCH_RETRY_DELAY  # tests dial this to 0
+        self.finder = SongFinder(self.search)
+        # jacky.catalog.Catalog, or None. Optional everywhere it is used:
+        # with none, every lookup is a search, as it always was.
+        self.catalog = catalog
         self.recovery_settle_delay = 2.0              # tests dial this to 0
         self.reconcile_interval = 30.0                # tests dial this to 0
 
@@ -95,6 +113,79 @@ class PlayerService:
             return LoadResult(kind="unsupported")
         node = self.provider.node_for(0)
         return await node.load_tracks(identifier)
+
+    async def search(self, text: str, *, music: bool = False) -> LoadResult:
+        """One text search: YouTube Music (songs) when `music`, else YouTube
+        (videos). A link is never searched for — it comes back `unsupported`
+        with the node not asked, whatever it points at."""
+        if is_url(text):
+            return LoadResult(kind="unsupported")
+        identifier = to_identifier(text, search="ytmsearch" if music else "ytsearch")
+        if identifier is None:
+            return LoadResult(kind="unsupported")
+        node = self.provider.node_for(0)
+        return await node.load_tracks(identifier)
+
+    async def resolve_play(self, query: str) -> LoadResult:
+        """Like `resolve`, for a request to PLAY something rather than to
+        list results: for plain text, the track to play comes FIRST in the
+        result — the song's own recording where one can be told apart from
+        its covers, live clips and dance practices (audio/finder.py). Links
+        behave exactly as in `resolve`.
+
+        With a catalog, the answer given to the same words before is loaded
+        straight from its link (no search), and a link people marked as the
+        wrong version is never the answer."""
+        if not isinstance(query, str) or is_url(query):
+            return await self.resolve(query)
+        catalog = self.catalog
+        blocked: set[str] = set()
+        if catalog is not None:
+            known = await catalog.query_url(query)
+            if known:
+                try:
+                    result = await self.resolve(known)
+                except Exception as exc:  # noqa: BLE001 — fall back to searching
+                    log.warning("remembered link failed to load: %s", type(exc).__name__)
+                else:
+                    if result.tracks:
+                        return result
+            blocked = await catalog.rejected()
+        result, found = await self.finder.find_query_match(query, blocked=blocked)
+        if catalog is not None and found is not None:
+            await catalog.remember_query(query, to_track_data(found.track), found)
+        return result
+
+    async def find_song(self, title: str, artist: str) -> tuple[dict, str] | None:
+        """The recording of `title` by `artist` as (track data, the ground it
+        was chosen on), or None when nothing can be trusted to be it. Raises
+        on a transport fault, which is not evidence about the song.
+
+        Track data is title/artist/url/thumbnail/duration. With a catalog,
+        a song found before is answered from it without a search (ground
+        "remembered"), a song recently looked for in vain is not looked for
+        again, and whatever a search settles is filed for next time."""
+        catalog = self.catalog
+        blocked: set[str] = set()
+        if catalog is not None:
+            known = await catalog.known_track(title, artist)
+            if known is not None:
+                return known, "remembered"
+            if await catalog.is_dead(title, artist):
+                return None
+            blocked = await catalog.rejected()
+        found = await self.finder.find_candidate(title, artist, blocked=blocked)
+        if found is None:
+            if catalog is not None:
+                await catalog.mark_dead(title, artist)
+            return None
+        track = to_track_data(found.track)
+        track.pop("requestedBy", None)
+        if not track["url"]:
+            return None
+        if catalog is not None:
+            await catalog.remember(title, artist, track, found)
+        return track, found.how
 
     @staticmethod
     def _identifiers_for(td: dict) -> list[str]:
@@ -169,10 +260,11 @@ class PlayerService:
         }
         try:
             await node.update_player(guild_id, payload)
-            return True
         except NodeError as exc:
             log.error("play rejected for guild %s: %s", guild_id, exc)
             return False
+        self._issued_position[guild_id] = position_ms
+        return True
 
     def web_voice_url(self) -> str | None:
         """Where the dashboard's Listen button sends its clips, or None when
@@ -191,6 +283,27 @@ class PlayerService:
             return None
         base = getattr(settings, "public_control_url", "")
         return f"{base}/control/web-voice" if base else None
+
+    def members_url(self) -> str | None:
+        """Where the dashboard's members-only sections are served
+        (api/members.py), or None when nobody could sign in to them.
+        Published here for the reasons web_voice_url gives: a sign-in token
+        is sent to it, and no client can write this field."""
+        settings = self.settings
+        if not (getattr(settings, "discord_client_id", "")
+                and getattr(settings, "discord_client_secret", "")):
+            return None
+        base = getattr(settings, "public_control_url", "")
+        return f"{base}/control/members" if base else None
+
+    def web_voice_models(self) -> list[str]:
+        """The model tiers the Listen button may offer, cheapest first.
+        Published beside the address for the same reason: the dashboard
+        shows what THIS bot will honour, and clients cannot edit it."""
+        if self.web_voice_url() is None:
+            return []
+        models = getattr(self.settings, "ai_playlist_models", None)
+        return list(models) if isinstance(models, dict) else []
 
     # ── session lifecycle ────────────────────────────────────────────────
 
@@ -220,6 +333,8 @@ class PlayerService:
             "serverName": guild.name,
             "serverIcon": str(guild.icon.url) if guild.icon else "",
             "webVoiceUrl": self.web_voice_url(),
+            "webVoiceModels": self.web_voice_models(),
+            "membersUrl": self.members_url(),
         })
         self.history_buffer[guild.id] = []
         self.session_start[guild.id] = datetime.datetime.now(timezone.utc)
@@ -437,12 +552,19 @@ class PlayerService:
         await self.repo.log_music(sid, {k: td.get(k, "") for k in
                                         ("title", "artist", "url", "thumbnail",
                                          "duration", "requestedBy")})
+        if self.catalog is not None:
+            await self.catalog.note_play(sid, td)
         ok = await self._issue_play(guild_id, track["encoded"])
         if ok:
             await self.repo.update_state(sid, {"isPlaying": True})
             self.playing[guild_id] = True
             self.cancel_idle_timer(guild_id)
             self._clear_failures(guild_id)
+            # A new play gets its own retry.
+            self._retried.pop(guild_id, None)
+            # After the play is issued, so the audio never waits for it:
+            # what the dashboard needs to show 👍 / 👎 next to this track.
+            await publish_track_feedback(self, sid, td.get("url"))
         else:
             await self.repo.set_current_track(sid, None)
         return ok
@@ -568,6 +690,10 @@ class PlayerService:
 
     async def on_track_start(self, guild_id: int, track: dict) -> None:
         self.cancel_idle_timer(guild_id)
+        # What positions[] holds now was reported for the previous track, and
+        # any failure on record belongs to it too.
+        self._position_fresh[guild_id] = False
+        self._last_exception.pop(guild_id, None)
         identifier = (track.get("info") or {}).get("identifier")
         if identifier:
             self.track_ids[guild_id] = identifier
@@ -584,8 +710,12 @@ class PlayerService:
         if not state:
             return
 
+        if reason == "loadfailed" and await self._retry_failed_track(guild_id, state):
+            return
+
         loop_mode = state.get("loopMode", "off")
         current = state.get("currentTrack")
+        await self._note_end(guild_id, current, reason)
         if loop_mode == "track" and current and reason == "finished":
             track = await self._resolve_track_data(guild_id, current)
             if track and await self.start_current_track(guild_id, track, current):
@@ -597,10 +727,29 @@ class PlayerService:
             })
         await self.play_next(guild_id)
 
+    async def _note_end(self, guild_id: int, current: object, reason: str) -> None:
+        """Tell the catalog how a track ended: played through, or skipped
+        and how far in. A failed load says nothing about whether people
+        wanted the track, so it is not reported."""
+        if self.catalog is None or reason not in ("finished", "stopped"):
+            return
+        url = current.get("url") if isinstance(current, dict) else None
+        if not isinstance(url, str) or not url:
+            return
+        position = (self.positions.get(guild_id) or {}).get("position")
+        fresh = self._position_fresh.get(guild_id, False)
+        await self.catalog.note_end(
+            str(guild_id), url, finished=reason == "finished",
+            position_s=position // 1000 if fresh and isinstance(position, int) else 0,
+        )
+
     async def on_track_exception(self, guild_id: int, payload: dict) -> None:
         message = ((payload.get("exception") or {}).get("message")
                    or payload.get("type", "unknown"))
         log.warning("track exception in guild %s: %s", guild_id, message)
+        severity = (payload.get("exception") or {}).get("severity")
+        if isinstance(severity, str):
+            self._last_exception[guild_id] = severity.lower()
         if payload.get("type") == "TrackStuckEvent":
             # Stuck tracks emit no TrackEndEvent on their own — force one.
             try:
@@ -608,8 +757,66 @@ class PlayerService:
             except NodeError as exc:
                 log.error("stuck-track skip failed for guild %s: %s", guild_id, exc)
 
+    async def _retry_failed_track(self, guild_id: int, state: dict) -> bool:
+        """Give a track whose playback failed one more try, from where it
+        stopped, before the queue moves on. True when the retry was sent.
+
+        Lavalink ends a track with `loadFailed` for a removed video and for a
+        stream that merely stalled, and the listener hears both as a skip. A
+        stalled or refused stream usually plays when asked for again — the
+        retry gets a fresh stream address — so only a failure that is still
+        there the second time moves the queue on (2026-12-14..20: ten tracks
+        were skipped this way, none of them unplayable).
+
+        Once per play, never for a failure Lavalink marks as permanent, and
+        only while the track is still the one the server document says is
+        playing. Everything else falls through to the ordinary advance.
+        """
+        severity = self._last_exception.pop(guild_id, None)
+        current = state.get("currentTrack")
+        if not isinstance(current, dict) or not current or not state.get("isPlaying"):
+            return False
+        if severity == PERMANENT_SEVERITY:
+            return False
+        # `startedAt` is written once per play (start_current_track), and a
+        # retry does not rewrite it — so it tells a second failure of this
+        # play from the first failure of a later play of the same track.
+        play = (current.get("url"), current.get("startedAt"))
+        if guild_id in self._retried and self._retried[guild_id] == play:
+            return False
+        self._retried[guild_id] = play
+
+        position_ms = self._retry_position(guild_id)
+        track = await self._resolve_track_data(guild_id, current)
+        if track is None:
+            return False
+        log.warning(
+            "playback of '%s' failed in guild %s; retrying once at %dms",
+            current.get("title"), guild_id, position_ms,
+        )
+        if not await self._issue_play(guild_id, track["encoded"], position_ms=position_ms):
+            return False
+        self.playing[guild_id] = True
+        if state.get("isPaused", False):
+            try:
+                await self.pause(guild_id, True)
+            except NodeError:
+                pass
+        return True
+
+    def _retry_position(self, guild_id: int) -> int:
+        """Where the failed track had got to: the last position Lavalink
+        reported for THIS track, or — when it failed before reporting one —
+        the position it was started at. Never the previous track's."""
+        if self._position_fresh.get(guild_id):
+            position = (self.positions.get(guild_id) or {}).get("position")
+            if isinstance(position, int) and not isinstance(position, bool) and position >= 0:
+                return position
+        return self._issued_position.get(guild_id, 0)
+
     async def on_player_update(self, guild_id: int, state: dict) -> None:
         self.positions[guild_id] = state
+        self._position_fresh[guild_id] = True
         await self._reconcile_if_wedged(guild_id, state)
 
     async def on_stats(self, stats: AudioStats) -> None:
@@ -744,6 +951,9 @@ class PlayerService:
                 pass
         if ok:
             log.info("resumed '%s' at %dms for guild %s", td.get("title"), position_ms, guild_id)
+            # A resumed track is still the playing track: the dashboard's
+            # 👍 / 👎 must not disappear because the bot restarted.
+            await publish_track_feedback(self, str(guild_id), td.get("url"))
         else:
             await self.play_next(guild_id)
         return ok
@@ -790,7 +1000,11 @@ class PlayerService:
         log.info("convergence: re-joining %s in guild %s", channel.name, sid)
         # A session that outlived a restart keeps its document; refresh the
         # one field whose right value depends on THIS process's settings.
-        await self.repo.update_state(sid, {"webVoiceUrl": self.web_voice_url()})
+        await self.repo.update_state(sid, {
+            "webVoiceUrl": self.web_voice_url(),
+            "webVoiceModels": self.web_voice_models(),
+            "membersUrl": self.members_url(),
+        })
         await channel.connect(cls=LavalinkVoiceClient)
         self.start_listener(guild_id)
         await self._set_nickname(guild_id, state.get("sessionCode"))

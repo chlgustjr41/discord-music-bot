@@ -15,8 +15,8 @@ token volume). Recovery is always "restart," never choreography.
 One host running Docker Compose, plus three cloud services that are not ours
 to run: Discord, Firestore/Firebase Hosting, and Cloudflare. Durable state
 lives outside the containers, in Firestore (queues, player state, playlists,
-session codes, control tokens) and one small named volume (the current
-YouTube token).
+session codes, control tokens) and in named volumes: the current YouTube
+token, and the bot's song catalog.
 
 ```
    people                         cloud                              the host (Docker Compose)
@@ -38,8 +38,10 @@ YouTube token).
 ```
 
 Nothing listens for inbound connections. The bot dials Discord, the tunnel
-dials Cloudflare, and the dashboard never talks to the host at all: it writes
-to Firestore and the bot reacts.
+dials Cloudflare, and the dashboard controls playback by writing to Firestore,
+where the bot reacts. For what Firestore cannot do — voice commands, and data
+only members of a server may see — the dashboard calls the bot's control API
+through the same tunnel.
 
 ### What each part is for
 
@@ -53,9 +55,9 @@ to Firestore and the bot reacts.
 | **token-minter** | Every 5.5 hours asks pot-provider for a fresh token, pushes it into the running Lavalink, and saves it to a volume for cold starts. | Tokens expire after about six hours. Without a scheduler, playback would stop a few hours after every start. |
 | **guardian** | A watchdog outside the things it watches. Every two minutes it checks that Lavalink can find a track, that the bot answers, and that a "playing" position is really moving. It classifies failures (playbooks F1 to F9), restarts what a restart can fix, and alerts the operator with the fix when a human is needed. | A hung process cannot report that it is hung, and failures happen when nobody is looking. |
 | **socket-proxy** | Sits between guardian and Docker and permits exactly two requests: list containers, restart a container. | Restart ability normally means full control of Docker, which is root on the host. On a home server the host holds personal files, so guardian gets only the two calls it uses. |
-| **cloudflared** | Keeps an outbound tunnel to Cloudflare, through which `https://control.<domain>/control/*` reaches the bot. | The Stream Deck and Creative Console can reach the bot from anywhere without a forwarded port, and without the host's address being visible. |
-| **Firestore** (cloud) | The single source of truth, shared by the bot and the dashboard. | The dashboard and the bot never need a direct connection, and any container can die without losing the queue. |
-| **Web dashboard** (React on Firebase Hosting) | Shows and controls a session for anyone who has its code. "My Servers" and activation use Google sign-in. | Gives people a queue and controls without Discord commands, with nothing to install and no account for guests. |
+| **cloudflared** | Keeps an outbound tunnel to Cloudflare, through which `https://control.<domain>/control/*` reaches the bot. | The hardware keys and the dashboard's voice and members-only sections can reach the bot from anywhere without a forwarded port, and without the host's address being visible. |
+| **Firestore** (cloud) | The single source of truth, shared by the bot and the dashboard. | Queue and playback need no direct connection between dashboard and bot, and any container can die without losing the queue. |
+| **Web dashboard** (React on Firebase Hosting) | Shows and controls a session for anyone who has its code. "My Servers" and activation use Google sign-in; the members-only sections use Discord sign-in. | Gives people a queue and controls without Discord commands, with nothing to install and no account for guests. |
 | **Hardware plugins** | Physical keys for play/pause, skip, volume, summon, playlists, "post to Discord", and a voice-command key. They sign in with Discord and call the control API. | Control without switching windows. The voice key sends a short recording to the bot, which transcribes it and may only run commands from a fixed list. |
 | **Host firewall rule** (`deploy/nas/egress-firewall.sh`) | Lets the containers reach the internet and each other, and nothing on a private address. | The stack fetches media on behalf of anyone who can queue a track. On a home network that must never include the router or other devices. |
 
@@ -83,6 +85,16 @@ to Firestore and the bot reacts.
   re-attaches to Lavalink's session (session resuming lets a restarted bot
   adopt still-playing players).
 - Contains **zero** watchdog/recovery code — that is the guardian's job.
+- Keeps a **track catalog** — which link is the right recording of which
+  song, what each song is like, and what people voted — in one SQLite file
+  on the `catalog` volume. It is knowledge, not state: without it the bot
+  behaves as it always did and searches again. How it finds the right
+  version, answers playlist requests from it and grows it is in
+  [TRACK-CATALOG.md](TRACK-CATALOG.md); why it is a file and not a RAG
+  stack or Firestore is [ADR-0005](decisions/0005-track-catalog.md).
+- How a spoken playlist request is read before it is built (a misheard
+  name corrected, the playlist titled) and how the build is shown as
+  steps on the dashboard: [AI-PLAYLISTS.md](AI-PLAYLISTS.md).
 - Records the audio server's per-minute frame statistics (frames sent, frames
   with no audio ready, frames not sent on time) and reports them in `/health`
   and `j!status`, so audio-quality problems can be traced to the source or to
@@ -92,13 +104,18 @@ to Firestore and the bot reacts.
 
 - Client order is tuned for hard-to-please addresses (`MUSIC` search-only,
   `TVHTML5_SIMPLY` first for playback, then `WEB`, `WEBEMBEDDED`,
-  `ANDROID_VR`, `TV` carrying OAuth).
+  `TV` carrying OAuth, `ANDROID_VR`).
 - The plugin version is declared in **exactly one place** (`.env`) and
   templated into `application.yml` at container start, and the jar's checksum
   is verified on every boot.
 - The garbage collector is pinned and the send queue and frame buffer are
   configurable (`LAVALINK_BUFFER_MS`, `LAVALINK_FRAME_BUFFER_MS`), because
   audio pacing is what listeners hear as speeding up and slowing down.
+- The threads that send the voice packets run at real-time priority
+  (`LAVALINK_SENDER_RT_PRIORITY`), and the container's memory is kept out of
+  swap. Lavalink's frame statistics count packets per minute, so they stay
+  clean when a busy host makes packets leave late; only the timing of the
+  packets on the wire shows it.
 
 ### `guardian`
 
@@ -121,7 +138,7 @@ module each:
 ## Data Flow
 
 **Playback (happy path):**
-1. `/play` (or a dashboard command doc) → bot resolves the request
+1. `j!play` (or a dashboard command doc) → bot resolves the request
 2. Bot asks Lavalink to load the track; youtube-source hits YouTube carrying poToken + OAuth + client ordering
 3. Bot writes queue/player state to **Firestore first**, then instructs Lavalink to play — Firestore is the source of truth; containers hold only caches
 4. Track-end events arrive over the owned WebSocket → bot pops the next track from Firestore
@@ -132,6 +149,15 @@ module each:
 - `guardian` restarts → Docker `restart: unless-stopped`; it is stateless
 - `token-minter` fails → previous token remains valid (token validity windows overlap)
 
+## Web app: members-only sections
+
+A session code opens the dashboard; no account is needed. Three sections ask for more, when they are opened: the **songs of the catalog** (their list, their map, and what is suggested from them), the **Command History** and the **Log**. The visitor signs in with Discord and must be a member of the server.
+
+- **Served by the bot, not Firestore** (`services/bot/src/jacky/api/members.py`, `/control/members/*`). Firestore rules cannot ask Discord who is in a server, so `firestore.rules` gives clients no access to this data at all.
+- **The sign-in is the Stream Deck's** (`auth_routes.py`), but a browser's token has the scope `dashboard`: it opens these sections, cannot control playback, and ends after 30 days. `j!unlink` ends it too.
+- **Membership** is asked of Discord and believed for two minutes.
+- **The Log is different.** Each browser composes it from the live session, which the page shows to anyone with the code. Its sign-in keeps the panel with the others; it does not make the events secret.
+
 ## Web app: dashboard presence
 
 The session dashboard (`/dashboard/:sessionCode`) is multi-user by construction — everyone with the code reads one Firestore document, so queue and playback are shared whether or not anyone signs in. On top of that sits one small collaborative feature: **an avatar row showing who is looking at this dashboard right now.**
@@ -140,7 +166,7 @@ Live cursors and shared view state (synced panel expand/collapse and text inputs
 
 **Where it lives.** `presence/{sessionCode}/participants/{uid}` — a **top-level collection**, deliberately not under `servers/`. It was placed there when `servers/{id}` had a wildcard subcollection rule that allowed everything: Firestore rules are OR'd across matches, so nothing under `servers/` could have been restricted then. That wildcard is gone (each subcollection is now named, with its own rule), but presence keeps its own top-level home.
 
-**Read is public; write is uid-scoped.** The session code is already the capability for queue, playback and history, so who is looking is no more sensitive than what is playing — and a signed-out visitor is meant to see the row. You can watch without signing in; you can only put *yourself* on the list, and only you can refresh or remove you. Appearing requires a uid, which is what the write rule is built on, so anonymous visitors see the bar without joining it.
+**Read is public; write is uid-scoped.** The session code is already the capability for queue, playback and music history, so who is looking is no more sensitive than what is playing — and a signed-out visitor is meant to see the row. You can watch without signing in; you can only put *yourself* on the list, and only you can refresh or remove you. Appearing requires a uid, which is what the write rule is built on, so anonymous visitors see the bar without joining it.
 
 **Why the server stamps the timestamp.** A client-supplied `updatedAt` lets any signed-in user write one far-future value and stay in everyone's avatar row forever — and because writes are uid-scoped, nobody else could delete them. Clock skew alone would make honest users flicker in and out. The client keeps a two-sided sanity window (`|age| <= TTL`), because `updatedAt` is the server's clock while `now` is the browser's; a one-sided clamp makes any viewer with a slow clock see nobody at all.
 
@@ -156,4 +182,4 @@ The rules split on the document id: a row whose id is `request.auth.uid` is uid-
 
 **Leaderboard identity.** Per-member stats (`servers/{id}/memberStats`) are keyed on a **stable id** — the account uid, or a random per-browser id for someone who has only set a nickname — never on the display name. Name-keying meant renaming yourself started a fresh row and left the old one frozen beside it in the leaderboard, and two people who happened to share a display name silently shared a row. The name still travels with the document so the leaderboard can render it; it is data, not identity. A one-time transactional migration folds a legacy name-keyed row into the stable-keyed one on first write, so nobody appears twice.
 
-**Idle sign-out** is app-wide (`src/lib/idleSignOut.ts`): 30 minutes, warning at 60 s, cross-tab via `localStorage`, timestamp-based so a sleeping laptop signs out on wake rather than resuming a stale timer.
+**Idle sign-out** is app-wide (`src/lib/idleSignOut.ts`): 30 minutes, warning at 60 s, cross-tab via `localStorage`, timestamp-based so a sleeping laptop signs out on wake rather than resuming a stale timer. **"Keep me signed in"** (a checkbox under every sign-in button and in the account menu) stretches the limit to 30 days for that browser; it is off by default and an explicit sign-out switches it back off. Either limit also applies to a session restored on page load — the last-activity stamp is checked before the session is given a fresh window — so closing the tab does not stop the clock.

@@ -3,10 +3,12 @@
  * is no wildcard, so anything not named here must be unreachable.
  *
  *   playlists       bot + dashboard   read, create, update, delete (bounded)
- *   commandHistory  bot writes        dashboard reads + deletes rows
+ *   commandHistory  bot only          nothing for clients (members ask the bot)
  *   musicHistory    bot writes        dashboard reads + deletes rows
  *   aiPlaylists     bot writes        dashboard reads + deletes playlists
  *   aiBuilds        bot writes        dashboard reads only (live progress)
+ *   growKeywords    dashboard adds    read, create (bounded), delete; never update
+ *   catalogRuns     dashboard asks    create / renew only, four fixed ids; bot deletes
  *   dragStats       dashboard only    read; +1 per write; no delete
  *   memberStats     dashboard only    read; keyed by uid / browser id
  *   history         bot only          nothing for clients
@@ -95,6 +97,8 @@ describe("subcollections — only the named ones exist for clients", () => {
     "musicHistory",
     "aiPlaylists",
     "aiBuilds",
+    "growKeywords",
+    "catalogRuns",
     "playlists",
     "memberStats",
     "dragStats",
@@ -260,21 +264,16 @@ describe("commandHistory", () => {
     }
   });
 
-  it("CommandHistory.tsx: live query, newest 30", async () => {
-    const snap = await assertSucceeds(
-      firstSnapshot(query(sub(anon(), "commandHistory"), orderBy("timestamp", "desc"), limit(30))),
+  it.each([
+    ["signed out", () => anon()],
+    ["signed in", () => asUser("mallory")],
+  ])("rows cannot be read, listed or deleted: the bot serves members (%s)", async (_who, db) => {
+    await assertFails(getDoc(doc(sub(db(), "commandHistory"), ids[0])));
+    await assertFails(getDocs(sub(db(), "commandHistory")));
+    await assertFails(
+      getDocs(query(sub(db(), "commandHistory"), orderBy("timestamp", "desc"), limit(30))),
     );
-    expect(snap.size).toBe(3);
-  });
-
-  it("CommandHistory.tsx: Clear All reads the whole collection, then deletes each row", async () => {
-    const snap = await assertSucceeds(getDocs(sub(anon(), "commandHistory")));
-    for (const d of snap.docs) await assertSucceeds(deleteDoc(d.ref));
-    expect((await getDocs(sub(admin(), "commandHistory"))).size).toBe(0);
-  });
-
-  it("CommandHistory.tsx: delete selected rows", async () => {
-    await assertSucceeds(deleteDoc(doc(sub(anon(), "commandHistory"), ids[0])));
+    await assertFails(deleteDoc(doc(sub(db(), "commandHistory"), ids[0])));
   });
 
   it.each([
@@ -436,6 +435,146 @@ describe("aiBuilds", () => {
     await assertFails(updateDoc(ref, { picked: [{ title: "x", artist: "y", thumbnail: "" }] }));
     await assertFails(deleteDoc(ref));
     await assertFails(setDoc(doc(sub(db(), "aiBuilds"), "other"), progress));
+  });
+});
+
+// ── catalogRuns ───────────────────────────────────────────────────────────
+
+describe("catalogRuns", () => {
+  const JOBS = ["grow-playlists", "grow-keywords", "find-links", "describe"];
+  const run = (db: Firestore, job: string, guild = GUILD) => doc(sub(db, "catalogRuns", guild), job);
+
+  it.each([
+    ["signed out", () => anon()],
+    ["signed in", () => asUser("alice")],
+  ])("CatalogJobs.tsx: ask for each job, and ask again (%s)", async (_who, db) => {
+    for (const job of JOBS) {
+      await assertSucceeds(setDoc(run(db(), job), { at: serverTimestamp() }));
+      await assertSucceeds(setDoc(run(db(), job), { at: serverTimestamp() }));
+    }
+  });
+
+  it.each(["publish-status", "publish-tracks", "describe2", "x"])(
+    "%s is not a job anyone can ask for",
+    async (job) => {
+      await assertFails(setDoc(run(anon(), job), { at: serverTimestamp() }));
+    },
+  );
+
+  it.each([
+    ["a time of the client's choosing", { at: Timestamp.fromMillis(0) }],
+    ["no time", {}],
+    ["anything besides the time", { at: serverTimestamp(), force: true }],
+  ])("rejects %s", async (_label, data) => {
+    await assertFails(setDoc(run(anon(), "describe"), data));
+  });
+
+  it("not for a server the bot never made, or an id that is no server", async () => {
+    await assertFails(
+      setDoc(run(anon(), "describe", "999999999999999999"), { at: serverTimestamp() }),
+    );
+    await assertFails(setDoc(run(anon(), "describe", "not-a-guild"), { at: serverTimestamp() }));
+  });
+
+  it("a request cannot be read or withdrawn by a client", async () => {
+    await setDoc(run(admin(), "describe"), { at: serverTimestamp() });
+    for (const db of [anon(), asUser("mallory")]) {
+      await assertFails(getDoc(run(db, "describe")));
+      await assertFails(getDocs(sub(db, "catalogRuns")));
+      await assertFails(deleteDoc(run(db, "describe")));
+    }
+  });
+});
+
+// ── growKeywords ──────────────────────────────────────────────────────────
+
+describe("growKeywords", () => {
+  // Exactly what CatalogGrowth.tsx writes.
+  const keyword = (overrides: Record<string, unknown> = {}) => ({
+    keyword: "game soundtracks",
+    addedBy: "Web User",
+    addedAt: serverTimestamp(),
+    ...overrides,
+  });
+
+  // A keyword as it looks once the bot has written its status onto it.
+  const tracked = () => ({
+    ...keyword({ keyword: "K-pop" }),
+    status: "scheduled",
+    lastRunAt: 1_800_000_000,
+    lastAdded: 12,
+    nextRunAt: 1_800_604_800,
+  });
+
+  beforeEach(async () => {
+    await setDoc(doc(sub(admin(), "growKeywords"), "existing"), tracked());
+  });
+
+  it("useGrowKeywords.ts: live listen on this server's keywords", async () => {
+    const snap = await assertSucceeds(firstSnapshot(sub(anon(), "growKeywords")));
+    expect(snap.docs.map((d) => d.data().keyword)).toEqual(["K-pop"]);
+  });
+
+  it.each([
+    ["signed out", () => anon()],
+    ["signed in", () => asUser("alice")],
+  ])("CatalogGrowth.tsx: add a keyword, remove a keyword (%s)", async (_who, db) => {
+    const added = await assertSucceeds(addDoc(sub(db(), "growKeywords"), keyword()));
+    await assertSucceeds(addDoc(sub(db(), "growKeywords"), keyword({ keyword: "IU" })));
+    await assertSucceeds(addDoc(sub(db(), "growKeywords"), keyword({ keyword: "아이유" })));
+    await assertSucceeds(
+      addDoc(sub(db(), "growKeywords"), keyword({ keyword: "k".repeat(60), addedBy: "" })),
+    );
+    await assertSucceeds(deleteDoc(added));
+    await assertSucceeds(deleteDoc(doc(sub(db(), "growKeywords"), "existing")));
+  });
+
+  it.each([
+    ["one character", keyword({ keyword: "x" })],
+    ["empty", keyword({ keyword: "" })],
+    ["too long", keyword({ keyword: "k".repeat(61) })],
+    ["a link", keyword({ keyword: "https://evil.test/playlist" })],
+    ["a link with words around it", keyword({ keyword: "see http://evil.test now" })],
+    ["not text", keyword({ keyword: 42 })],
+    ["a list", keyword({ keyword: ["K-pop"] })],
+    ["an oversized name", keyword({ addedBy: "n".repeat(129) })],
+    ["a name that is not text", keyword({ addedBy: { a: 1 } })],
+    ["a time of the client's choosing", keyword({ addedAt: Timestamp.fromMillis(0) })],
+    ["no time", { keyword: "K-pop", addedBy: "x" }],
+    ["no name", { keyword: "K-pop", addedAt: serverTimestamp() }],
+    ["a forged status", keyword({ status: "scheduled" })],
+    ["a forged result", keyword({ lastAdded: 9999 })],
+    ["an unknown field", keyword({ priority: "first" })],
+  ])("create rejects %s", async (_label, data) => {
+    await assertFails(addDoc(sub(anon(), "growKeywords"), data));
+    await assertFails(addDoc(sub(asUser("mallory"), "growKeywords"), data));
+  });
+
+  it("a keyword cannot be edited — its status is the bot's to write", async () => {
+    const ref = doc(sub(anon(), "growKeywords"), "existing");
+    await assertFails(updateDoc(ref, { keyword: "something else" }));
+    await assertFails(updateDoc(ref, { status: "queued" }));
+    await assertFails(updateDoc(ref, { nextRunAt: 0 }));
+    await assertFails(updateDoc(ref, { lastAdded: increment(1) }));
+    // Not by overwriting it whole either: an existing document is an update.
+    await assertFails(setDoc(ref, keyword({ keyword: "K-pop" })));
+    await assertFails(updateDoc(doc(sub(asUser("mallory"), "growKeywords"), "existing"), {
+      status: "queued",
+    }));
+  });
+
+  it("keywords cannot be planted under a server the bot never created", async () => {
+    const OTHER = "223456789012345678";
+    await assertFails(addDoc(sub(anon(), "growKeywords", OTHER), keyword()));
+    await assertFails(addDoc(sub(asUser("mallory"), "growKeywords", OTHER), keyword()));
+    await assertFails(addDoc(sub(anon(), "growKeywords", "not-a-guild"), keyword()));
+    await assertFails(getDocs(sub(anon(), "growKeywords", "not-a-guild")));
+  });
+
+  it("nothing can be nested under a keyword", async () => {
+    await assertFails(
+      setDoc(doc(anon(), "servers", GUILD, "growKeywords", "existing", "notes", "x"), { a: 1 }),
+    );
   });
 });
 

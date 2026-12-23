@@ -6,14 +6,19 @@ import {
   FIELD_SIZE,
   ORIGIN_LABEL,
   REVEAL_STEP_MS,
+  buildSteps,
+  buildTitle,
   fieldBubbles,
+  heardLine,
+  latestQuery,
   origins,
+  thoughtText,
   phaseSentence,
   statusLine,
   updatedAtMs,
   visibleUntil,
 } from "./aiBuild";
-import type { AiBuild } from "../types";
+import type { AiBuild, AiBuildStep } from "../types";
 
 const song = (n: number) => ({ title: `Song ${n}`, artist: `Artist ${n}` });
 
@@ -142,6 +147,8 @@ describe("text", () => {
     expect(origins(undefined, "history_top")).toEqual(["history"]);
     expect(origins(undefined, "web")).toEqual([]);
     expect(ORIGIN_LABEL.pool).toBe("Earlier web search");
+    expect(origins(["catalog", "web", "toString"])).toEqual(["catalog", "web"]);
+    expect(ORIGIN_LABEL.catalog).toBe("Song catalog");
   });
 
   it("shows what is being checked right now, and does not finish early", () => {
@@ -157,5 +164,68 @@ describe("text", () => {
     });
     expect(statusLine(done, 1)).toBe("Adding songs…");
     expect(statusLine(done, 2)).toBe("Saved as “kpop” — added to the queue");
+  });
+});
+
+describe("the model's words while it searches", () => {
+  it("names the newest finished search in the status line", () => {
+    const searching = build({ status: "searching", candidates: [] });
+    expect(statusLine(searching, 0)).toBe("Searching the web for “kpop”…");
+    expect(
+      statusLine({ ...searching, queries: ["kpop 2026", "melon chart 2026"] }, 0),
+    ).toBe("Reading results for “melon chart 2026”…");
+    expect(latestQuery({ ...searching, queries: "x" as unknown as string[] })).toBe("");
+  });
+
+  it("is only ever a string the bot wrote", () => {
+    expect(thoughtText(build())).toBe("");
+    expect(thoughtText(build({ thinking: "  Looking at charts\n" }))).toBe("Looking at charts");
+    expect(thoughtText(build({ thinking: 5 as unknown as string }))).toBe("");
+  });
+
+  it("reads the steps the bot wrote and nothing else", () => {
+    expect(buildSteps(build())).toEqual([]);
+    expect(buildSteps(build({ steps: "x" as unknown as AiBuildStep[] }))).toEqual([]);
+    const steps = [
+      { key: "request", title: " Popular K-pop songs. ", detail: " Heard: “kpop” " },
+      null,
+      { key: "", title: "Searching the web" },
+      { key: "x", title: "   ", detail: "no title" },
+      { key: "y", title: 5 },
+    ] as unknown as AiBuildStep[];
+    expect(buildSteps(build({ steps }))).toEqual([
+      { key: "request", title: "Popular K-pop songs.", detail: "Heard: “kpop”" },
+      { key: "step-1", title: "Searching the web", detail: "" },
+    ]);
+    const many = Array.from({ length: 40 }, (_, i) => ({ key: `k${i}`, title: `T${i}`, detail: "" }));
+    const kept = buildSteps(build({ steps: many }));
+    expect(kept).toHaveLength(24);
+    expect(kept[23].title).toBe("T39");
+  });
+
+  it("is titled by the bot's reading once there is one", () => {
+    expect(buildTitle(build())).toBe("kpop playlist");
+    expect(buildTitle(build({ title: " K-pop Hits " }))).toBe("K-pop Hits");
+    expect(buildTitle(build({ title: 5 as unknown as string, label: "" }))).toBe("a playlist");
+  });
+
+  it("says what was heard only when it was corrected", () => {
+    expect(heardLine(build())).toBe("");
+    expect(heardLine(build({ heard: "kpop" }))).toBe("");
+    expect(heardLine(build({ heard: "new genes", topic: "NewJeans" }))).toBe(
+      "Heard “new genes” — understood as “NewJeans”",
+    );
+  });
+
+  it("names the newest step while nothing is searched for yet", () => {
+    const starting = build({ status: "starting" });
+    expect(statusLine(starting, 0)).toBe("Getting started…");
+    expect(
+      statusLine({ ...starting, steps: [{ key: "a", title: "Understanding the request", detail: "" }] }, 0),
+    ).toBe("Understanding the request…");
+    // A sentence about the playlist is not something being done.
+    expect(
+      statusLine({ ...starting, steps: [{ key: "request", title: "Popular K-pop songs.", detail: "" }] }, 0),
+    ).toBe("Getting started…");
   });
 });

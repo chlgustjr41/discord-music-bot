@@ -66,6 +66,18 @@ containers off the home network: **[NAS-SETUP.md](NAS-SETUP.md)**.
   (172.28.0.0/16) and gives every service public DNS resolvers so name
   resolution keeps working behind it.
 
+## The dashboard and the bot change together
+
+The web dashboard and `firestore.rules` are deployed from a developer
+machine or the NAS, not by `make deploy`: see [PRODUCTION.md](../../PRODUCTION.md).
+When a release touches both sides, the order matters:
+
+1. **the bot**, which publishes what the new dashboard looks for;
+2. **the dashboard**;
+3. **the rules**, last, when they take access away. An old dashboard stops
+   working the moment they close. (Rules that *add* access go before the
+   dashboard that needs it.)
+
 ## Previous host: GCP `personal-project-machine`
 
 Ran the stack from 2026-04 until the NAS cutover. It also hosts an unrelated
@@ -115,3 +127,42 @@ would write the same Firestore documents. A move is therefore: stop the old
 stack, reset the bot token (which also guarantees the old host cannot come
 back by accident), start the new stack. Session state is in Firestore, so
 queues survive. NAS-SETUP.md section 6 is the procedure.
+
+One thing is on the host and not in Firestore: the **track catalog**
+(`jacky-music_catalog` volume, mounted at `/data` in `bot`; see
+[TRACK-CATALOG.md](../architecture/TRACK-CATALOG.md)). Nothing breaks
+without it — the bot starts an empty one and searches again — but the
+links, descriptions and votes it has gathered are lost. To carry it over,
+or to back it up, copy the file out while the bot is stopped (a release
+may also upgrade the file in place, so take a copy before one that does):
+
+```bash
+docker run --rm -v jacky-music_catalog:/data -v "$PWD":/out alpine \
+  cp /data/catalog.db /out/catalog.db
+```
+
+and copy it into the new host's volume the same way before the first start.
+The volume takes its ownership (uid 10001) from the bot image the first
+time it is created; a file copied in by hand must be owned by 10001 too.
+
+## Pinned versions
+
+A rebuild must not change what runs. Everything the stack is built from is
+therefore pinned, and moved only on purpose:
+
+| What | Where it is pinned | How to move it |
+|---|---|---|
+| Python packages of `bot`, `guardian`, `token-minter` (direct and indirect) | `services/<svc>/constraints.txt`, installed with `pip install -c` by the image and by CI | `make lock`, read the diff, `make test`, deploy |
+| Base images (Python, Lavalink) | the `FROM …:<version>@sha256:<digest>` line of each `services/*/Dockerfile` | edit both parts; `docker buildx imagetools inspect <image>:<version>` prints the digest |
+| YouTube plugin | `YOUTUBE_PLUGIN_VERSION` and `YOUTUBE_PLUGIN_SHA256` in `deploy/.env` | see `deploy/.env.example` |
+| `socket-proxy`, `pot-provider` | their `image:` lines in `deploy/docker-compose.yml` | edit the line |
+
+Two images are deliberately NOT pinned, for the reasons given beside them in
+`deploy/docker-compose.yml`: `cipher` (it only works while it tracks
+YouTube's player) and `cloudflared` (Cloudflare retires old connector
+builds). Compose does not pull a newer one by itself; refresh them with
+`docker compose pull <service>`.
+
+Why this exists: on 2026-12-20 a routine rebuild moved Lavalink from 4.2.2 to
+4.3.0 (the base image was the floating tag `:4`) and four Python packages to
+newer patch releases, none of it asked for.

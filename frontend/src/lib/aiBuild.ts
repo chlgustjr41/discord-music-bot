@@ -1,4 +1,4 @@
-import type { AiBuild, AiOrigin } from "../types";
+import type { AiBuild, AiBuildStep, AiOrigin } from "../types";
 
 // How long a finished build stays on screen, beyond the time its picks take
 // to finish appearing one by one.
@@ -24,6 +24,14 @@ export const ORIGIN_LABEL: Record<AiOrigin, string> = {
   web: "Web search",
   pool: "Earlier web search",
   history: "Play history",
+  catalog: "Song catalog",
+};
+
+const ORIGIN_PHRASE: Record<AiOrigin, string> = {
+  web: "a new web search",
+  pool: "an earlier web search",
+  history: "your play history",
+  catalog: "the song catalog",
 };
 
 /**
@@ -34,19 +42,75 @@ export const ORIGIN_LABEL: Record<AiOrigin, string> = {
  */
 export function origins(basis: unknown, source?: string): AiOrigin[] {
   if (Array.isArray(basis)) {
-    return basis.filter((b): b is AiOrigin => b === "web" || b === "pool" || b === "history");
+    return basis.filter(
+      (b): b is AiOrigin => typeof b === "string" && Object.hasOwn(ORIGIN_LABEL, b),
+    );
   }
   return source === "history_top" || source === "history_recent" ? ["history"] : [];
 }
 
 function originPhrase(basis: AiOrigin[]): string {
-  const parts = basis.map((b) =>
-    b === "web" ? "a new web search" : b === "pool" ? "an earlier web search" : "your play history",
-  );
+  const parts = basis.map((b) => ORIGIN_PHRASE[b]);
   return parts.length ? ` from ${parts.join(" and ")}` : "";
 }
 
+/** "8.4 s", or "1 min 12 s" from a minute up. */
+export function tookText(seconds: number): string {
+  if (seconds < 59.95) return `${Number(seconds.toFixed(1))} s`;
+  const whole = Math.round(seconds);
+  return `${Math.floor(whole / 60)} min ${whole % 60} s`;
+}
+
 export const isFinished = (b: AiBuild) => b.status === "done" || b.status === "failed";
+
+// A new step appears no sooner than this after the one before it, however
+// fast the bot reported them: each is a line to read, not a flicker.
+export const STEP_REVEAL_MS = 1_400;
+const STEPS_SHOWN_MAX = 24;
+
+/** The build's steps, oldest first — only well-formed ones the bot wrote. */
+export function buildSteps(build: AiBuild): AiBuildStep[] {
+  if (!Array.isArray(build.steps)) return [];
+  const steps: AiBuildStep[] = [];
+  for (const raw of build.steps as unknown[]) {
+    if (!raw || typeof raw !== "object") continue;
+    const { key, title, detail } = raw as Record<string, unknown>;
+    if (typeof title !== "string" || !title.trim()) continue;
+    steps.push({
+      key: typeof key === "string" && key ? key : `step-${steps.length}`,
+      title: title.trim(),
+      detail: typeof detail === "string" ? detail.trim() : "",
+    });
+  }
+  return steps.slice(-STEPS_SHOWN_MAX);
+}
+
+/** What the playlist is called while it is made: its title once the bot
+ *  has read the request, the spoken label before that. */
+export function buildTitle(build: AiBuild): string {
+  const title = typeof build.title === "string" ? build.title.trim() : "";
+  return title || build.label || "a playlist";
+}
+
+/** "Heard X — understood as Y", when the bot corrected a misheard name. */
+export function heardLine(build: AiBuild): string {
+  const heard = typeof build.heard === "string" ? build.heard.trim() : "";
+  return heard && build.topic && heard !== build.topic
+    ? `Heard “${heard}” — understood as “${build.topic}”`
+    : "";
+}
+
+/** The model's words so far, or "" — nothing else is ever shown as them. */
+export function thoughtText(build: AiBuild): string {
+  return typeof build.thinking === "string" ? build.thinking.trim() : "";
+}
+
+/** The newest web search the model has finished, or "". */
+export function latestQuery(build: AiBuild): string {
+  const queries = Array.isArray(build.queries) ? build.queries : [];
+  const last = queries[queries.length - 1];
+  return typeof last === "string" ? last : "";
+}
 
 export function updatedAtMs(build: AiBuild): number | null {
   const ts = build.updatedAt;
@@ -77,7 +141,10 @@ export function visibleUntil(build: AiBuild, seenAt: number): number {
  * handful of announcements rather than thirty.
  */
 export function phaseSentence(build: AiBuild): string {
-  const what = build.label || "playlist";
+  // A title is a name ("K-pop Hits"); a label is a description ("kpop
+  // playlist") and reads with an article.
+  const titled = typeof build.title === "string" && build.title.trim();
+  const what = titled ? buildTitle(build) : `the ${build.label || "playlist"}`;
   switch (build.status) {
     case "searching":
       return build.topic
@@ -86,24 +153,32 @@ export function phaseSentence(build: AiBuild): string {
     case "picking":
       if (build.source === "history_top") return "Collecting your most played songs.";
       if (build.source === "history_recent") return "Collecting your recently played songs.";
-      return `Picking songs for the ${what}${originPhrase(origins(build.basis))}.`;
+      return `Picking songs for ${what}${originPhrase(origins(build.basis))}.`;
     case "done": {
       const n = build.picked?.length ?? 0;
       const where = build.queued ? "added to the queue" : "saved";
-      return `Playlist ${build.name || what} is ready: ${n} songs, ${where}.`;
+      const songs = build.shortfall ? `${n} of ${build.requestedCount} songs` : `${n} songs`;
+      const short = build.shortfall ? ` It came out short. ${build.shortfall}` : "";
+      return `Playlist ${build.name || what} is ready: ${songs}, ${where}.${short}`;
     }
     case "failed":
-      return `Could not create the ${what}: ${build.error || "something went wrong."}`;
-    default:
-      return `Creating the ${what}.`;
+      return `Could not create ${what}: ${build.error || "something went wrong."}`;
+    default: {
+      const heard = heardLine(build);
+      return heard ? `${heard}. Creating ${what}.` : `Creating ${what}.`;
+    }
   }
 }
 
 /** The visible status line: the phase, plus what is being looked up now. */
 export function statusLine(build: AiBuild, revealed: number): string {
   switch (build.status) {
-    case "searching":
+    case "searching": {
+      // Once the model has run a search, say which — it is the truer line.
+      const query = latestQuery(build);
+      if (query) return `Reading results for “${query}”…`;
       return build.topic ? `Searching the web for “${build.topic}”…` : "Searching the web…";
+    }
     case "picking": {
       const now = build.considering?.[0];
       if (now?.title) return `Checking “${now.title}” on YouTube…`;
@@ -120,8 +195,15 @@ export function statusLine(build: AiBuild, revealed: number): string {
         : `Saved as “${build.name}”`;
     case "failed":
       return `Couldn't finish: ${build.error || "something went wrong."}`;
-    default:
-      return "Getting started…";
+    default: {
+      // Before anything is searched for, the only thing happening is the
+      // newest step: reading the request, checking the catalog.
+      // A step titled by a whole sentence is a description of the playlist,
+      // not something being done: it is not a status.
+      const steps = buildSteps(build);
+      const doing = steps.length ? steps[steps.length - 1].title : "";
+      return doing && !/[.。!?]$/.test(doing) ? `${doing}…` : "Getting started…";
+    }
   }
 }
 

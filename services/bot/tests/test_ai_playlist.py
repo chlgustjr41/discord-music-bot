@@ -21,6 +21,9 @@ from jacky.ai_playlist import (
     unique_name,
 )
 from jacky.api.playlist_curator import (
+    MAX_LIVE_CHARS,
+    CuratorLive,
+    live_text,
     Candidate,
     CuratorError,
     CuratorResult,
@@ -269,7 +272,9 @@ async def test_curator_request_shape():
     assert body["include"] == ["web_search_call.action.sources"]
     schema = body["text"]["format"]["schema"]
     assert schema["required"] == ["note", "criteria", "reasoning", "songs"]
-    assert schema["properties"]["songs"]["items"]["required"] == ["title", "artist", "reason"]
+    assert schema["properties"]["songs"]["items"]["required"] == [
+        "title", "artist", "released", "performer", "language", "reason",
+    ]
     # Stable-first ordering: history, then the avoid list, then the request.
     text = body["input"]
     assert text.index("IU - Good Day") < text.index("NewJeans - Ditto") < text.index("케이팝")
@@ -519,6 +524,232 @@ def test_keys_and_names():
     assert unique_name("kpop", ["K-Pop", "kpop 2"]) == "kpop 3"
 
 
+# ── the curator, streamed: the model's words as it writes them ──────────
+
+ANSWER = json.dumps({
+    "note": "Searched Melon and Billboard for this year's girl-group hits.",
+    "criteria": ["K-pop", "released in 2026"],
+    "reasoning": ["Read the request.", "Searched the Melon chart.", "Dropped two older songs."],
+    "songs": [{**song, "reason": "charted"} for song in SONGS],
+}, ensure_ascii=False)
+
+SEARCH_ITEM = {"type": "web_search_call", "status": "completed",
+               "action": {"type": "search", "queries": ["melon chart 2026"]}}
+
+
+def _sse(*events):
+    """Events as the API streams them: one JSON document per `data:` line."""
+    return "".join(
+        f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events
+    ).encode()
+
+
+def _stream_events(answer=ANSWER, *, pieces=40, summary="", closing="response.completed"):
+    step = max(1, len(answer) // pieces)
+    events = [{"type": "response.created", "response": {}}]
+    if summary:
+        events += [
+            {"type": "response.reasoning_summary_part.added"},
+            {"type": "response.reasoning_summary_text.delta", "delta": summary},
+        ]
+    events.append({"type": "response.output_item.done", "item": SEARCH_ITEM})
+    events += [
+        {"type": "response.output_text.delta", "delta": answer[i:i + step]}
+        for i in range(0, len(answer), step)
+    ]
+    message = {"type": "message", "role": "assistant",
+               "content": [{"type": "output_text", "text": answer}]}
+    events.append({"type": "response.output_item.done", "item": message})
+    if closing:
+        events.append({"type": closing, "response": {
+            "status": "completed", "output": [SEARCH_ITEM, message],
+            "tool_usage": {"web_search": {"num_requests": 1}},
+        }})
+    return events
+
+
+class _Content:
+    def __init__(self, data, chunk, fail_after=None):
+        self._data, self._chunk, self._fail_after = data, chunk, fail_after
+
+    async def iter_any(self):
+        for sent, i in enumerate(range(0, len(self._data), self._chunk)):
+            if self._fail_after is not None and sent >= self._fail_after:
+                raise ConnectionResetError("dropped (fake)")
+            yield self._data[i:i + self._chunk]
+
+
+class _StreamResp(_Resp):
+    """A 200 that answers as server-sent events, in chunks that fall
+    anywhere — mid-line, mid-character."""
+
+    def __init__(self, events, *, chunk=97, fail_after=None):
+        super().__init__(200, None)
+        self.headers = {"Content-Type": "text/event-stream; charset=utf-8"}
+        self.content = _Content(_sse(*events), chunk, fail_after)
+
+
+@pytest.fixture
+def every_tick(monkeypatch):
+    """Hand on the live view at every chunk instead of once a second."""
+    monkeypatch.setattr("jacky.api.playlist_curator.LIVE_INTERVAL_S", 0.0)
+
+
+async def _curate_streamed(http, *, model=None, seen=None):
+    seen = [] if seen is None else seen
+
+    async def show(live):
+        seen.append(live)
+
+    got = await OpenAIPlaylistCurator(http, "sk", "m").curate(
+        "kpop", want=60, model=model, on_progress=show,
+    )
+    return got, seen
+
+
+async def test_a_streamed_call_gives_the_same_result_and_shows_the_words_on_the_way(
+    every_tick,
+):
+    http = _Http(_StreamResp(_stream_events()))
+    got, seen = await _curate_streamed(http)
+
+    assert [c.title for c in got.candidates] == ["Ditto", "좋은 날"]
+    assert got.searches == 1 and got.queries == ("melon chart 2026",)
+    assert got.note.startswith("Searched Melon")
+    assert http.calls[0][1]["json"]["stream"] is True
+
+    texts = [live.text for live in seen]
+    # It grew: an early view holds part of the note, the last one all of it.
+    assert any(t and "Searched Melon and Billboard".startswith(t[:10]) for t in texts[:8])
+    assert texts[-1].splitlines() == [
+        "Searched Melon and Billboard for this year's girl-group hits.",
+        "• K-pop", "• released in 2026",
+        "1. Read the request.", "2. Searched the Melon chart.", "3. Dropped two older songs.",
+        "Listing songs… 2 so far",
+    ]
+    assert seen[-1].queries == ("melon chart 2026",)
+    # Never the same view twice in a row.
+    assert all(a != b for a, b in zip(seen, seen[1:]))
+
+
+async def test_an_unstreamed_call_asks_for_no_stream():
+    http = _Http(_Resp(200, _response(SONGS)))
+    await OpenAIPlaylistCurator(http, "sk", "m").curate("kpop", want=60)
+    assert "stream" not in http.calls[0][1]["json"]
+
+
+async def test_a_plain_answer_to_a_streamed_request_is_still_read():
+    http = _Http(_Resp(200, _response(SONGS)))
+    got, seen = await _curate_streamed(http)
+    assert [c.title for c in got.candidates] == ["Ditto", "좋은 날"]
+    assert seen == []
+
+
+async def test_a_reasoning_models_summary_is_shown_before_its_answer(every_tick):
+    events = _stream_events(summary="**Planning**\n\nLooking for 2026 charts.")
+    got, seen = await _curate_streamed(_Http(_StreamResp(events)), model="gpt-tier")
+    first = next(live.text for live in seen if live.text)
+    assert first == "Planning\nLooking for 2026 charts."
+    assert seen[-1].text.startswith("Planning\nLooking for 2026 charts.\nSearched Melon")
+    assert got.model == "gpt-tier"
+
+
+async def test_the_summary_is_asked_of_tier_models_only_and_dropped_first_when_refused():
+    http = _HttpSeq(_Resp(400, {}), _StreamResp(_stream_events()))
+    got, _ = await _curate_streamed(http, model="gpt-tier")
+    first, second = (call[1]["json"] for call in http.calls)
+    assert first["reasoning"]["summary"] == "auto"
+    # Same model, same search record — only the summary was given up.
+    assert "summary" not in second["reasoning"] and second["reasoning"]["effort"]
+    assert second["model"] == "gpt-tier" and "include" in second
+    assert got.model == "gpt-tier"
+
+    plain = _Http(_StreamResp(_stream_events()))
+    await _curate_streamed(plain)
+    assert "reasoning" not in plain.calls[0][1]["json"]
+
+
+async def test_one_line_longer_than_the_http_clients_limit_is_read(every_tick):
+    # The closing event repeats the whole answer on a single line.
+    songs = [{"title": f"노래 {i}", "artist": f"가수 {i}", "reason": "차트"} for i in range(120)]
+    answer = json.dumps({"note": "n", "criteria": [], "reasoning": ["x" * 300_000], "songs": songs})
+    got, _ = await _curate_streamed(_Http(_StreamResp(_stream_events(answer), chunk=65_536)))
+    assert len(got.candidates) == 120
+
+
+async def test_a_stream_that_stops_without_its_closing_event_is_salvaged():
+    # Billed, and the songs are sitting there: keep them.
+    http = _Http(_StreamResp(_stream_events(closing=None)))
+    got, _ = await _curate_streamed(http)
+    assert [c.title for c in got.candidates] == ["Ditto", "좋은 날"]
+    assert got.searches == 1
+
+
+async def test_a_connection_dropped_mid_answer_keeps_the_complete_songs_and_the_bill():
+    data = _sse(*_stream_events())
+    cut = data.index(b'response.output_item.done", "item": {"type": "message"')
+    resp = _StreamResp(_stream_events(), chunk=cut // 2, fail_after=2)
+    got, _ = await _curate_streamed(_Http(resp))
+    assert got.searches == 1 and got.candidates
+
+
+async def test_a_stream_dropped_before_anything_arrived_is_a_plain_failure():
+    resp = _StreamResp(_stream_events(), fail_after=0)
+    with pytest.raises(CuratorError) as info:
+        await _curate_streamed(_Http(resp))
+    assert not isinstance(info.value, CuratorSpentError)
+    assert "ConnectionResetError" in str(info.value)
+
+
+async def test_a_stream_that_fails_after_searching_is_charged_for():
+    events = _stream_events()[:2] + [{"type": "response.failed", "response": {}}]
+    with pytest.raises(CuratorSpentError) as info:
+        await _curate_streamed(_Http(_StreamResp(events)))
+    assert info.value.searches == 1
+
+
+async def test_a_view_that_cannot_be_shown_does_not_fail_the_search(every_tick):
+    async def broken(live):
+        raise RuntimeError("dashboard is down")
+
+    got = await OpenAIPlaylistCurator(
+        _Http(_StreamResp(_stream_events())), "sk", "m"
+    ).curate("kpop", want=60, on_progress=broken)
+    assert len(got.candidates) == 2
+
+
+def test_live_text_reads_an_answer_that_is_not_finished():
+    assert live_text("", "") == ""
+    assert live_text("", '{"no') == ""
+    assert live_text("", '{"note":"Searched Mel') == "Searched Mel"
+    # Stopped in the middle of an escape, and of a \u escape.
+    assert live_text("", '{"note":"a\\') == "a"
+    assert live_text("", '{"note":"좋\\uc74') == "좋"
+    half = '{"note":"n","criteria":["one","tw'
+    assert live_text("", half) == "n\n• one\n• tw"
+
+
+def test_live_text_shows_a_site_name_instead_of_a_link():
+    text = live_text("", '{"note":"From https://www.melon.com/chart/index.htm?x=1 today"}')
+    assert text == "From melon.com today"
+    assert "://" not in live_text("see http://evil.test/a?b=c", "")
+
+
+def test_live_text_leaves_out_inline_citations():
+    cited = '{"note":"Chosen from two lists. ([a.com](https://a.com/x?y=1)) Kept the upbeat ones ([b.org](https://b.org))."}'
+    assert live_text("", cited) == "Chosen from two lists. Kept the upbeat ones."
+    # ...including one the model has not finished writing.
+    assert live_text("", '{"note":"Chosen from two lists. ([a.com](https://a.c') == "Chosen from two lists."
+    assert live_text("", '{"note":"Chosen from two lists. ([a.c') == "Chosen from two lists."
+
+
+def test_live_text_keeps_only_the_newest_end():
+    answer = json.dumps({"note": "start", "criteria": [], "reasoning": ["word " * 800]})
+    text = live_text("", answer)
+    assert len(text) <= MAX_LIVE_CHARS + 1 and text.startswith("…")
+    assert "start" not in text and text.rstrip().endswith("word")
+
+
 # ── the builder ──────────────────────────────────────────────────────────
 
 
@@ -529,14 +760,20 @@ class FakeCurator:
         self.per_call, self.searches = per_call, searches
         self.calls: list[dict] = []
         self.error: Exception | None = None
+        self.answers_as: str | None = None
         self._next = 0
 
     async def curate(self, topic, *, want, language="en", taste=(), avoid=(),
-                     effort="balanced", prompt="", max_searches=None):
+                     effort="balanced", prompt="", max_searches=None, model=None,
+                     on_progress=None, today="", requirements=()):
         self.calls.append({"topic": topic, "want": want, "language": language,
                            "taste": list(taste), "avoid": list(avoid),
                            "effort": effort, "prompt": prompt,
-                           "max_searches": max_searches})
+                           "max_searches": max_searches, "model": model,
+                           "today": today, "requirements": list(requirements)})
+        # What a streamed call says on its way to the answer.
+        for live in getattr(self, "says", ()):
+            await on_progress(live)
         if self.error:
             raise self.error
         out = []
@@ -551,6 +788,9 @@ class FakeCurator:
             note=f"Chosen from charts for {topic}.",
             reasoning=(f"Read the request as {topic}.", "Searched the Melon chart."),
             criteria=(f"is {topic}",),
+            # `answers_as` lets a test play a refused tier: the default model
+            # answering in its place.
+            model=self.answers_as or model or "gpt-4o-mini",
         )
 
 
@@ -575,7 +815,9 @@ def curator():
 @pytest.fixture
 async def builder(service, sid, curator, clock):
     """A builder over the conftest PlayerService, whose fake Lavalink answers
-    every 'ytsearch:Artist N Song N' with exactly that song."""
+    every music search 'ytmsearch:Artist N Song N' with exactly that song —
+    and every video search with nothing, unless a test says otherwise, so a
+    lookup the music search did not settle is visible as two loads."""
     node = service.node
 
     async def load_tracks(identifier):
@@ -584,10 +826,12 @@ async def builder(service, sid, curator, clock):
             raise RuntimeError("load failure (fake)")
         if identifier in node.load_results:
             return node.load_results[identifier]
-        if not identifier.startswith("ytsearch:"):
+        if identifier.startswith("ytsearch:"):
+            return LoadResult(kind="empty")
+        if not identifier.startswith("ytmsearch:"):
             # Starting playback re-loads the stored link; any track will do.
             return node.default_result
-        text = identifier.removeprefix("ytsearch:")
+        text = identifier.removeprefix("ytmsearch:")
         artist, _, title = text.partition(" Song ")
         number = title.strip()
         return LoadResult(kind="search", tracks=[make_track(
@@ -600,7 +844,18 @@ async def builder(service, sid, curator, clock):
     return AiPlaylistBuilder(
         service, service.repo, curator,
         daily_search_cap=20, clock=clock, rng=random.Random(7),
+        models={"luna": "gpt-6-luna", "sol": "gpt-6.2-sol", "astra": "gpt-6.3-astra"},
     )
+
+
+def _unfindable(service, n):
+    """Make both searches answer 'Artist n Song n' with an unrelated video:
+    the song is not on YouTube under that name, by either route."""
+    junk = LoadResult(
+        kind="search", tracks=[make_track(title="Minecraft", author="Gamer")]
+    )
+    service.node.load_results[f"ytmsearch:Artist {n} Song {n}"] = junk
+    service.node.load_results[f"ytsearch:Artist {n} Song {n}"] = junk
 
 
 def _today(builder):
@@ -780,9 +1035,7 @@ async def test_unmatched_candidates_are_skipped_and_not_asked_again(
     builder, service, guild_id
 ):
     for n in range(1, 61, 2):                 # every odd song resolves to junk
-        service.node.load_results[f"ytsearch:Artist {n} Song {n}"] = LoadResult(
-            kind="search", tracks=[make_track(title="Minecraft", author="Gamer")]
-        )
+        _unfindable(service, n)
     outcome = await builder.build(guild_id, _web(10))
     assert outcome.tracks == 10
     pool = service.repo.topic_pools["t_kpop"]["entries"]
@@ -797,7 +1050,9 @@ async def test_lookup_outage_stops_early_without_condemning_the_pool(
     with pytest.raises(BuildError, match="no playable songs"):
         await builder.build(guild_id, _web(10))
     # A few batches, not the whole pool — and nothing marked dead for it.
-    assert len(service.node.loads) <= 6
+    # Counted on the video search: the music search is optional, and its
+    # failures alone would never stop a build.
+    assert sum(i.startswith("ytsearch:") for i in service.node.loads) <= 6
     assert not any(e["dead"] for e in service.repo.topic_pools["t_kpop"]["entries"])
 
 
@@ -911,13 +1166,30 @@ async def test_a_build_served_from_the_pool_never_claims_to_search(
     assert writes[-1]["status"] == "done" and writes[-1]["searched"] is False
 
 
+async def test_progress_shows_the_models_words_while_it_searches(
+    builder, curator, service, sid, guild_id
+):
+    curator.says = [
+        CuratorLive("Looking for this year's charts", ()),
+        CuratorLive("Looking for this year's charts\n• K-pop", ("melon chart 2026",)),
+    ]
+    await builder.build(guild_id, _web(10))
+    writes = _builds(service.repo, sid)
+
+    shown = [(w["status"], w["thinking"], w["queries"]) for w in writes if w["thinking"]]
+    assert shown[:2] == [
+        ("searching", "Looking for this year's charts", []),
+        ("searching", "Looking for this year's charts\n• K-pop", ["melon chart 2026"]),
+    ]
+    # Nothing is claimed before the search starts.
+    assert writes[0]["thinking"] == "" and writes[0]["queries"] == []
+
+
 async def test_progress_counts_candidates_that_matched_nothing(
     builder, service, sid, guild_id
 ):
     for n in range(1, 61, 2):
-        service.node.load_results[f"ytsearch:Artist {n} Song {n}"] = LoadResult(
-            kind="search", tracks=[make_track(title="Minecraft", author="Gamer")]
-        )
+        _unfindable(service, n)
     await builder.build(guild_id, _web(10))
     done = _builds(service.repo, sid)[-1]
     dead = sum(1 for e in service.repo.topic_pools["t_kpop"]["entries"] if e["dead"])
@@ -982,9 +1254,7 @@ async def test_a_web_playlist_records_its_search_and_every_decision(
     builder, service, sid, guild_id
 ):
     for n in (1, 2, 3, 4, 5, 6, 7, 8):       # a few candidates match nothing
-        service.node.load_results[f"ytsearch:Artist {n} Song {n}"] = LoadResult(
-            kind="search", tracks=[make_track(title="Minecraft", author="Gamer")]
-        )
+        _unfindable(service, n)
     await builder.build(
         guild_id, _web(10, prompt="create a new kpop playlist of ten songs")
     )
@@ -1021,8 +1291,73 @@ async def test_a_web_playlist_records_its_search_and_every_decision(
 
     assert saved["stats"] == {
         "searched": True, "found": 60, "picked": 10,
-        "skipped": len(skips), "seconds": saved["stats"]["seconds"],
+        "skipped": len(skips), "rejected": 0, "seconds": saved["stats"]["seconds"],
     }
+
+
+def _takes(clock, seconds, call):
+    """`call`, on a clock that moves on by `seconds` while it runs."""
+    async def slow(*args, **kwargs):
+        clock.now += seconds
+        return await call(*args, **kwargs)
+    return slow
+
+
+async def test_the_record_says_how_long_each_stage_took_and_what_it_ran_on(
+    builder, service, sid, guild_id, curator, clock, caplog
+):
+    curator.curate = _takes(clock, 30, curator.curate)
+    service.find_song = _takes(clock, 0.5, service.find_song)
+    with caplog.at_level("INFO"):
+        await builder.build(guild_id, _web(10, effort="thorough", model="sol"))
+    saved = service.repo.ai_playlists[sid]["kpop"]
+    search, pick = saved["timing"]
+    assert search == {
+        "stage": "search", "seconds": 30.0, "model": "gpt-6.2-sol", "tier": "sol",
+        "effort": "thorough", "thinking": "", "searches": 1, "fellBack": False,
+    }
+    assert pick == {"stage": "pick", "seconds": 5.0, "model": ""}
+    assert saved["stats"]["seconds"] == 35.0
+    [line] = [r.getMessage() for r in caplog.records if "built in" in r.getMessage()]
+    assert line == "ai playlist built in 35.0s (search 30.0s, pick 5.0s): 10 of 10 tracks"
+
+
+async def test_a_second_search_has_its_own_row_and_picking_stays_one(
+    builder, service, sid, guild_id, clock
+):
+    curator = builder.curator = FakeCurator(per_call=4)
+    curator.curate = _takes(clock, 10, curator.curate)
+    service.find_song = _takes(clock, 1, service.find_song)
+    curator.answers_as = "gpt-4o-mini"
+    await builder.build(guild_id, _web(8, model="sol"))
+    saved = service.repo.ai_playlists[sid]["kpop"]
+    assert [(e["stage"], e["seconds"]) for e in saved["timing"]] == [
+        ("search", 10.0), ("search", 10.0), ("pick", 8.0),
+    ]
+    # The model that answered, not the one that was asked for.
+    assert saved["timing"][0]["model"] == "gpt-4o-mini" and saved["timing"][0]["fellBack"]
+
+
+async def test_a_failed_build_still_logs_its_time_and_not_its_topic(
+    builder, guild_id, curator, clock, caplog
+):
+    curator.error = CuratorError("curation failed: 500")
+    curator.curate = _takes(clock, 90, curator.curate)
+    with caplog.at_level("INFO"), pytest.raises(BuildError):
+        await builder.build(guild_id, _web(5, topic="secret topic"))
+    assert "ai playlist stopped after 90.0s (search 90.0s)" in caplog.text
+    assert "secret topic" not in caplog.text
+
+
+async def test_a_history_playlist_has_a_time_and_no_model(
+    builder, service, sid, guild_id, clock
+):
+    service.repo.music_history_top = _takes(
+        clock, 2, lambda *_: asyncio.sleep(0, [
+            {"title": "A", "artist": "X", "url": "https://youtu.be/a"}]))
+    await builder.build(guild_id, Action("create_playlist", source="history_top", count=1))
+    [saved] = service.repo.ai_playlists[sid].values()
+    assert saved["timing"] == [{"stage": "history", "seconds": 2.0, "model": ""}]
 
 
 async def test_a_playlist_from_the_pool_says_so_and_cites_the_earlier_search(
@@ -1106,10 +1441,18 @@ async def test_match_grounds_are_reported():
 
     both = _yt("NewJeans (뉴진스) 'Ditto' Official MV", "HYBE LABELS")
     assert pick_match_explained(Candidate("Ditto", "NewJeans"), [both]) == (both, "title+artist")
-    title_only = _yt("Bohemian Rhapsody (Remastered)", "Some Channel")
+    # The title alone is enough only when nothing says someone else is
+    # performing it: here the two names share no script, so cannot differ.
+    title_only = _yt("봄날 (Spring Day)", "BTS")
     assert pick_match_explained(
-        Candidate("Bohemian Rhapsody", "Queen"), [title_only]
+        Candidate("봄날", "방탄소년단"), [title_only]
     ) == (title_only, "title")
+    # A channel with a different, comparable name that never mentions the
+    # artist is somebody else's recording.
+    someone_else = _yt("Bohemian Rhapsody (Remastered)", "Some Channel")
+    assert pick_match_explained(
+        Candidate("Bohemian Rhapsody", "Queen"), [someone_else]
+    ) == (None, "")
     artist_only = _yt("방탄소년단 - 봄날", "HYBE LABELS")
     assert pick_match_explained(
         Candidate("Spring Day", "BTS 방탄소년단"), [artist_only]
@@ -1190,7 +1533,8 @@ async def test_the_build_passes_effort_prompt_and_remaining_budget_to_the_search
     assert saved["effort"] == "thorough"
     search = saved["log"][0]
     assert search["effort"] == "thorough" and search["criteria"] == ["is kpop"]
-    assert service.repo.topic_pools["t_kpop"]["lastSearch"]["effort"] == "thorough"
+    [pool] = service.repo.topic_pools.values()
+    assert pool["lastSearch"]["effort"] == "thorough"
     assert _builds(service.repo, sid)[0]["effort"] == "thorough"
 
 
@@ -1222,6 +1566,153 @@ async def test_a_pool_from_before_effort_levels_counts_as_balanced(
     assert len(curator.calls) == 1
     await builder.build(guild_id, _web(5, effort="thorough"))
     assert len(curator.calls) == 2
+
+
+# ── model tiers ─────────────────────────────────────────────────────────
+
+
+def test_each_tier_stands_for_the_latest_model_of_its_family():
+    """OpenAI has no rolling alias for these families, so "latest" is this
+    table. Pinned on purpose: bumping a version is a one-line change HERE,
+    made deliberately, and this test is where it is acknowledged."""
+    from jacky.api.playlist_curator import LATEST_MODELS
+    from jacky.api.voice_actions import MODEL_TIERS
+
+    assert tuple(LATEST_MODELS) == MODEL_TIERS == ("luna", "terra", "sol", "astra")
+    assert LATEST_MODELS == {
+        "luna": "gpt-6-luna",
+        "terra": "gpt-6.1-terra",
+        "sol": "gpt-6.2-sol",
+        "astra": "gpt-6.3-astra",
+    }
+
+
+def test_settings_offer_the_latest_models_unless_told_otherwise():
+    from jacky.config import _tier_models
+
+    assert _tier_models({}) == {
+        "luna": "gpt-6-luna", "terra": "gpt-6.1-terra",
+        "sol": "gpt-6.2-sol", "astra": "gpt-6.3-astra",
+    }
+    # Which tiers are offered, cheapest first whatever order they were listed in...
+    assert list(_tier_models({"AI_PLAYLIST_MODEL_TIERS": "Sol, luna ,nonsense"})) == ["luna", "sol"]
+    assert _tier_models({"AI_PLAYLIST_MODEL_TIERS": "none"}) == {}
+    # ...and what a tier stands for, without a release.
+    assert _tier_models({"OPENAI_MODEL_ASTRA": "gpt-6.4-astra"})["astra"] == "gpt-6.4-astra"
+    # compose passes unset variables through as empty strings.
+    assert _tier_models({"AI_PLAYLIST_MODEL_TIERS": "", "OPENAI_MODEL_LUNA": ""})["luna"] == "gpt-6-luna"
+
+
+def test_model_choice_is_normalized_to_a_tier_or_nothing():
+    from jacky.api.voice_actions import normalize_model
+
+    assert [normalize_model(v) for v in ("luna", " ASTRA ", "Sol")] == ["luna", "astra", "sol"]
+    assert [normalize_model(v) for v in (None, "", "gpt-6.3-astra", "opus", 7)] == [""] * 5
+
+
+@pytest.mark.parametrize("effort, thinking", [
+    ("quick", "low"), ("balanced", "medium"), ("thorough", "high"),
+])
+async def test_a_chosen_tier_model_is_used_and_told_how_hard_to_think(effort, thinking):
+    http = _Http(_Resp(200, _response(SONGS)))
+    got = await OpenAIPlaylistCurator(http, "sk", "gpt-4o-mini").curate(
+        "kpop", want=60, effort=effort, model="gpt-6.3-astra",
+    )
+    body = http.calls[0][1]["json"]
+    assert body["model"] == "gpt-6.3-astra"
+    assert body["reasoning"] == {"effort": thinking}
+    assert body["max_output_tokens"] == 12000
+    assert got.model == "gpt-6.3-astra" and got.thinking
+
+
+async def test_the_default_model_is_never_sent_a_reasoning_setting():
+    """It may not be a reasoning model at all, and would reject the field."""
+    http = _Http(_Resp(200, _response(SONGS)))
+    got = await OpenAIPlaylistCurator(http, "sk", "gpt-4o-mini").curate("kpop", want=60)
+    body = http.calls[0][1]["json"]
+    assert body["model"] == "gpt-4o-mini" and "reasoning" not in body
+    assert body["max_output_tokens"] == 8000
+    assert got.model == "gpt-4o-mini"
+
+
+@pytest.mark.parametrize("refusal", [400, 404])
+async def test_a_refused_tier_model_falls_back_to_the_default_model(refusal):
+    """A tier that was renamed or withdrawn costs a playlist its pedigree,
+    not its existence. Neither refusal is billed."""
+    http = _HttpSeq(_Resp(refusal, {}), _Resp(refusal, {}), _Resp(200, _response(SONGS)))
+    got = await OpenAIPlaylistCurator(http, "sk", "gpt-4o-mini").curate(
+        "kpop", want=60, effort="thorough", model="gpt-9-astra",
+    )
+    bodies = [kwargs["json"] for _url, kwargs in http.calls]
+    assert [b["model"] for b in bodies] == ["gpt-9-astra", "gpt-9-astra", "gpt-4o-mini"]
+    assert "include" in bodies[0] and "include" not in bodies[1]
+    assert "reasoning" not in bodies[2]
+    # The search effort itself survives the fallback.
+    assert bodies[2]["max_tool_calls"] == 4
+    assert got.model == "gpt-4o-mini" and got.candidates
+    assert got.thinking == ""       # the default model is not told how hard
+
+
+async def test_a_tier_model_failure_that_is_not_a_refusal_is_not_retried():
+    http = _HttpSeq(_Resp(500, {}), _Resp(200, _response(SONGS)))
+    with pytest.raises(CuratorError, match="curation failed: 500"):
+        await OpenAIPlaylistCurator(http, "sk", "gpt-4o-mini").curate(
+            "kpop", want=60, model="gpt-6.3-astra",
+        )
+    assert len(http.calls) == 1
+
+
+async def test_the_build_runs_on_the_chosen_tier_and_records_which_model_answered(
+    builder, service, sid, guild_id, curator
+):
+    await builder.build(guild_id, _web(5, model="astra"))
+    assert curator.calls[0]["model"] == "gpt-6.3-astra"
+    saved = service.repo.ai_playlists[sid]["kpop"]
+    search = saved["log"][0]
+    assert saved["model"] == "astra"
+    assert (search["tier"], search["model"], search["fellBack"]) == (
+        "astra", "gpt-6.3-astra", False,
+    )
+    pool = service.repo.topic_pools["t_kpop"]["lastSearch"]
+    assert (pool["tier"], pool["model"]) == ("astra", "gpt-6.3-astra")
+    assert _builds(service.repo, sid)[0]["model"] == "astra"
+
+
+async def test_no_tier_or_a_tier_this_bot_does_not_offer_uses_the_default_model(
+    builder, service, sid, guild_id, curator
+):
+    await builder.build(guild_id, _web(5))
+    await builder.build(guild_id, _web(5, topic="rock", model="terra"))   # not offered
+    assert [c["model"] for c in curator.calls] == [None, None]
+    search = service.repo.ai_playlists[sid]["rock"]["log"][0]
+    assert (search["tier"], search["fellBack"]) == ("", False)
+
+
+async def test_the_record_says_when_the_default_model_stood_in_for_a_tier(
+    builder, service, sid, guild_id, curator
+):
+    curator.answers_as = "gpt-4o-mini"
+    await builder.build(guild_id, _web(5, model="astra"))
+    search = service.repo.ai_playlists[sid]["kpop"]["log"][0]
+    assert (search["tier"], search["model"], search["fellBack"]) == (
+        "astra", "gpt-4o-mini", True,
+    )
+
+
+async def test_asking_for_a_stronger_model_than_the_pool_had_searches_again_once(
+    builder, service, sid, guild_id, curator
+):
+    await builder.build(guild_id, _web(5))                    # the default model
+    await builder.build(guild_id, _web(5, model="luna"))      # same rung: reuse
+    assert len(curator.calls) == 1
+    await builder.build(guild_id, _web(5, model="astra"))     # stronger: search
+    assert [c["model"] for c in curator.calls] == [None, "gpt-6.3-astra"]
+    await builder.build(guild_id, _web(5, model="astra"))
+    await builder.build(guild_id, _web(5, model="sol"))       # weaker: reuse
+    assert len(curator.calls) == 2
+    last = sorted(service.repo.ai_playlists[sid])[-1]
+    pool = service.repo.ai_playlists[sid][last]["log"][0]
+    assert (pool["kind"], pool["tier"], pool["model"]) == ("pool", "astra", "gpt-6.3-astra")
 
 
 # ── start(): the background task and its announcement ───────────────────

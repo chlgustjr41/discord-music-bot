@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { doc, getDoc } from "firebase/firestore";
 import { db } from "../firebase";
 import { useAuth } from "../hooks/useAuth";
+import { RememberLoginCheckbox } from "./RememberLoginCheckbox";
 import {
   Card,
   CardContent,
@@ -157,6 +158,7 @@ export function EntryScreen() {
                 <LogIn className="mr-2 h-4 w-4" />
                 Sign in with Google
               </Button>
+              <RememberLoginCheckbox />
               <p className="text-xs text-center text-muted-foreground">
                 Sign in to activate servers or add the bot to new servers
               </p>

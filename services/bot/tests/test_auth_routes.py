@@ -7,11 +7,12 @@ from conftest import FakeRepo
 
 from jacky.api import auth_routes as auth_mod
 from jacky.api.oauth import DiscordOAuth, OAuthError
-from jacky.api.tokens import TokenStore
+from jacky.api.tokens import SCOPE_DASHBOARD, TokenStore
 
 CLIENT_ID = "cid-123"
 USER_ID = "42"
 USER_NAME = "jacob"
+DASHBOARD = "https://dash.test"
 
 
 class FakeClock:
@@ -92,7 +93,8 @@ async def client(oauth, gate, token_store):
 
     app = web.Application()
     register_auth_routes(
-        app, oauth=oauth, token_store=token_store, member_gate=gate
+        app, oauth=oauth, token_store=token_store, member_gate=gate,
+        web_origins=[DASHBOARD + "/"],
     )
     tc = TestClient(TestServer(app))
     await tc.start_server()
@@ -368,3 +370,26 @@ async def test_same_device_sign_in_still_succeeds(client, repo):
     polled = await client.get(f"/control/auth/poll?state={state}", headers=ip)
     assert polled.status == 200
     assert (await polled.json())["discordUserId"] == USER_ID
+
+
+# ── signing in from the dashboard ────────────────────────────────────────
+
+
+async def test_a_dashboard_gets_a_token_that_cannot_control_playback(client, token_store):
+    origin = {"Origin": DASHBOARD}
+    resp = await client.post("/control/auth/start", headers=origin)
+    assert resp.headers["Access-Control-Allow-Origin"] == DASHBOARD
+    state = (await resp.json())["state"]
+    pending = await client.get(f"/control/auth/poll?state={state}", headers=origin)
+    assert pending.status == 202
+    assert pending.headers["Access-Control-Allow-Origin"] == DASHBOARD
+    await do_callback(client, state)
+    resp = await client.get(f"/control/auth/poll?state={state}", headers=origin)
+    token = (await resp.json())["token"]
+    assert await token_store.resolve(token) is None
+    assert await token_store.resolve(token, SCOPE_DASHBOARD) == USER_ID
+
+
+async def test_another_website_cannot_read_a_sign_in(client):
+    resp = await client.post("/control/auth/start", headers={"Origin": "https://evil.test"})
+    assert "Access-Control-Allow-Origin" not in resp.headers

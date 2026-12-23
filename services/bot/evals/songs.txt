@@ -1,0 +1,108 @@
+# title | artist | year — the songs the test requests are asked of.
+# Well known on purpose: the model must know them for the test to be about the
+# search, and a person must be able to say what fits without looking them up.
+Blueming | IU | 2019
+Through the Night | IU | 2017
+Good Day | IU | 2010
+Ditto | NewJeans | 2022
+Super Shy | NewJeans | 2023
+Dynamite | BTS | 2020
+Spring Day | BTS | 2017
+How You Like That | BLACKPINK | 2020
+FANCY | TWICE | 2019
+Psycho | Red Velvet | 2019
+Red Flavor | Red Velvet | 2017
+Next Level | aespa | 2021
+ANTIFRAGILE | LE SSERAFIM | 2022
+Eight | IU | 2020
+Plastic Love | Mariya Takeuchi | 1984
+Mayonaka no Door / Stay With Me | Miki Matsubara | 1979
+Ride on Time | Tatsuro Yamashita | 1980
+Idol | YOASOBI | 2023
+Racing into the Night | YOASOBI | 2019
+Lemon | Kenshi Yonezu | 2018
+Gurenge | LiSA | 2019
+A Cruel Angel's Thesis | Yoko Takahashi | 1995
+Unravel | TK from Ling Tosite Sigure | 2014
+Last Surprise | Lyn | 2016
+Megalovania | Toby Fox | 2015
+Sweden | C418 | 2011
+One-Winged Angel | Nobuo Uematsu | 1997
+To Zanarkand | Nobuo Uematsu | 2001
+Time | Hans Zimmer | 2010
+Married Life | Michael Giacchino | 2009
+Let It Go | Idina Menzel | 2013
+Clair de Lune | Claude Debussy | 1905
+Gymnopédie No. 1 | Erik Satie | 1888
+Nuvole Bianche | Ludovico Einaudi | 2004
+River Flows in You | Yiruma | 2001
+Weightless | Marconi Union | 2011
+Avril 14th | Aphex Twin | 2001
+Take Five | The Dave Brubeck Quartet | 1959
+So What | Miles Davis | 1959
+Feeling Good | Nina Simone | 1965
+Fly Me to the Moon | Frank Sinatra | 1964
+At Last | Etta James | 1960
+Don't Know Why | Norah Jones | 2002
+Eye of the Tiger | Survivor | 1982
+Lose Yourself | Eminem | 2002
+Till I Collapse | Eminem | 2002
+Stronger | Kanye West | 2007
+Can't Hold Us | Macklemore & Ryan Lewis | 2011
+Levels | Avicii | 2011
+Titanium | David Guetta | 2011
+Sandstorm | Darude | 1999
+One More Time | Daft Punk | 2000
+Midnight City | M83 | 2011
+Nightcall | Kavinsky | 2010
+Blinding Lights | The Weeknd | 2019
+The Less I Know the Better | Tame Impala | 2015
+Enter Sandman | Metallica | 1991
+Chop Suey! | System of a Down | 2001
+Smells Like Teen Spirit | Nirvana | 1991
+Bohemian Rhapsody | Queen | 1975
+Don't Stop Me Now | Queen | 1978
+Hotel California | Eagles | 1976
+Stairway to Heaven | Led Zeppelin | 1971
+Mr. Brightside | The Killers | 2003
+Yellow | Coldplay | 2000
+Fix You | Coldplay | 2005
+Creep | Radiohead | 1992
+Someone Like You | Adele | 2011
+Back to Black | Amy Winehouse | 2006
+Hurt | Johnny Cash | 2002
+Tears in Heaven | Eric Clapton | 1992
+Fast Car | Tracy Chapman | 1988
+Skinny Love | Bon Iver | 2007
+Holocene | Bon Iver | 2011
+Landslide | Fleetwood Mac | 1975
+Dreams | Fleetwood Mac | 1977
+The Sound of Silence | Simon & Garfunkel | 1965
+Riders on the Storm | The Doors | 1971
+Here Comes the Sun | The Beatles | 1969
+Walking on Sunshine | Katrina and the Waves | 1985
+Happy | Pharrell Williams | 2013
+Uptown Funk | Mark Ronson | 2014
+September | Earth, Wind & Fire | 1978
+Stayin' Alive | Bee Gees | 1977
+Superstition | Stevie Wonder | 1972
+Billie Jean | Michael Jackson | 1982
+Dancing Queen | ABBA | 1976
+I Will Survive | Gloria Gaynor | 1978
+Take On Me | a-ha | 1985
+Africa | Toto | 1982
+Perfect | Ed Sheeran | 2017
+All of Me | John Legend | 2013
+Thinking Out Loud | Ed Sheeran | 2014
+Three Little Birds | Bob Marley & The Wailers | 1977
+Banana Pancakes | Jack Johnson | 2005
+Despacito | Luis Fonsi | 2017
+Danza Kuduro | Don Omar | 2010
+Take Me Home, Country Roads | John Denver | 1971
+Jolene | Dolly Parton | 1973
+bad guy | Billie Eilish | 2019
+when the party's over | Billie Eilish | 2018
+All I Want for Christmas Is You | Mariah Carey | 1994
+Last Christmas | Wham! | 1984
+Teardrop | Massive Attack | 1998
+Glory Box | Portishead | 1994

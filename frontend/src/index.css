@@ -192,7 +192,7 @@
 .dream-land { animation: dream-land 0.4s cubic-bezier(0.2, 0.9, 0.3, 1.2) both; }
 .dream-rise { animation: dream-rise 0.35s ease-out both; }
 .dream-bob { animation: dream-bob 3.2s ease-in-out var(--dream-delay, 0s) infinite; }
-
+/* The cursor after the model's words while it is still writing. */
 /* Reduced motion: nothing drifts, bobs or scales. State still changes — a
    decided candidate simply disappears and a pick simply appears. */
 @media (prefers-reduced-motion: reduce) {

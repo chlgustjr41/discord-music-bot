@@ -17,6 +17,7 @@ import string
 from typing import Any
 
 from firebase_admin import firestore
+from google.api_core.exceptions import NotFound
 
 # 6 chars is the dashboard's human-typeable format (frontend contract).
 # secrets (CSPRNG) keeps codes unpredictable; codes are also single-session
@@ -32,6 +33,7 @@ def generate_session_code(length: int = SESSION_CODE_LENGTH) -> str:
 class ServerRepository:
     def __init__(self, db: Any) -> None:
         self.db = db
+        self._commands_version: dict[str, int] = {}
 
     async def _run(self, fn, *args):
         return await asyncio.to_thread(fn, *args)
@@ -292,6 +294,47 @@ class ServerRepository:
     async def set_ai_usage(self, server_id: str, day: str, searches: int) -> None:
         await self._run(self._set_ai_usage, server_id, day, searches)
 
+    # The catalog's growth, for the dashboards (state/grow_keywords.py).
+    # catalogStatus/global is one bot-written document anyone may read; a
+    # keyword document is created and deleted by clients, and the bot only
+    # ever adds its status fields to one that still exists.
+
+    def _set_catalog_status(self, data: dict) -> None:
+        self.db.collection("catalogStatus").document("global").set({
+            **data, "updatedAt": firestore.SERVER_TIMESTAMP,
+        })
+
+    async def set_catalog_status(self, data: dict) -> None:
+        await self._run(self._set_catalog_status, data)
+
+    # catalogStatus/jobs: how the catalog's jobs stand (catalog_jobs.py).
+
+    def _set_catalog_jobs(self, data: dict) -> None:
+        self.db.collection("catalogStatus").document("jobs").set({
+            **data, "updatedAt": firestore.SERVER_TIMESTAMP,
+        })
+
+    async def set_catalog_jobs(self, data: dict) -> None:
+        await self._run(self._set_catalog_jobs, data)
+
+    def _delete_catalog_run(self, server_id: str, job: str) -> None:
+        (self.db.collection("servers").document(server_id)
+         .collection("catalogRuns").document(job).delete())
+
+    async def delete_catalog_run(self, server_id: str, job: str) -> None:
+        await self._run(self._delete_catalog_run, server_id, job)
+
+    def _update_grow_keyword(self, server_id: str, doc_id: str, data: dict) -> None:
+        ref = (self.db.collection("servers").document(server_id)
+               .collection("growKeywords").document(doc_id))
+        try:
+            ref.update(data)
+        except NotFound:
+            pass        # removed on the dashboard in the meantime
+
+    async def update_grow_keyword(self, server_id: str, doc_id: str, data: dict) -> None:
+        await self._run(self._update_grow_keyword, server_id, doc_id, data)
+
     # ── history ─────────────────────────────────────────────────────────
 
     def _save_history(
@@ -326,7 +369,7 @@ class ServerRepository:
         source: str, transcript: str,
     ) -> None:
         # NO Discord user id in these rows, and no parameter to carry one.
-        # commandHistory is readable by anyone holding a session code; the
+        # commandHistory is shown to every member of the server; the
         # display name is what the dashboard shows, and the snowflake that
         # used to sit beside it was read by nothing while identifying the
         # person across every server they are in.
@@ -370,6 +413,44 @@ class ServerRepository:
         await self._run(
             self._log_command, server_id, command, args, user, source, transcript,
         )
+        self._commands_changed(server_id)
+
+    def _commands_changed(self, server_id: str) -> None:
+        self._commands_version[server_id] = self.commands_version(server_id) + 1
+
+    def commands_version(self, server_id: str) -> int:
+        """Goes up whenever the command history changes. The bot is its only
+        writer, so the same number twice means nothing to read again."""
+        return self._commands_version.get(server_id, 0)
+
+    def _recent_commands(self, server_id: str, limit: int) -> list:
+        docs = (self.db.collection("servers").document(server_id)
+                .collection("commandHistory")
+                .order_by("timestamp", direction=firestore.Query.DESCENDING)
+                .limit(limit).stream())
+        return [{"id": d.id, **(d.to_dict() or {})} for d in docs]
+
+    async def recent_commands(self, server_id: str, limit: int) -> list:
+        return await self._run(self._recent_commands, server_id, limit)
+
+    def _delete_commands(self, server_id: str, ids: list[str] | None) -> None:
+        coll = self.db.collection("servers").document(server_id).collection("commandHistory")
+        refs = (
+            [d.reference for d in coll.select([]).stream()] if ids is None
+            else [coll.document(i) for i in ids]
+        )
+        for start in range(0, len(refs), 400):      # a batch holds 500 writes
+            batch = self.db.batch()
+            for ref in refs[start:start + 400]:
+                batch.delete(ref)
+            batch.commit()
+
+    async def delete_commands(self, server_id: str, ids: list[str] | None) -> None:
+        """Delete these rows of the command history, or (None) all of them."""
+        try:
+            await self._run(self._delete_commands, server_id, ids)
+        finally:
+            self._commands_changed(server_id)
 
     def _log_music(self, server_id: str, track: dict) -> None:
         url = track.get("url", "")
@@ -418,6 +499,12 @@ class ServerRepository:
 
     async def get_control_token(self, token_hash: str) -> dict | None:
         return await self._run(self._get_control_token, token_hash)
+
+    def _delete_control_token(self, token_hash: str) -> None:
+        self.db.collection("controlTokens").document(token_hash).delete()
+
+    async def delete_control_token(self, token_hash: str) -> None:
+        await self._run(self._delete_control_token, token_hash)
 
     def _delete_control_tokens_for_user(self, user_id: str) -> int:
         docs = list(

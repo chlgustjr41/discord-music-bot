@@ -11,6 +11,7 @@ import {
 import { useNavigate } from "react-router-dom";
 import { db } from "../firebase";
 import { useAuth } from "../hooks/useAuth";
+import { RememberLoginCheckbox } from "./RememberLoginCheckbox";
 import { safeArtworkUrl } from "../lib/artwork";
 import { isSnowflake } from "../lib/limits";
 import type { KnownVoiceChannel, ServerState } from "../types";
@@ -168,6 +169,7 @@ export function MyServers() {
               <LogIn className="mr-2 h-4 w-4" />
               Sign in with Google
             </Button>
+            <RememberLoginCheckbox />
             {authError && (
               <p className="text-center text-sm text-destructive">{authError}</p>
             )}

@@ -22,6 +22,7 @@ import {
 import { ResizableList } from "./ResizableList";
 import { AiBuildRecord } from "./AiBuildRecord";
 import {
+  AlertTriangle,
   Sparkles,
   Trash2,
   ChevronDown,
@@ -97,7 +98,11 @@ function AiPlaylistRow({ playlist: p, onLoad, onDelete }: RowProps) {
   const tracksId = useId();
   const recordId = useId();
   const tracks = p.tracks ?? [];
-  const meta = [`${tracks.length} tracks`, describeSource(p), formatCreated(p.createdAt)].filter(
+  // Saved short on purpose: too few songs met the request. Said on the row,
+  // not only in the record, so nobody takes it for the full list.
+  const short = Boolean(p.shortfall) && tracks.length < (p.requestedCount ?? 0);
+  const count = short ? `${tracks.length} of ${p.requestedCount} tracks` : `${tracks.length} tracks`;
+  const meta = [count, describeSource(p), formatCreated(p.createdAt)].filter(
     Boolean,
   );
 
@@ -121,6 +126,15 @@ function AiPlaylistRow({ playlist: p, onLoad, onDelete }: RowProps) {
               <span className="text-sm font-medium">{p.name}</span>
               <span className="ml-2 text-xs text-muted-foreground">{meta.join(" · ")}</span>
             </span>
+            {short && (
+              <span className="flex items-start gap-1 text-xs text-foreground">
+                <AlertTriangle
+                  aria-hidden="true"
+                  className="mt-0.5 h-3 w-3 shrink-0 text-chart-3"
+                />
+                <span>Came out short. {p.shortfall}</span>
+              </span>
+            )}
           </span>
         </button>
         <div className="flex gap-1">

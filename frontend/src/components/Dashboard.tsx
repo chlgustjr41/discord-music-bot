@@ -13,7 +13,9 @@ import { SearchPanel } from "./SearchPanel";
 import { PlaylistManager } from "./PlaylistManager";
 import { AiPlaylists } from "./AiPlaylists";
 import { AiPlaylistDream } from "./AiPlaylistDream";
+import { CatalogGrowth } from "./CatalogGrowth";
 import { VoiceListen } from "./VoiceListen";
+import { safeMembersUrl } from "../lib/memberAccess";
 import { safeVoiceUrl } from "../lib/webVoice";
 import { CommandHistory } from "./CommandHistory";
 import { MusicHistory } from "./MusicHistory";
@@ -56,6 +58,7 @@ function DashboardView({ sessionCode }: { sessionCode: string | undefined }) {
 
   const botConnected = !!state?.voiceChannelId;
   const voiceUrl = safeVoiceUrl(state?.webVoiceUrl);
+  const membersUrl = safeMembersUrl(state?.membersUrl);
   // Only ever load the icon from a known host — see lib/artwork.ts. Named
   // `icon`, not `serverIcon`, so the checked value cannot be mistaken for the
   // raw field at the <img> below.
@@ -257,10 +260,20 @@ function DashboardView({ sessionCode }: { sessionCode: string | undefined }) {
         </Card>
       )}
 
-      <NowPlaying track={state.currentTrack} isPaused={state.isPaused || !botConnected} serverId={serverId} />
+      <NowPlaying
+        track={state.currentTrack}
+        isPaused={state.isPaused || !botConnected}
+        serverId={serverId}
+        feedback={state.trackFeedback}
+      />
       <PlaybackControls state={state} serverId={serverId} disabled={!botConnected} />
       {voiceUrl && sessionCode && (
-        <VoiceListen url={voiceUrl} sessionCode={sessionCode} disabled={!botConnected} />
+        <VoiceListen
+          url={voiceUrl}
+          sessionCode={sessionCode}
+          disabled={!botConnected}
+          offered={state.webVoiceModels}
+        />
       )}
       <Queue queue={state.queue} serverId={serverId} />
       <SearchPanel serverId={serverId} searchResults={state.searchResults} searchQuery={state.searchQuery} searchPlaylistName={state.searchPlaylistName} />
@@ -273,10 +286,15 @@ function DashboardView({ sessionCode }: { sessionCode: string | undefined }) {
         searchPlaylistName={state.searchPlaylistName}
       />
       <AiPlaylists serverId={serverId} />
-      <StatsPanel serverId={serverId} />
+      <CatalogGrowth
+        serverId={serverId}
+        membersUrl={membersUrl}
+        playingUrl={state.currentTrack?.url}
+      />
+      <StatsPanel serverId={serverId} membersUrl={membersUrl} />
       <MusicHistory serverId={serverId} />
-      <CommandHistory serverId={serverId} />
-      <ActivityLog entries={logEntries} />
+      <CommandHistory serverId={serverId} membersUrl={membersUrl} />
+      <ActivityLog entries={logEntries} serverId={serverId} membersUrl={membersUrl} />
       <AiPlaylistDream serverId={serverId} />
       </div>
     </>

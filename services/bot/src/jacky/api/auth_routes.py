@@ -8,17 +8,25 @@ lazily on every request.
 
 These routes are intentionally NOT bearer-guarded — they are how a client
 obtains a bearer. Start is rate-limited per client IP instead.
+
+Two clients sign in here. A Stream Deck or console plugin gets a token that
+controls playback. The dashboard — recognised by its Origin, which a browser
+sets and a page cannot change — gets one that only opens its
+members-only sections (tokens.SCOPE_DASHBOARD): what a web page stores should be worth little.
 """
 
 import logging
 import secrets
 import time
+from collections.abc import Collection
 from typing import Any
 
 from aiohttp import web
 
+from jacky.api.cors import cors_headers, normalize_origins
 from jacky.api.oauth import OAuthError
 from jacky.api.ratelimit import SlidingWindow
+from jacky.api.tokens import SCOPE_DASHBOARD
 
 log = logging.getLogger("jacky.control.auth")
 
@@ -47,7 +55,8 @@ def _page(status: int, title: str, detail: str) -> web.Response:
 
 
 def register_auth_routes(
-    app: web.Application, *, oauth: Any, token_store: Any, member_gate: Any
+    app: web.Application, *, oauth: Any, token_store: Any, member_gate: Any,
+    web_origins: Collection[str] = (),
 ) -> None:
     """Mount /control/auth/{start,callback,poll}.
 
@@ -55,6 +64,13 @@ def register_auth_routes(
     at least one activated guild (built in core/bot.py wiring).
     """
     pending: dict[str, dict] = {}
+    allowed_origins = normalize_origins(web_origins)
+
+    def answer(request: web.Request, body: dict, status: int = 200) -> web.Response:
+        return web.json_response(
+            body, status=status, headers=cors_headers(request, allowed_origins)
+        )
+
     limiter = SlidingWindow(limit=START_LIMIT, window_s=START_WINDOW_S)
 
     def sweep() -> None:
@@ -72,16 +88,19 @@ def register_auth_routes(
         # so without the header the per-IP limit would effectively be global.
         ip = request.headers.get("CF-Connecting-IP") or request.remote or "unknown"
         if not limiter.allow(ip):
-            return web.json_response({"error": "rate-limited"}, status=429)
+            return answer(request, {"error": "rate-limited"}, 429)
         sweep()
         if len(pending) >= PENDING_CAP:
-            return web.json_response({"error": "busy"}, status=429)
+            return answer(request, {"error": "busy"}, 429)
         state = secrets.token_urlsafe(32)
         # `ip` is retained to bind the browser that completes this sign-in to
         # the device that started it — see auth_callback.
-        pending[state] = {"createdAt": time.monotonic(), "ip": ip}
-        return web.json_response(
-            {"state": state, "authorizeUrl": oauth.authorize_url(state)}
+        pending[state] = {
+            "createdAt": time.monotonic(), "ip": ip,
+            "web": cors_headers(request, allowed_origins) is not None,
+        }
+        return answer(
+            request, {"state": state, "authorizeUrl": oauth.authorize_url(state)}
         )
 
     async def auth_callback(request: web.Request) -> web.Response:
@@ -92,7 +111,7 @@ def register_auth_routes(
         if entry is None or not code:
             return _page(
                 410, "Sign-in link expired",
-                "Go back to the Stream Deck and start the sign-in again.",
+                "Go back to where you started and sign in again.",
             )
         # Device binding (security audit C1). The pending `state` is a bearer
         # secret for the sign-in flow: whoever holds it claims the token that
@@ -114,8 +133,8 @@ def register_auth_routes(
             return _page(
                 403, "Sign-in started somewhere else",
                 "For your safety this sign-in was blocked: it was started on a "
-                "different device or network. Only ever start sign-in from the "
-                "Stream Deck you are setting up — never from a link someone "
+                "different device or network. Only ever start sign-in from your "
+                "own dashboard or Stream Deck — never from a link someone "
                 "sends you.",
             )
         try:
@@ -133,7 +152,10 @@ def register_auth_routes(
                 403, "Not a member",
                 "This Discord account isn't in any server Jacky Music serves.",
             )
-        token = await token_store.mint(identity["id"], identity["username"])
+        token = await token_store.mint(
+            identity["id"], identity["username"],
+            scope=SCOPE_DASHBOARD if entry["web"] else "",
+        )
         entry.update({
             "token": token,
             "userId": identity["id"],
@@ -146,13 +168,13 @@ def register_auth_routes(
         state = request.query.get("state", "")
         entry = pending.get(state)
         if entry is None:
-            return web.json_response({"error": "unknown-state"}, status=410)
+            return answer(request, {"error": "unknown-state"}, 410)
         if "failed" in entry:
-            return web.json_response({"error": entry["failed"]}, status=403)
+            return answer(request, {"error": entry["failed"]}, 403)
         if "token" not in entry:
-            return web.json_response({"status": "pending"}, status=202)
+            return answer(request, {"status": "pending"}, 202)
         del pending[state]  # one-time claim
-        return web.json_response({
+        return answer(request, {
             "token": entry["token"],
             "discordUserId": entry["userId"],
             "discordUserName": entry["userName"],

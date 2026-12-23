@@ -3,6 +3,7 @@ and handed to the cogs/service as attributes — no globals, no import-time
 side effects, so tests can build the graph with fakes."""
 
 import logging
+from typing import Any
 
 import aiohttp
 import discord
@@ -13,9 +14,11 @@ from firebase_admin import credentials, firestore
 from jacky.audio.node import LavalinkNode
 from jacky.audio.player import PlayerService
 from jacky.audio.provider import SingleNodeProvider
+from jacky.catalog import open_catalog
 from jacky.commands.embeds import error_embed, now_playing_embed, success_embed
 from jacky.config import Settings
 from jacky.core.health import build_app, start_health_server
+from jacky.feedback import FeedbackButton, FeedbackHandler, view_for
 from jacky.state.listener import ServerDocListener
 from jacky.state.repository import ServerRepository
 from jacky.state.summon import SummonWatcher
@@ -88,14 +91,21 @@ class ChannelNotifier:
                 channel = voice.channel if voice else None
             if channel is None:
                 return False
+            view = None
             if embed is None:
                 if track is not None:
                     embed = now_playing_embed(track)
+                    # 👍 / 👎 under the track (jacky/feedback.py). None
+                    # without a catalog, and the post is then as it was.
+                    view = await view_for(self.bot, guild_id, track)
                 elif error:
                     embed = error_embed(text or "")
                 else:
                     embed = success_embed(text or "")
-            await channel.send(embed=embed)
+            if view is not None:
+                await channel.send(embed=embed, view=view)
+            else:
+                await channel.send(embed=embed)
             return True
         except Exception as exc:  # noqa: BLE001 — notifications are best-effort
             log.debug("notify failed for guild %s: %s", guild_id, exc)
@@ -114,6 +124,14 @@ class JackyBot(commands.Bot):
         firebase_admin.initialize_app(cred)
         db = firestore.client(database_id=settings.firestore_database)
         self.repo = ServerRepository(db)
+        # The track catalog (jacky/catalog). None when no path is set or the
+        # file cannot be opened: the bot then looks every song up afresh.
+        self.catalog = open_catalog(settings.catalog_path)
+        # The map of its songs, for members (jacky/state/catalog_map.py): set
+        # with the routes that hand it out, kept up by the catalog's worker.
+        self.catalog_map = None
+        # What a press of 👍 / 👎 under "Now Playing" is handed to.
+        self.feedback = FeedbackHandler(self.catalog) if self.catalog else None
 
         self.http_session: aiohttp.ClientSession | None = None
         self.node: LavalinkNode | None = None
@@ -143,6 +161,7 @@ class JackyBot(commands.Bot):
             listener_factory=lambda gid: ServerDocListener(
                 self, self.repo, self.service, str(gid)
             ),
+            catalog=self.catalog,
         )
         self.node.on_ready = self.service.on_node_ready
         self.node.on_player_update = self.service.on_player_update
@@ -152,6 +171,11 @@ class JackyBot(commands.Bot):
         self.node.on_voice_ws_closed = self.service.on_voice_ws_closed
         self.node.on_stats = self.service.on_stats
         self.node.start()
+
+        if getattr(self, "feedback", None) is not None:
+            # Registered once, by pattern: a button under a post from before
+            # a restart still reaches its handler.
+            self.add_dynamic_items(FeedbackButton)
 
         for ext in EXTENSIONS:
             await self.load_extension(ext)
@@ -196,6 +220,7 @@ class JackyBot(commands.Bot):
             register_auth_routes(
                 health_app, oauth=oauth, token_store=self.token_store,
                 member_gate=member_gate,
+                web_origins=dashboard_origins(self.settings),
             )
             # ONE Announcer, built OUTSIDE the OpenAI guard: a voice-off bot
             # still has a working Post to Discord key. Handed to BOTH the
@@ -225,7 +250,10 @@ class JackyBot(commands.Bot):
                 # curator is the only component that pays for web searches;
                 # the builder is what rations them.
                 from jacky.ai_playlist import AiPlaylistBuilder
+                from jacky.api.catalog_models import RequestParser
                 from jacky.api.playlist_curator import OpenAIPlaylistCurator
+                from jacky.api.request_reader import RequestReader
+                from jacky.api.song_facts import ItunesFacts
 
                 playlist_builder = AiPlaylistBuilder(
                     self.service, self.repo,
@@ -235,9 +263,35 @@ class JackyBot(commands.Bot):
                         self.settings.openai_playlist_model,
                     ),
                     daily_search_cap=self.settings.ai_playlist_daily_searches,
+                    models=self.settings.ai_playlist_models,
+                    librarian=self._librarian(),
+                    # One small call per request, on the model that already
+                    # classifies the voice commands.
+                    reader=RequestReader(
+                        self.http_session,
+                        self.settings.openai_api_key,
+                        self.settings.openai_intent_model,
+                    ),
+                    # What the songs must be, read from all the user's words,
+                    # and where their release dates are confirmed.
+                    parser=RequestParser(
+                        self.http_session,
+                        self.settings.openai_api_key,
+                        self.settings.openai_intent_model,
+                    ),
+                    facts=ItunesFacts(self.http_session),
                 )
                 voice_dispatcher = VoiceIntentDispatcher(
                     self.service, self.repo, announcer, playlist_builder
+                )
+            listing = song_map = None
+            if getattr(self, "catalog", None) is not None:
+                from jacky.state.catalog_map import CatalogMap
+                from jacky.state.catalog_tracks import CatalogListing
+
+                listing = CatalogListing(self.catalog)
+                self.catalog_map = song_map = CatalogMap(
+                    self.catalog, self.settings.openai_embedding_model
                 )
             register_control_routes(
                 health_app, bot=self, service=self.service,
@@ -246,10 +300,122 @@ class JackyBot(commands.Bot):
                 voice_dispatcher=voice_dispatcher, announcer=announcer,
                 web_origins=dashboard_origins(self.settings),
                 web_voice_daily_limit=self.settings.web_voice_daily_limit,
+                catalog_listing=listing, catalog_map=song_map,
             )
         self._health_runner = await start_health_server(
             self, self.service, self.settings.health_port, app=health_app
         )
+        self._start_catalog_worker()
+        if self.catalog is not None:
+            stats = await self.catalog.stats()
+            log.info(
+                "track catalog: %d songs (%d playable, %d described), "
+                "%d links confirmed, %d rejected",
+                stats.get("tracks", 0), stats.get("playable", 0),
+                stats.get("enriched", 0), stats.get("confirmed", 0),
+                stats.get("rejected", 0),
+            )
+
+    def _librarian(self) -> Any:
+        """What answers a playlist request from the catalog before a web
+        search is paid for — or None, and every build searches as before."""
+        catalog = getattr(self, "catalog", None)
+        key = self.settings.openai_api_key
+        if catalog is None or not key or not self.settings.catalog_first:
+            return None
+        from jacky.api.catalog_models import Embedder, PlaylistPicker, RequestParser
+        from jacky.catalog.librarian import Librarian
+
+        model = self.settings.openai_intent_model
+        return Librarian(
+            catalog,
+            RequestParser(self.http_session, key, model),
+            PlaylistPicker(self.http_session, key, model),
+            Embedder(self.http_session, key, self.settings.openai_embedding_model),
+            plays=self._most_played,
+        )
+
+    async def _most_played(self, server_id: str) -> dict[str, int]:
+        """{link: times} of the server's hundred most played songs."""
+        return {
+            row["url"]: row["playCount"]
+            for row in await self.repo.music_history_top(server_id, 100)
+            if isinstance(row.get("url"), str) and isinstance(row.get("playCount"), int)
+        }
+
+    def _start_catalog_worker(self) -> None:
+        """The catalog's background jobs (jacky/catalog/worker.py): finding
+        links for songs known by name, reading the configured charts,
+        searching for new releases, and describing what arrives. Each needs
+        only what it uses — the two that call a model need OPENAI_API_KEY —
+        and with no catalog there is nothing to run."""
+        self.catalog_worker = None
+        catalog = getattr(self, "catalog", None)
+        if catalog is None:
+            return
+        from jacky.catalog.grow import Grower
+        from jacky.catalog.worker import CatalogWorker
+
+        settings, key, curator = self.settings, self.settings.openai_api_key, None
+        jobs: dict = {}
+        enricher = None
+        if key:
+            from jacky.api.catalog_models import Embedder, TrackTagger
+            from jacky.api.playlist_curator import OpenAIPlaylistCurator
+            from jacky.api.song_facts import ItunesFacts
+            from jacky.catalog.enrich import Enricher
+
+            curator = OpenAIPlaylistCurator(
+                self.http_session, key, settings.openai_playlist_model
+            )
+            enricher = Enricher(
+                catalog, ItunesFacts(self.http_session),
+                TrackTagger(self.http_session, key, settings.openai_intent_model),
+                Embedder(self.http_session, key, settings.openai_embedding_model),
+            )
+            jobs["describe"] = enricher.job
+        from jacky.state.catalog_jobs import CatalogRunWatcher, JobRuns
+        from jacky.state.grow_keywords import GrowKeywordWatcher, GrowStatusPublisher
+
+        grower = Grower(
+            catalog, self.service, curator,
+            playlists=settings.catalog_grow_playlists,
+            keywords=settings.catalog_grow_keywords,
+            keyword_every_s=settings.catalog_grow_interval_hours * 3600,
+            daily_searches=settings.catalog_grow_daily_searches,
+            find_links=settings.catalog_find_links,
+        )
+        jobs.update(grower.jobs())
+        # What the session dashboards show of all this, and the keywords
+        # people add there (jacky/state/grow_keywords.py).
+        publisher = GrowStatusPublisher(
+            self.repo, catalog, grower,
+            interval_hours=settings.catalog_grow_interval_hours,
+        )
+        jobs["publish-status"] = publisher.job
+        # Only where the dashboard can ask for it: working it out is not free.
+        if getattr(self, "catalog_map", None) is not None:
+            jobs["song-map"] = self.catalog_map.job
+        self.catalog_worker = CatalogWorker(jobs)
+        self.grow_keywords = GrowKeywordWatcher(
+            self, self.repo, grower, self.catalog_worker
+        )
+        publisher.watcher = self.grow_keywords
+        # "Run now" on the dashboards: one button per job this bot has.
+        runs = {
+            name: run for name, run in {
+                "grow-playlists": grower.playlists_now,
+                "grow-keywords": grower.keywords_now,
+                "find-links": grower.links_now,
+                "describe": enricher.run_now if enricher else None,
+            }.items() if name in jobs
+        }
+        self.catalog_runs = CatalogRunWatcher(
+            self, self.repo, JobRuns(self.repo, self.catalog_worker, runs)
+        )
+        self.catalog_runs.start()
+        self.grow_keywords.start()
+        self.catalog_worker.start()
 
     async def on_ready(self) -> None:
         log.info("Jacky Music online as %s (%d guilds)", self.user, len(self.guilds))
@@ -275,6 +441,12 @@ class JackyBot(commands.Bot):
     async def close(self) -> None:
         if getattr(self, "summon_watcher", None):
             self.summon_watcher.stop()
+        if getattr(self, "grow_keywords", None):
+            self.grow_keywords.stop()
+        if getattr(self, "catalog_runs", None):
+            self.catalog_runs.stop()
+        if getattr(self, "catalog_worker", None):
+            await self.catalog_worker.stop()
         if self._health_runner:
             await self._health_runner.cleanup()
         if self.node:
@@ -282,3 +454,5 @@ class JackyBot(commands.Bot):
         await super().close()
         if self.http_session:
             await self.http_session.close()
+        if getattr(self, "catalog", None):
+            self.catalog.close()

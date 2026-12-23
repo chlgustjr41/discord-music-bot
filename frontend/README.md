@@ -1,73 +1,48 @@
-# React + TypeScript + Vite
+# Jacky Music dashboard
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+React 19 + TypeScript + Vite, Tailwind, shadcn components. A static app on
+Firebase Hosting; what it does is described in the
+[root README](../README.md#web-dashboard).
 
-Currently, two official plugins are available:
+## Run
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```bash
+npm install
+npm run dev                    # http://localhost:5173
+npx tsc -b && npx vitest run   # type-check and tests
+npm run lint                   # has known findings; add none
+npm run build                  # into dist/
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+Needs Node 22 and `frontend/.env`, whose variables are listed in
+[PRODUCTION.md](../PRODUCTION.md#frontend-environment-frontendenv) together
+with how to deploy. There is no local backend: a dev server talks to the
+real Firestore database.
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+## Pages
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
+| Path | What it is |
+|------|------------|
+| `/` | Landing page |
+| `/app` | Enter a session code |
+| `/dashboard/:sessionCode` | The session: queue, controls, playlists, catalog, leaderboard |
+| `/me` | "My Servers", for people signed in with Google |
+| `/activate` | Activate the bot for a server |
+| `/guide` | Setup guide |
+
+## Where things are
+
+- `src/components/` — the panels; `ui/` holds the shadcn primitives.
+- `src/hooks/` — live data: Firestore listeners, and what the bot is asked for.
+- `src/lib/` — logic without React, with its tests beside it.
+- `@/` is `src/`.
+
+## Two sources of data
+
+- **Firestore**, for the session everyone with the code shares. What may be
+  read and written is decided in [`firestore.rules`](../firestore.rules);
+  change its tests in `firestore-tests/` with it.
+- **The bot itself**, through its tunnel: voice commands, and the sections
+  for members of the Discord server (`lib/memberAccess.ts`,
+  `components/MembersOnly.tsx`). Songs and command history must never be
+  read from Firestore.

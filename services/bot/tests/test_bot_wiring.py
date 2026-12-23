@@ -39,6 +39,7 @@ SETTINGS_BASE = dict(
     openai_playlist_model="gpt-4o-mini",
     ai_playlist_daily_searches=20,
     web_voice_daily_limit=300,
+    ai_playlist_models={"luna": "gpt-6-luna", "astra": "gpt-6.3-astra"},
 )
 
 
@@ -51,6 +52,9 @@ class _Stub:
     def start(self) -> None:
         pass
 
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return _Stub()
+
     def __getattr__(self, name: str) -> Any:
         return _Stub()
 
@@ -62,6 +66,7 @@ class _TestBot(bot_mod.JackyBot):
     def __init__(self, settings: Settings) -> None:  # no super(): skips Firebase
         self.settings = settings
         self.repo = _Stub()
+        self.catalog = None  # what open_catalog gives with no CATALOG_PATH
         self.http_session = None
         self.node = None
         self.service = None
@@ -130,3 +135,90 @@ async def test_no_openai_key_leaves_voice_unwired(captured: dict[str, Any]) -> N
     # The announcer lives OUTSIDE the OpenAI guard: a voice-off bot still has
     # a working Post to Discord key.
     assert captured["announcer"] is not None
+
+
+# ── the track catalog ────────────────────────────────────────────────────
+
+
+async def _run_with_catalog(overrides: dict[str, Any]) -> _TestBot:
+    from jacky.catalog import Catalog
+
+    bot = _TestBot(Settings(**{**SETTINGS_BASE, **overrides}))
+    bot.catalog = Catalog(":memory:")
+    await bot.setup_hook()
+    return bot
+
+
+async def _jobs(bot: _TestBot) -> list[str]:
+    worker = bot.catalog_worker
+    names = list(worker.jobs) if worker else []
+    if worker:
+        await worker.stop()
+    bot.catalog.close()
+    return names
+
+
+@pytest.mark.asyncio
+async def test_a_catalog_and_a_key_wire_the_whole_of_it(captured: dict[str, Any]) -> None:
+    from jacky.catalog.librarian import Librarian
+
+    bot = await _run_with_catalog({
+        "openai_api_key": "sk-test",
+        "catalog_grow_playlists": ("https://www.youtube.com/playlist?list=x",),
+        "catalog_grow_keywords": ("K-pop",),
+    })
+    # Playlists ask the catalog before the web...
+    builder = captured["voice_dispatcher"].playlist_builder
+    assert isinstance(builder.librarian, Librarian)
+    assert builder.librarian.catalog is bot.catalog
+    # ...and every background job has what it needs.
+    assert await _jobs(bot) == [
+        "describe", "grow-playlists", "grow-keywords", "find-links", "publish-status", "song-map",
+    ]
+    # Keywords people add on a dashboard reach the same grower the jobs run.
+    assert bot.grow_keywords.worker is bot.catalog_worker
+    # The members-only list reads the same catalog.
+    assert captured["catalog_listing"].catalog is bot.catalog
+    assert captured["catalog_map"] is bot.catalog_map
+    assert bot.catalog_map.catalog is bot.catalog
+    # Each of the four can be asked for from a dashboard.
+    assert list(bot.catalog_runs.jobs.runs) == [
+        "grow-playlists", "grow-keywords", "find-links", "describe",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_without_a_key_the_catalog_still_finds_links_and_reads_charts(
+    captured: dict[str, Any],
+) -> None:
+    bot = await _run_with_catalog({
+        "openai_api_key": "",
+        "catalog_grow_playlists": ("https://www.youtube.com/playlist?list=x",),
+        "catalog_grow_keywords": ("K-pop",),      # needs a model: not run
+    })
+    assert await _jobs(bot) == [
+        "grow-playlists", "find-links", "publish-status", "song-map",
+    ]
+    assert bot.grow_keywords.grower.keywords_enabled is False
+    # What it cannot do, a dashboard is told it cannot ask for.
+    offered = {n for n, job in bot.catalog_runs.jobs.jobs.items() if job["available"]}
+    assert offered == {"grow-playlists", "find-links"}
+
+
+@pytest.mark.asyncio
+async def test_catalog_first_can_be_switched_off(captured: dict[str, Any]) -> None:
+    bot = await _run_with_catalog({"openai_api_key": "sk-test", "catalog_first": False})
+    assert captured["voice_dispatcher"].playlist_builder.librarian is None
+    # With a key, keywords can be searched even though none is configured:
+    # they may be added on a dashboard at any time.
+    assert await _jobs(bot) == [
+        "describe", "grow-keywords", "find-links", "publish-status", "song-map",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_no_catalog_means_no_background_work(captured: dict[str, Any]) -> None:
+    bot = _TestBot(Settings(**{**SETTINGS_BASE, "openai_api_key": "sk-test"}))
+    await bot.setup_hook()
+    assert bot.catalog_worker is None
+    assert captured["voice_dispatcher"].playlist_builder.librarian is None

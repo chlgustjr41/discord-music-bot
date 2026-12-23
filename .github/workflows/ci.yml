@@ -34,7 +34,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -e ".[dev]"
+      # Same pinned versions as the image (constraints.txt); the dev tools float.
+      - run: pip install -c constraints.txt -e ".[dev]"
         working-directory: services/${{ matrix.service }}
       - run: python -m pytest tests/ -v
         working-directory: services/${{ matrix.service }}
