@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { doc, updateDoc } from "firebase/firestore";
 import { db } from "../firebase";
@@ -7,8 +7,9 @@ import { useActivityToasts } from "../hooks/useActivityToasts.js";
 import { useAuth } from "../hooks/useAuth";
 import { useDesign } from "../hooks/useDesign";
 import { usePresence } from "../hooks/usePresence";
-import { Jukebox } from "./jukebox/Jukebox";
+import type { Design } from "./design";
 import { TITLE } from "./jukebox/parts";
+import { Over } from "./side/Over";
 
 /**
  * The session code is this screen's IDENTITY, not merely an input to it.
@@ -26,10 +27,10 @@ export function Dashboard() {
 function DashboardView({ sessionCode }: { sessionCode: string | undefined }) {
   const { serverId, state, error, loading, sessionExpired } = useServerState(sessionCode);
   const navigate = useNavigate();
-  const { Original, turn, warm } = useDesign();
-  // Others' changes are noted for the room's "What happened"; the new design
-  // says its own in the toast under the queue, so no pop-ups there.
-  const log = useActivityToasts(state, !Original);
+  const { design, View, turn, warm } = useDesign();
+  // Others' changes are noted for "What happened"; the newer designs say their
+  // own in a message on the page, so no pop-ups there.
+  const log = useActivityToasts(state, design !== "original");
   const { user } = useAuth();
   const [exiting, setExiting] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -85,55 +86,44 @@ function DashboardView({ sessionCode }: { sessionCode: string | undefined }) {
     }
   }, [sessionExpired, navigate]);
 
-  if (loading || Original === undefined) {
-    return (
-      <div className="jb">
-        <div className="over" role="status">
-          <h1>{TITLE}</h1>
-          <p>Opening the session…</p>
-        </div>
-      </div>
-    );
+  if (loading || !View) {
+    return <Message design={design} role="status"><p>Opening the session…</p></Message>;
   }
 
   if (sessionExpired) {
     return (
-      <div className="jb">
-        <div className="over" role="status">
-          <h1>{TITLE}</h1>
-          <p>This session has ended, or a new one was started. Type j!play in Discord to start one. Taking you back…</p>
-        </div>
-      </div>
+      <Message design={design} role="status">
+        <p>This session has ended, or a new one was started. Type j!play in Discord to start one. Taking you back…</p>
+      </Message>
     );
   }
 
   if (error || !state || !serverId) {
     return (
-      <div className="jb">
-        <div className="over">
-          <h1>{TITLE}</h1>
-          <p role="alert">{error || "Session not found."}</p>
-          <button type="button" className="btn main" onClick={() => navigate("/")}>Back</button>
-        </div>
-      </div>
+      <Message design={design}>
+        <p role="alert">{error || "Session not found."}</p>
+        <button type="button" className="btn main strong" onClick={() => navigate("/")}>Back</button>
+      </Message>
     );
   }
 
-  const session = {
-    serverId,
-    sessionCode: sessionCode ?? state.sessionCode ?? "",
-    state,
-    people: participants,
-    selfId: selfId ?? null,
-    resetting,
-    log,
-    onReset: handleReset,
-    onEnd: handleExit,
-  };
-  if (Original) return <Original {...session} exiting={exiting} onTurn={() => void turn()} />;
+  const view = (
+    <View serverId={serverId} sessionCode={sessionCode ?? state.sessionCode ?? ""} state={state}
+      people={participants} selfId={selfId ?? null} resetting={resetting} exiting={exiting} log={log}
+      onReset={handleReset} onEnd={handleExit} onTurn={turn} onNearTurn={warm} />
+  );
+  return design === "jukebox" ? <div className="jb">{view}</div> : view;
+}
+
+/** What the page says while there is no session to show, in the design's own look. */
+function Message({ design, children, role }: { design: Design; children: ReactNode; role?: "status" }) {
+  if (design === "side") return <Over role={role}>{children}</Over>;
   return (
     <div className="jb">
-      <Jukebox {...session} onTurn={turn} onNearTurn={warm} />
+      <div className="over" role={role}>
+        <h1>{TITLE}</h1>
+        {children}
+      </div>
     </div>
   );
 }
