@@ -7,7 +7,8 @@ import { isAllowedPhotoUrl, type Participant } from "../../lib/presence";
 import type { ServerState } from "../../types";
 import type { LogEntry } from "../../hooks/useActivityToasts";
 import { Disc } from "./Disc";
-import { Dialog, typing, useMedia } from "./kit";
+import { typing, useMedia } from "./feel";
+import { Dialog } from "./kit";
 import { Listen } from "./Listen";
 import { MapPlace } from "./MapPlace";
 import { TITLE } from "./parts";
@@ -178,7 +179,6 @@ export function Jukebox({ serverId, sessionCode, state, people, selfId, resettin
   });
   useEffect(() => {
     if (!finished || finished === told) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setTold(finished);
     if (view === "playlists" && list === "build") return;
     say.current(`${build?.name || build?.title || "The playlist"} is ready, with ${many(build?.picked.length ?? 0, "song")}`);

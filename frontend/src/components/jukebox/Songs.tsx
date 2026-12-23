@@ -3,9 +3,11 @@ import { deleteDoc, doc } from "firebase/firestore";
 import { ListPlus, Trash2 } from "lucide-react";
 import { db } from "../../firebase";
 import { many, pagesOf } from "../../lib/jukebox";
+import { PROBLEMS } from "../../lib/memberAccess";
 import { playsText, searchSongs } from "../../lib/songMap";
 import type { MusicHistoryEntry } from "../../types";
 import { Menu, type MenuItem } from "./kit";
+import { Members } from "./Members";
 import type { Rack } from "./parts";
 import { useJukebox, type Item } from "./session";
 import { Few, Strips } from "./Strips";
@@ -52,15 +54,21 @@ export function Songs({ query, setQuery, phone, cols }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [likely, songs]);
 
-  const area = Math.min(spot.area, Math.max(0, jb.regions.length - 1));
+  // The areas of the map one after another, then the songs it has no place for yet.
+  const inArea = (region: number) => songs.filter((s) => s.region === region && s.track.url).length;
+  const areas = jb.areas.map((name, region) => ({ name, region, count: inArea(region) })).filter((a) => a.count);
+  const rest = inArea(-1);
+  if (rest) areas.push({ name: areas.length ? "Not on the map yet" : "Every song", region: -1, count: rest });
+  const area = Math.min(spot.area, Math.max(0, areas.length - 1));
+  const region = areas[area]?.region ?? -1;
   const all = useMemo<Item[]>(
     () =>
       songs
-        .flatMap((s, i) => (s.region === area && s.track.url ? [i] : []))
+        .flatMap((s, i) => (s.region === region && s.track.url ? [i] : []))
         .sort((a, b) => (songs[a].track.artist ?? "").localeCompare(songs[b].track.artist ?? ""))
         .map((i) => ({ song: songAt(i) })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [songs, area],
+    [songs, region],
   );
   const hits = useMemo(() => searchSongs(songs, link ? "" : q), [songs, q, link]);
 
@@ -79,7 +87,7 @@ export function Songs({ query, setQuery, phone, cols }: {
   ];
   const playable = (list: number[]) => list.filter((i) => songs[i].track.url);
 
-  const last = jb.regions.length - 1;
+  const last = areas.length - 1;
   const racks: Rack[] = q
     ? [
         ...(link ? [] : [{ id: "found", label: "Songs we have", items: playable(hits.matches).map((i) => ({ song: songAt(i) })) }]),
@@ -99,16 +107,14 @@ export function Songs({ query, setQuery, phone, cols }: {
           id: "recent", label: phone ? "Recent" : "Recently played", extra: forget,
           items: played(jb.recent, (h) => (h.requestedBy ? `Added by ${h.requestedBy}` : undefined)),
         },
-        ...(jb.regions.length
-          ? [{
-              id: "all", key: `all${area}`, label: "All songs", items: all,
-              after: area < last && (
-                <button type="button" className="btn nextarea" onClick={() => setSpot({ area: area + 1, page: 0 })}>
-                  Next, {jb.areas[area + 1]}
-                </button>
-              ),
-            }]
-          : []),
+        {
+          id: "all", key: `all${region}`, label: "All songs", items: all,
+          after: area < last && (
+            <button type="button" className="btn nextarea" onClick={() => setSpot({ area: area + 1, page: 0 })}>
+              Next, {areas[area + 1].name}
+            </button>
+          ),
+        },
       ];
   // An empty answer of ours steps aside for the one online.
   const first = q && !link && !racks[0].items.length && !hits.related.length ? racks[racks.length - 1] : racks[0];
@@ -118,9 +124,8 @@ export function Songs({ query, setQuery, phone, cols }: {
   const page = Math.min(spot.page, pages - 1);
   const whole = rack.id === "all";
   const few = !phone && !choosing && !whole && count <= 6;
-  const inArea = (a: number) => songs.filter((s) => s.region === a && s.track.url).length;
   const toArea = (a: number, atEnd = false) =>
-    setSpot({ rack: "all", area: a, page: atEnd ? pagesOf("all", inArea(a), cols) - 1 : 0 });
+    setSpot({ rack: "all", area: a, page: atEnd ? pagesOf("all", areas[a].count, cols) - 1 : 0 });
   const searching = online.status === "searching";
   const fromList = online.playlistName;
 
@@ -147,11 +152,11 @@ export function Songs({ query, setQuery, phone, cols }: {
           </button>
         ) : null}
       </div>
-      {whole && (
+      {whole && areas.length > 0 && (
         <div className="areabar">
-          <Menu label={`Area: ${jb.areas[area]}. Go to another area`} cls="btn" dot={jb.toneOf(area)} text={jb.areas[area]}
-            items={jb.areas.map((name, i) => ({
-              dot: jb.toneOf(i), text: name, count: inArea(i), on: i === area, run: () => toArea(i),
+          <Menu label={`Area: ${areas[area].name}. Go to another area`} cls="btn" dot={jb.toneOf(region)} text={areas[area].name}
+            items={areas.map((a, i) => ({
+              dot: jb.toneOf(a.region), text: a.name, count: a.count, on: i === area, run: () => toArea(i),
             }))} />
           <span className="quietly">
             {many(count, "song")}{!phone && pages > 1 ? `, page ${page + 1} of ${pages}` : ""}
@@ -185,11 +190,17 @@ export function Songs({ query, setQuery, phone, cols }: {
           ) : q ? (
             <>
               <h3>Nothing matches “{q.slice(0, 40)}”</h3>
-              <p>Try fewer words, a mood such as calm, or paste a YouTube or SoundCloud link.</p>
+              <p>
+                {rack.id === "found" && !jb.access
+                  ? "Sign in with Discord under All songs to search the songs the bot knows. Online shows what the web has."
+                  : "Try fewer words, a mood such as calm, or paste a YouTube or SoundCloud link."}
+              </p>
               <button type="button" className="btn" onClick={() => setQuery("")}>Clear the search</button>
             </>
-          ) : !jb.mapReady ? (
-            <h3>Loading the songs</h3>
+          ) : whole || rack.id === "might" ? (
+            <Members what="every song the bot knows">
+              {() => (jb.problem ? <p role="status">{PROBLEMS[jb.problem]}</p> : jb.mapReady ? <h3>No songs yet</h3> : <h3>Loading the songs</h3>)}
+            </Members>
           ) : (
             <>
               <h3>No songs played yet</h3>

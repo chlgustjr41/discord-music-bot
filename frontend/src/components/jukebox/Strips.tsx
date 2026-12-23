@@ -3,7 +3,8 @@ import { Check, ChevronLeft, ChevronRight, Keyboard } from "lucide-react";
 import { LETTERS, cap, code, isLong, many, pagesOf, shapeOf } from "../../lib/jukebox";
 import { reasonsFor } from "../../lib/songMap";
 import { Disc } from "./Disc";
-import { Menu, drop, still, typing, type MenuItem } from "./kit";
+import { drop, still, typing } from "./feel";
+import { Menu, type MenuItem } from "./kit";
 import { colourOf, songItems, toneClass, type Rack } from "./parts";
 import { useJukebox, type Item, type Song } from "./session";
 

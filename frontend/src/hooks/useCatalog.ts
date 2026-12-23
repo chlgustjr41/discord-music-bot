@@ -115,6 +115,14 @@ export function useCatalogTracks(
   });
   const tag = useRef("");
 
+  // Another sign-in, or none: nothing of the last one's stays.
+  useEffect(
+    () => () => {
+      tag.current = "";
+      setState({ tracks: undefined, total: 0, problem: null });
+    },
+    [token],
+  );
   useEffect(() => {
     if (!token) return;
     const abort = new AbortController();

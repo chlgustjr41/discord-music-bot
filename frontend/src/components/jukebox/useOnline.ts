@@ -60,7 +60,6 @@ export function useOnline(query: string): Online {
     waiting.current = "";
     const results = searchResults ?? [];
     // The bot's answer arrives from outside of React; this is where it comes in.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setAnswer({
       q: asked, results, status: results.length ? "done" : "none",
       playlistName: results.length ? (searchPlaylistName ?? null) : null,

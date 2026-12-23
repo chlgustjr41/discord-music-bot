@@ -9,7 +9,8 @@ import {
 } from "lucide-react";
 import { clock, isLong, long, many, startsIn } from "../../lib/jukebox";
 import type { Track } from "../../types";
-import { Menu, drop, still } from "./kit";
+import { drop, still } from "./feel";
+import { Menu } from "./kit";
 import { colourOf, toneClass } from "./parts";
 import { millisOf, useJukebox, useNow, whoOf } from "./session";
 

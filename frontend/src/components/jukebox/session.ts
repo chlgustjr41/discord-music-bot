@@ -86,8 +86,10 @@ export interface Jukebox {
   /** What happened on this page since it was opened. */
   log: LogEntry[];
 
-  /** The songs on the map, with their tracks. Empty until it has loaded. */
+  /** Every song: first the `placed` ones the map has a place for, then the
+   *  rest, whose region is -1. Empty until they have loaded. */
   songs: MapSong[];
+  placed: number;
   regions: MapRegion[];
   /** The areas' names, ready to show. */
   areas: string[];
@@ -187,19 +189,35 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
     [membersUrl, serverId, token],
   );
   const catalog = useCatalogStatus(true);
-  const { tracks, problem } = useCatalogTracks(access, catalog?.songs ?? 0);
-  const map = useSongMap(access);
+  const fetched = useCatalogTracks(access, catalog?.songs ?? 0);
+  const { problem } = fetched;
+  const published = useSongMap(access);
+  // Someone who has left the server stops seeing songs from before, too.
+  const shut = !access || problem === "not-a-member";
+  const tracks = shut ? undefined : fetched.tracks;
+  const map = shut ? undefined : published;
   const top = useTopPlays(serverId);
   const recent = useRecentPlays(serverId);
   const [toast, setToast] = useState<Toast | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const said = useRef(0);
   useEffect(() => () => clearTimeout(timer.current), []);
 
-  const songs = useMemo(() => (map && tracks ? joinSongs(map.places, tracks) : []), [map, tracks]);
+  // Songs the map has a place for come first; the rest (new ones, or all of
+  // them while there is no map) follow, in no area.
+  const { songs, placed } = useMemo(() => {
+    if (!tracks) return { songs: [] as MapSong[], placed: 0 };
+    const on = map ? joinSongs(map.places, tracks) : [];
+    const known = new Set(on.map(({ track }) => track.id));
+    const rest = tracks
+      .filter((track) => !known.has(track.id))
+      .map((track): MapSong => ({ track, x: -1, y: -1, region: -1, closest: [] }));
+    return { songs: [...on, ...rest], placed: on.length };
+  }, [map, tracks]);
   const regions = useMemo(() => map?.regions ?? [], [map]);
   const land = useMemo(
-    () => (songs.length ? landOf(songs, regions.length) : null),
-    [songs, regions.length],
+    () => (placed ? landOf(songs.slice(0, placed), regions.length) : null),
+    [songs, placed, regions.length],
   );
   const tones = useMemo(
     () => tonesOf(regions.length, land?.neighbours ?? []),
@@ -256,7 +274,7 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
   };
   const say: Jukebox["say"] = (text, undo) => {
     clearTimeout(timer.current);
-    const key = Date.now();
+    const key = ++said.current;
     setToast({
       key, text,
       undo: undo && (() => {
@@ -443,7 +461,7 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
   return {
     serverId, sessionCode, state, me, connected: !!state.voiceChannelId, resetting,
     membersUrl, access, problem, catalog, tracks, log,
-    songs, regions, areas, toneOf, land, mapReady: !access || !!problem || (map !== undefined && tracks !== undefined),
+    songs, placed, regions, areas, toneOf, land, mapReady: !access || !!problem || (map !== undefined && tracks !== undefined),
     find, songOf, songAt, top, recent, plays, likely, keys, toast, say, hideToast,
     add, addTracks, replace, remove, move, shuffle, clear, playNow, playNext,
     toggle, skip, loop, seek, setVolume, announce, go, edit,
@@ -455,20 +473,24 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
  * song began, then ticked here: the bot does not write every second.
  */
 export function useElapsed(track: CurrentTrack | null, paused: boolean): number {
-  const [gone, setGone] = useState(0);
   const sign = track ? `${track.url}\u0000${track.startedAt}` : "";
   const length = track?.duration ?? 0;
-  const startedAt = track?.startedAt;
-  useEffect(() => {
-    // A new song, or the same one moved to another moment (a seek).
-    setGone(sign ? elapsedOf(startedAt, length, Date.now()) : 0);
-  }, [sign, startedAt, length]);
+  const [seen, setSeen] = useState({ sign: "", gone: 0 });
+  // A new song, or the same one moved to another moment (a seek).
+  if (seen.sign !== sign) {
+    // The clock is read once per song, when its start is first seen.
+    // eslint-disable-next-line react-hooks/purity
+    setSeen({ sign, gone: track ? elapsedOf(track.startedAt, length, Date.now()) : 0 });
+  }
   useEffect(() => {
     if (!sign || paused) return;
-    const tick = setInterval(() => setGone((g) => (length > 0 ? Math.min(g + 1, length) : g + 1)), 1000);
+    const tick = setInterval(
+      () => setSeen((s) => ({ ...s, gone: length > 0 ? Math.min(s.gone + 1, length) : s.gone + 1 })),
+      1000,
+    );
     return () => clearInterval(tick);
   }, [sign, paused, length]);
-  return gone;
+  return seen.gone;
 }
 
 /** A clock that moves once a minute: for "12 min ago" and for start times. */

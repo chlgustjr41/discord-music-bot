@@ -19,6 +19,14 @@ export function useSongMap(access: MemberAccess | null): PublishedMap | null | u
   const [map, setMap] = useState<PublishedMap | null | undefined>(undefined);
   const tag = useRef("");
 
+  // Another sign-in, or none: nothing of the last one's stays.
+  useEffect(
+    () => () => {
+      tag.current = "";
+      setMap(undefined);
+    },
+    [token],
+  );
   useEffect(() => {
     if (!token) return;
     const abort = new AbortController();
