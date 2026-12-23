@@ -18,7 +18,7 @@ from jacky.catalog import open_catalog
 from jacky.commands.embeds import error_embed, now_playing_embed, success_embed
 from jacky.config import Settings
 from jacky.core.health import build_app, start_health_server
-from jacky.feedback import FeedbackButton, FeedbackHandler, view_for
+from jacky.feedback import FeedbackButton, FeedbackHandler, PlaylistButton, playlist_view, view_for
 from jacky.state.listener import ServerDocListener
 from jacky.state.repository import ServerRepository
 from jacky.state.summon import SummonWatcher
@@ -64,6 +64,7 @@ class ChannelNotifier:
         embed: "discord.Embed | None" = None,
         error: bool = False,
         text_channel_id: str | None = None,
+        playlist: str = "",
     ) -> bool:
         """Post to the guild's session text channel. Returns whether it
         actually posted — callers that exist only to announce need to know,
@@ -102,6 +103,8 @@ class ChannelNotifier:
                     embed = error_embed(text or "")
                 else:
                     embed = success_embed(text or "")
+                if playlist and getattr(self.bot, "feedback", None) is not None:
+                    view = playlist_view(playlist)      # "Good match?" 👍 / 👎
             if view is not None:
                 await channel.send(embed=embed, view=view)
             else:
@@ -175,7 +178,7 @@ class JackyBot(commands.Bot):
         if getattr(self, "feedback", None) is not None:
             # Registered once, by pattern: a button under a post from before
             # a restart still reaches its handler.
-            self.add_dynamic_items(FeedbackButton)
+            self.add_dynamic_items(FeedbackButton, PlaylistButton)
 
         for ext in EXTENSIONS:
             await self.load_extension(ext)

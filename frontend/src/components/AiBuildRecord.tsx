@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
 import { OriginBadge } from "./AiOrigin";
+import { VoicePrompt } from "./VoicePrompt";
 import { tookText } from "../lib/aiBuild";
 import type { AiCatalogFilters, AiLogEntry, AiPlaylist, AiStageTiming } from "../types";
 
@@ -338,8 +339,9 @@ function Step({ badge, children }: { badge: ReactNode; children: ReactNode }) {
 /**
  * How one AI playlist was made, from the record the bot saved with it.
  *
- * It opens with what the user was heard to say, and a table of the model,
- * effort and time of each step. Then two parts. First, WHERE the songs came from — each source under its own
+ * It opens with the words the request was recognised as (VoicePrompt), and a
+ * table of the model, effort and time of each step. `large` is for the
+ * full-screen view: the same record, one text size up. Then two parts. First, WHERE the songs came from — each source under its own
  * label (play history, web search, earlier web search), with what was
  * searched, which sites were read and the model's note on how it chose.
  * Then every candidate in the order it was considered, with the YouTube
@@ -349,13 +351,22 @@ function Step({ badge, children }: { badge: ReactNode; children: ReactNode }) {
  * names taken from a search, shown to say where songs came from, not to be
  * followed.
  */
-export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
+export function AiBuildRecord({
+  playlist,
+  large = false,
+}: {
+  playlist: AiPlaylist;
+  large?: boolean;
+}) {
   const log = Array.isArray(playlist.log) ? playlist.log : [];
   if (log.length === 0) {
     return (
-      <p className="text-xs text-muted-foreground">
-        No record was kept for this playlist — it was made before records existed.
-      </p>
+      <div className="space-y-3">
+        <VoicePrompt prompt={playlist.prompt} large={large} />
+        <p className="text-xs text-muted-foreground">
+          No record was kept for this playlist — it was made before records existed.
+        </p>
+      </div>
     );
   }
   const steps = log.filter((e) => e.kind !== "pick" && e.kind !== "skip");
@@ -363,12 +374,10 @@ export function AiBuildRecord({ playlist }: { playlist: AiPlaylist }) {
   const stats = playlist.stats;
 
   return (
-    <div className="space-y-3">
-      {playlist.prompt && (
-        <p className="text-xs text-foreground">
-          <span className="text-muted-foreground">You said: </span>“{playlist.prompt}”
-        </p>
-      )}
+    <div
+      className={large ? "space-y-5 [&_.text-xs]:text-sm" : "space-y-3"}
+    >
+      <VoicePrompt prompt={playlist.prompt} large={large} />
       <SettingsTable playlist={playlist} log={log} />
       <ol className="space-y-3">
         {steps.map((e, i) => {

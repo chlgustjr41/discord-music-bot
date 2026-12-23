@@ -16,7 +16,7 @@ decision is [ADR-0005](decisions/0005-track-catalog.md); the code is
    │                               covers / live / dance refused   │
    ├──────────────────────────────────────────────────────────────┤
    │ 2. REMEMBER IT                song ─▶ link, for every server  │
-   │                               👍 / 👎 confirm or reject it     │
+   │                               "Wrong version" rejects it      │
    ├──────────────────────────────────────────────────────────────┤
    │ 3. DESCRIBE IT (background)   release date · genres · moods   │
    │                               language · embedding            │
@@ -56,37 +56,66 @@ number of links.
 - A song looked for in vain is not looked for again for 14 days.
 - The answer to the same typed or spoken words is remembered for 30 days.
 
-### 👍 / 👎
+### Ratings and corrections
 
 Buttons under every "Now Playing" post in Discord, and next to the playing
-track on the session dashboard (`jacky/feedback.py`). Both count the same.
-
-On the dashboard they are icon buttons: the name ("Like", "Dislike · wrong
-version", "Doesn't fit …") appears on hover and on keyboard focus, and is
-the button's label for a screen reader. Discord shows the names in full.
+track on the session dashboard (`jacky/feedback.py`). Two kinds, kept apart:
 
 | Button | It is about | Effect |
 |---|---|---|
-| 👍 Right track | the **link**, for everyone | More 👍 than 👎: preferred over every other link for the song. |
-| 👎 Wrong version | the **link**, for everyone | More 👎 than 👍: never chosen again, anywhere; the song gets its next-best match. |
+| 👍 Like / 👎 Dislike | this **person's taste** in the song | Recorded. Nothing the bot picks changes. |
+| 🔁 Wrong version | the **link**, for everyone | Never chosen again, anywhere; the song gets its next-best match. |
 | 🚫 Doesn't fit | the **song, for this request** | Not drawn for that request again. Shown only on tracks an AI playlist chose. |
 
-One person counts once per link and verdict. A 👎 does not skip the track.
+An AI playlist has its own 👍 / 👎: does it match what was asked for? Under
+the post that says it is ready, on its row on the dashboard, and in its
+full-screen record. Recorded only, like taste.
 
-**From the dashboard** the vote travels through Firestore, like every other
-dashboard action:
+Every answer is one person's, given once: a like replaces a dislike, and
+pressing the same button again takes it back. A 👎 does not skip the track.
+A song liked through one link is liked, whichever of its links plays.
 
-| Field on `servers/{guild}` | Written by | Holds |
-|---|---|---|
-| `trackVote` | the dashboard | `{url, verdict, voter, at}` — a command; the bot places it and clears it. |
-| `trackFeedback` | the bot only | `{url, up, down, rejected, canUnfit, label, last}` — where the playing link stands, and the answer to the last dashboard vote. Rewritten when a track starts and after each vote on it. |
+**Who it is.** In Discord the press says so. The dashboard asks for the
+Discord sign-in of the members-only sections at the first press, then sends
+to the bot (`api/members.py`):
 
-The dashboard shows its buttons only when `trackFeedback.url` is the playing
-track, so a bot without a catalog shows none. Nobody on a dashboard can be
-identified (the session code is the only capability) and a 👎 counts for
-every server, so the bot is strict about what it accepts: a dashboard vote
-counts only for the track **that server is playing right now**, once per
-browser per verdict, and at most 20 per server per ten minutes.
+| Request | Holds |
+|---|---|
+| `GET /control/members/ratings?url=` | what the person asking said about that track and about this server's AI playlists — never anyone else's |
+| `POST …/ratings/track` | `{url, verdict: like \| dislike \| wrong \| unfit, on}`, only for the track playing now |
+| `POST …/ratings/playlist` | `{name, value: 1 \| -1 \| 0}` |
+
+Firestore, which anyone with the session code can read, holds counts only:
+`trackFeedback` on the server document (`{url, up, down, rejected, canUnfit,
+label}`, rewritten when a track starts and after each press) and `rating:
+{up, down}` on an AI playlist. A bot without a catalog publishes neither, and
+one without a Discord sign-in shows no buttons on the dashboard.
+
+**For analysis**, in the catalog's SQLite file:
+
+| Table | One row per |
+|---|---|
+| `ratings` | person and song: `value` 1 or -1, title, artist, server, when |
+| `playlist_ratings` | person and AI playlist: `value`, when |
+| `playlists` | AI playlist: prompt, topic, source, model, effort, songs asked for and found. Stays when the playlist is deleted. |
+| `raters` | person: Discord id and the name they last had |
+| `corrections` | person and correction, so each counts once |
+
+What each person likes, by genre and mood:
+
+```sql
+SELECT n.name, t.kind, t.tag, SUM(r.value = 1) AS liked, SUM(r.value = -1) AS disliked
+FROM ratings r JOIN raters n ON n.user_id = r.user_id
+JOIN urls u ON u.url = r.url JOIN tags t ON t.track_id = u.track_id
+GROUP BY r.user_id, t.kind, t.tag ORDER BY n.name, liked DESC;
+```
+
+How well playlists answer their requests, by model and effort:
+
+```sql
+SELECT p.model, p.effort, SUM(r.value = 1) AS good, SUM(r.value = -1) AS bad
+FROM playlist_ratings r JOIN playlists p ON p.key = r.key GROUP BY 1, 2;
+```
 
 ## 3. Describing it
 

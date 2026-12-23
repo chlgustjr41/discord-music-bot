@@ -10,7 +10,7 @@
  */
 
 import { useSyncExternalStore } from "react";
-import type { CatalogTrack, CommandHistoryEntry } from "../types";
+import type { CatalogTrack, CommandHistoryEntry, TrackOpinion, TrackVerdict } from "../types";
 import { parseTracks } from "./catalogTracks";
 import { parsePlaces, parseRegions, type MapRegion, type SongPlace } from "./songMap";
 
@@ -222,6 +222,68 @@ export async function deleteCommands(
     send: which === "all" ? { all: true } : { ids: which },
   });
   return "problem" in answer ? answer.problem : null;
+}
+
+// ── ratings: each person's own ───────────────────────────────────────────
+
+export const NO_OPINION: TrackOpinion = { value: 0, wrong: false, unfit: false };
+
+const RATING_PROBLEMS: Record<MemberProblem, string> = {
+  ...PROBLEMS,
+  "signed-out": "Your Discord sign-in has ended. Press again to sign in.",
+  busy: "Too many requests. Wait a moment and try again.",
+  unreachable: "That could not be sent. Check your connection and try again.",
+};
+
+function parseOpinion(raw: unknown): TrackOpinion | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const { value, wrong, unfit } = raw as Record<string, unknown>;
+  return {
+    value: value === 1 || value === -1 ? value : 0,
+    wrong: wrong === true,
+    unfit: unfit === true,
+  };
+}
+
+/** What this person said about a track ("" = none), and — by `ratingKey` —
+ *  about this server's AI playlists. */
+export async function fetchRatings(
+  access: MemberAccess, trackUrl: string, signal: AbortSignal,
+): Promise<{ track: TrackOpinion; playlists: Record<string, number> } | { problem: MemberProblem }> {
+  const answer = await ask(access, "ratings", { signal, query: trackUrl ? { url: trackUrl } : {} });
+  if ("problem" in answer) return answer;
+  const { track, playlists } = answer.body;
+  return {
+    track: parseOpinion(track) ?? NO_OPINION,
+    playlists: Object.fromEntries(
+      Object.entries(typeof playlists === "object" && playlists !== null ? playlists : {}).filter(
+        ([, value]) => value === 1 || value === -1,
+      ),
+    ),
+  };
+}
+
+/** Give (`on`) or take back one answer about the playing track. `track` is
+ *  what they have now said about it, null when it was not placed. */
+export async function rateTrack(
+  access: MemberAccess, url: string, verdict: TrackVerdict, on: boolean,
+): Promise<{ track: TrackOpinion | null; text: string }> {
+  const answer = await ask(access, "ratings/track", { send: { url, verdict, on } });
+  if ("problem" in answer) return { track: null, text: RATING_PROBLEMS[answer.problem] };
+  return { track: parseOpinion(answer.body.track), text: String(answer.body.text ?? "") };
+}
+
+/** Say whether an AI playlist answers its request: 1, -1, or 0 to take back. */
+export async function ratePlaylist(
+  access: MemberAccess, name: string, value: number,
+): Promise<{ playlist: { key: string; value: number } | null; text: string }> {
+  const answer = await ask(access, "ratings/playlist", { send: { name, value } });
+  if ("problem" in answer) return { playlist: null, text: RATING_PROBLEMS[answer.problem] };
+  const placed = answer.body.playlist as { key?: unknown } | null | undefined;
+  return {
+    playlist: typeof placed?.key === "string" ? { key: placed.key, value } : null,
+    text: String(answer.body.text ?? ""),
+  };
 }
 
 /** Whether this person may look, for a section with nothing to fetch. */

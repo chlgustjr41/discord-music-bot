@@ -8,6 +8,8 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from jacky.api import control, members
 from jacky.api.tokens import SCOPE_DASHBOARD, TokenStore
+from jacky.catalog import Catalog
+from jacky.feedback import FeedbackHandler
 from tests.conftest import FakeGuild, FakeMember
 from tests.test_control_api import (  # noqa: F401 — autouse fixture
     _recognize_fake_member_lookup_errors,
@@ -50,6 +52,8 @@ async def web(service, guild_id, store, listing, song_map):
     guild = service.bot.get_guild(guild_id)
     # Not in voice, so not cached: Discord has to be asked.
     guild.rest_members_by_id[USER] = FakeMember(USER)
+    store_ = Catalog(":memory:")
+    service.bot.feedback = FeedbackHandler(store_)
     app = build_app(service.bot, service)
     control.register_control_routes(
         app, bot=service.bot, service=service, token_store=store,
@@ -78,7 +82,7 @@ async def call(tc, path, token=None, *, guild=None, origin=ORIGIN, method="GET",
     )
 
 
-SECTIONS = ["catalog", "map", "commands", "check"]
+SECTIONS = ["catalog", "map", "commands", "check", "ratings"]
 
 
 @pytest.mark.parametrize("path", SECTIONS)
@@ -126,7 +130,7 @@ async def test_every_route_wants_a_sign_in(web, guild_id):
                               method=route.method)
             assert resp.status == 401, f"{route.method} {path}"
             seen.add(path)
-    assert len(seen) == 6
+    assert len(seen) == 9
 
 
 async def test_a_dashboard_token_cannot_control_playback(web, token):
@@ -226,3 +230,72 @@ async def test_preflight_and_the_limit_per_address(web, token, guild_id, monkeyp
     for _ in range(members.PER_IP[0]):
         await call(web, "check", "x")
     assert (await call(web, "check", token, guild=guild_id)).status == 429
+
+
+# ── ratings ──────────────────────────────────────────────────────────────
+
+NOW = {"url": "https://youtu.be/now", "title": "Blueming", "artist": "IU"}
+
+
+async def test_a_member_rates_what_is_playing_and_sees_only_their_own(
+    web, store, service, token, guild_id
+):
+    guild = service.bot.get_guild(guild_id)
+    guild.rest_members_by_id[43] = FakeMember(43)
+    other = await store.mint("43", "Bob", SCOPE_DASHBOARD)
+    await service.repo.update_state(str(guild_id), {"currentTrack": dict(NOW)})
+
+    async def rate(who, verdict, on=True, url=NOW["url"]):
+        resp = await call(web, "ratings/track", who, guild=guild_id, method="POST",
+                          json={"url": url, "verdict": verdict, "on": on})
+        assert resp.status == 200
+        return await resp.json()
+
+    said = await rate(token, "like")
+    assert said["track"] == {"value": 1, "wrong": False, "unfit": False}
+    assert "you like Blueming" in said["text"] and "*" not in said["text"]
+    await rate(other, "dislike")
+    shown = service.repo.states[str(guild_id)]["trackFeedback"]
+    assert (shown["up"], shown["down"]) == (1, 1) and "Tester" not in str(shown)
+    resp = await call(web, "ratings", token, guild=guild_id, params={"url": NOW["url"]})
+    assert await resp.json() == {
+        "track": {"value": 1, "wrong": False, "unfit": False}, "playlists": {},
+    }
+    # Sent twice (a retry) is still one answer; `on` False takes it back.
+    await rate(token, "like")
+    assert (await rate(token, "like", on=False))["track"]["value"] == 0
+    gone = await rate(token, "wrong", url="https://youtu.be/other")
+    assert gone["track"] is None and "no longer playing" in gone["text"]
+    # The rater is who signed in, by the name they have in the server.
+    row = service.bot.feedback.catalog._one("SELECT name FROM raters WHERE user_id = '43'")
+    assert row["name"] == "Tester"
+
+
+async def test_a_member_rates_an_ai_playlist(web, service, token, guild_id):
+    sid = str(guild_id)
+    await service.repo.save_ai_playlist(sid, "Kpop", {"prompt": "kpop please"})
+    resp = await call(web, "ratings/playlist", token, guild=guild_id, method="POST",
+                      json={"name": "Kpop", "value": 1})
+    said = (await resp.json())["playlist"]
+    assert said["value"] == 1 and service.repo.ai_playlists[sid]["Kpop"]["rating"]["up"] == 1
+    mine = await (await call(web, "ratings", token, guild=guild_id)).json()
+    assert mine == {"track": None, "playlists": {said["key"]: 1}}
+
+
+@pytest.mark.parametrize("path,body", [
+    ("track", None), ("track", {"url": NOW["url"], "verdict": "good", "on": True}),
+    ("track", {"url": NOW["url"], "verdict": "like", "on": 1}),
+    ("track", {"url": 7, "verdict": "like", "on": True}),
+    ("playlist", {"name": "a/b", "value": 1}), ("playlist", {"name": "__x__", "value": 1}),
+    ("playlist", {"name": "Kpop", "value": 5}), ("playlist", {"name": "Kpop", "value": True}),
+])
+async def test_a_malformed_rating_is_refused(web, token, guild_id, path, body):
+    resp = await call(web, f"ratings/{path}", token, guild=guild_id, method="POST", json=body)
+    assert resp.status == 400
+
+
+async def test_a_stranger_cannot_rate(web, store, guild_id):
+    stranger = await store.mint("777", "Mallory", SCOPE_DASHBOARD)
+    for who, status in ((None, 401), (stranger, 403)):
+        resp = await call(web, "ratings/track", who, guild=guild_id, method="POST", json={})
+        assert resp.status == status

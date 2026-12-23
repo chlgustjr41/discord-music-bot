@@ -92,6 +92,15 @@ search vouches for are looked up in the music store, and kept in the
 catalog. A store that refuses is not asked again in that build. Songs for a
 period are taken from all of it in turn, not only its newest weeks.
 
+### The words, and full screen
+
+The record opens with the request **as it was recognised** (`prompt`), set
+apart from the rest (`VoicePrompt.tsx`): before any name in it was corrected
+or anything was read into it, so that everything below can be judged by it.
+"Full screen" shows the whole record over the window, with the playlist's
+👍 / 👎 (does it match the request? TRACK-CATALOG.md, "Ratings and
+corrections"). The large view of a running build shows the words too.
+
 ### Time and settings
 
 The saved playlist's `timing` has one entry per stage, in order:

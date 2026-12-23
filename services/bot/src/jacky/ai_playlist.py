@@ -67,6 +67,7 @@ import datetime
 import logging
 import random
 import re
+import secrets
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -171,6 +172,8 @@ class BuildOutcome:
     # How many were asked for, and why there are fewer ("" when there are not).
     requested: int = 0
     shortfall: str = ""
+    # What its 👍 / 👎 are filed under; "" when there is nowhere to file them.
+    rating_key: str = ""
 
 
 @dataclass
@@ -382,6 +385,8 @@ class BuildProgress:
             "status": "starting",
             "label": label,
             "topic": action.query,
+            # The words of the request as they were recognised.
+            "prompt": action.prompt,
             "source": action.source,
             "requestedCount": action.count,
             "effort": action.effort,
@@ -603,11 +608,16 @@ class AiPlaylistBuilder:
         text = f"🎶 AI playlist **{outcome.name}** — {_counted(outcome, 'tracks')}, {tail}."
         if outcome.shortfall:
             text += f"\n⚠️ It came out short. {outcome.shortfall}"
-        await self._say(guild_id, text)
+        await self._say(guild_id, text, playlist=outcome.rating_key)
 
-    async def _say(self, guild_id: int, text: str, *, error: bool = False) -> None:
+    async def _say(
+        self, guild_id: int, text: str, *, error: bool = False, playlist: str = "",
+    ) -> None:
+        """`playlist` is a playlist's rating key: the post then has 👍 / 👎."""
         try:
-            await self.service.notifier.send(guild_id, text=text, error=error)
+            await self.service.notifier.send(
+                guild_id, text=text, error=error, playlist=playlist
+            )
         except Exception:  # noqa: BLE001 — the build's result does not depend on it
             log.warning("ai playlist announcement failed to post")
 
@@ -855,7 +865,11 @@ class AiPlaylistBuilder:
             ]
         ]
         name = unique_name(base, taken)
-        await self.repo.save_ai_playlist(sid, name, {
+        # What ratings of this playlist are filed under: its name can be
+        # used again once it is deleted.
+        rating_key = secrets.token_hex(12)
+        saved = {
+            "ratingKey": rating_key,
             "tracks": tracks,
             "createdBy": CREATED_BY,
             "topic": action.query,
@@ -885,13 +899,19 @@ class AiPlaylistBuilder:
                 "rejected": int(progress.data["rejected"]),
                 "seconds": round(max(0.0, self.clock() - progress.started), 1),
             },
-        })
+        }
+        await self.repo.save_ai_playlist(sid, name, saved)
+        if self.catalog is not None:
+            await self.catalog.file_playlist(rating_key, sid, name, saved)
         if brief is not None:
             # Before queueing: by the time a track plays, the catalog must
             # know which request it was chosen for ("Doesn't fit").
             await self._note_served(sid, action, tracks, brief)
         queued = await self._queue(guild_id, sid, tracks)
-        return BuildOutcome(name, len(tracks), queued, count, shortfall)
+        return BuildOutcome(
+            name, len(tracks), queued, count, shortfall,
+            rating_key if self.catalog is not None else "",
+        )
 
     def _judge(
         self, tracks: list[dict], count: int, brief: _Brief | None,

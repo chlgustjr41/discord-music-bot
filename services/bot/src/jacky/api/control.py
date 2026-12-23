@@ -862,6 +862,7 @@ def register_control_routes(
             app, repo=service.repo, token_store=token_store,
             guild_for_member=guild_for_member, allowed_origins=allowed_origins,
             catalog_listing=catalog_listing, catalog_map=catalog_map,
+            feedback=getattr(bot, "feedback", None),
         )
 
     app.add_routes([
