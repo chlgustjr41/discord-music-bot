@@ -6,7 +6,9 @@ production incidents; each new incident adds a case here first (TDD for ops).
 
 import pytest
 
+from guardian.alert import PLAYBOOK_MESSAGES
 from guardian.classify import classify_canary_error
+from guardian.probe import ALL_CLIENTS_TIMED_OUT
 
 F2_ERRORS = [
     "This video requires login. Please sign in to view this video.",
@@ -76,3 +78,9 @@ def test_classification_is_case_insensitive():
 def test_f2_beats_f1_on_ambiguous_login_text():
     # "please sign in" (login wall) must route to reauth, not to token-minter.
     assert classify_canary_error("Please sign in. Sign in to confirm your account") == "F2"
+
+
+def test_an_unanswering_youtube_is_f10():
+    text = f"Something went wrong while looking up the track. ({ALL_CLIENTS_TIMED_OUT})"
+    assert classify_canary_error(text) == "F10"
+    assert "F10" in PLAYBOOK_MESSAGES

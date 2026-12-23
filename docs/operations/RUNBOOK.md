@@ -1,6 +1,6 @@
 # Operator Runbook
 
-Guardian alerts carry a playbook ID (F1–F9). Find the ID below; run exactly
+Guardian alerts carry a playbook ID (F1–F10). Find the ID below; run exactly
 what it says. All commands run on the host from the repo root.
 
 > **Status:** v2 is in production, on the home NAS since 2026-11-29. Alerts carry playbook
@@ -30,6 +30,7 @@ what it says. All commands run on the host from the repo root.
 | F7 | Host down / Docker dead | External heartbeat monitor that alerts when pings stop | External email/DM | Yes |
 | F8 | Firestore unreachable | Bot + guardian error rates | Continue from in-memory cache; queue writes, flush on recovery; alert if sustained | No |
 | F9 | Alert channel broken | Weekly guardian heartbeat message | — | Missing heartbeat noticed by operator |
+| F10 | YouTube not answering (slow, or throttling this address) | Canary: every YouTube client timed out | Alert only; "resolved" when it answers again | No |
 
 ## F1 — poToken stale or rejected
 
@@ -227,3 +228,24 @@ recommended).
 2. Update `ALERT_WEBHOOK_URL` in `deploy/.env`
 3. `make up` (a restart would keep the old address)
 4. Verify: guardian posts its startup/heartbeat message to the channel
+
+## F10 — YouTube not answering
+
+**Alert looks like:** `[F10] YouTube is not answering — every request times
+out.`
+
+**Confirm:** `make logs s=lavalink | grep "timed out"` shows
+`Client [...] failed: java.net.SocketTimeoutException: Read timed out` for
+every client. Ordinary YouTube pages may still load normally from the host:
+it is the interface the plugin uses that is slow. Seen on 2026-12-22, for 14
+minutes, right after a burst of about 40 searches in a minute; throttling is
+the likely cause, not a proven one.
+
+**Fix:** normally none — wait for `[F10 resolved]`. Restarting Lavalink does
+not help and interrupts playback. If it lasts more than about an hour:
+1. Check the host's own connection to YouTube (`curl -sI https://www.youtube.com`)
+2. Look for a newer youtube-source release, as for F3
+
+**Impact while pending:** searches fail with "YouTube isn't answering", and
+an AI playlist stops after a few failed lookups and says so. Songs whose
+lookup failed are not remembered as missing.

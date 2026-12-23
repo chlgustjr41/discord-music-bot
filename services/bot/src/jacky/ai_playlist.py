@@ -113,6 +113,7 @@ AVOID_LIST_MAX = 100            # known songs the model is told to skip
 # A burst of searches from one home IP is the operational risk here, so the
 # fan-out is small and the total per build is bounded.
 RESOLVE_CONCURRENCY = 3
+LOOKUP_PAUSE_S = 1.0            # between one handful of lookups and the next
 MAX_CONSECUTIVE_ERRORS = 4
 
 # ── checking songs against the request ───────────────────────────────────
@@ -548,6 +549,7 @@ class AiPlaylistBuilder:
         # for a tier that is not here is served by the curator's default.
         self.models = dict(models or {})
         self.clock = clock
+        self.sleep = asyncio.sleep
         self.rng = rng or random.Random()
         self._tasks: dict[int, asyncio.Task] = {}
         self._digests: dict[str, tuple[float, list[str]]] = {}
@@ -833,6 +835,11 @@ class AiPlaylistBuilder:
             base = title or clean_name(action.query) or "For You"
         if not tracks:
             # The one shortfall there is nothing to save for.
+            if brief is not None and brief.lookups_down:
+                raise BuildError(
+                    "YouTube isn't answering song searches right now. "
+                    "Try again in a few minutes."
+                )
             raise BuildError(
                 "none of the songs found met the request."
                 if brief is not None and brief.guard.rejected
@@ -1463,6 +1470,7 @@ class AiPlaylistBuilder:
         chosen = list(chosen or [])
         seen_urls: set[str] = {t["url"] for t in chosen}
         skipped = int(progress.data["skipped"])    # a second draw carries on
+        failed = 0                  # lookups YouTube did not answer
 
         def take(entry: dict, how: str) -> None:
             """Accept an entry's track. `how` is the ground it was matched
@@ -1516,6 +1524,7 @@ class AiPlaylistBuilder:
                 "pick", "Finding each song on YouTube",
                 f"{len(chosen)} of {count} found"
                 + (f", {skipped} had no acceptable match" if skipped else "")
+                + (f", {failed} could not be looked up" if failed else "")
                 + (f", {rejected()} did not fit the request" if rejected() else "") + ".",
             )
 
@@ -1531,7 +1540,10 @@ class AiPlaylistBuilder:
             ],
         )
 
-        lookups_left = 2 * count + 10
+        # Once YouTube has stopped answering, only songs whose link is
+        # already known can still be added.
+        lookups_left = 0 if brief.lookups_down else 2 * count + 10
+        asked = False
         errors_in_a_row = 0
         crowd: list[dict] = []      # an artist's third song and later
         waiting = list(order)
@@ -1574,6 +1586,10 @@ class AiPlaylistBuilder:
             batch = [e for e in batch if fits(e)]
             to_find = [e for e in batch if not e["track"]][:max(0, lookups_left)]
             lookups_left -= len(to_find)
+            if to_find:
+                if asked:
+                    await self.sleep(LOOKUP_PAUSE_S)
+                asked = True
             results = await asyncio.gather(
                 *(self._resolve(e) for e in to_find), return_exceptions=True,
             )
@@ -1592,6 +1608,7 @@ class AiPlaylistBuilder:
                 reason = entry.get("reason") or ""
                 if isinstance(result, BaseException):
                     errors_in_a_row += 1
+                    failed += 1
                     # Not a verdict on the song: the lookup itself failed.
                     progress.record(
                         self.clock(), "skip", candidate=candidate, reason=reason,

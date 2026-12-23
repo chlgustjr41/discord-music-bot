@@ -125,7 +125,7 @@ module each:
 1. **Probe** — every 2 min: a canary track lookup against Lavalink REST + a
    health ping to the bot; also compares Lavalink player position between
    probes when state says "playing" (frozen position = silent failure).
-2. **Classify** — maps failure signatures to playbook IDs F1–F9 (see the
+2. **Classify** — maps failure signatures to playbook IDs F1–F10 (see the
    [Runbook](../operations/RUNBOOK.md)).
 3. **Act** — restarts sick containers through the socket proxy, with a
    ten-minute cooldown per service; triggers an immediate token-minter run on

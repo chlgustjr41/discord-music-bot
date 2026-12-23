@@ -10,6 +10,7 @@ import random
 
 import pytest
 
+from jacky import ai_playlist
 from jacky.ai_playlist import STORE_CHECKS_MAX, AiPlaylistBuilder, BuildError
 from jacky.api.catalog_models import ModelError
 from jacky.api.playlist_curator import Candidate, CuratorError, CuratorResult, parse_candidates
@@ -449,6 +450,46 @@ async def test_an_outage_is_named_and_not_searched_around(make, service, sid, gu
     outcome = await builder.build(guild_id, _ask(SIX))
     assert 0 < outcome.tracks < 6 and len(search.calls) == 1
     assert "stopped working" in outcome.shortfall
+
+
+async def test_a_build_gives_up_quickly_when_youtube_does_not_answer(
+    make, service, sid, guild_id
+):
+    """The outage of 2026-12-22: every search answered with an error."""
+    async def unanswered(identifier):
+        return LoadResult(kind="error", error="timed out")
+
+    search = Search([_new(n) for n in range(1, 60)])
+    builder = make(search, parser=Parser(PlaylistQuery(genres=("k-pop",))))
+    asked = []
+    find = service.find_song
+
+    async def counted(title, artist):
+        asked.append(title)
+        return await find(title, artist)
+
+    service.find_song = counted
+    service.node.load_tracks = unanswered
+    with pytest.raises(BuildError, match="YouTube isn't answering"):
+        await builder.build(guild_id, _ask("Create a playlist of K-pop idols.", count=20))
+    assert len(asked) <= 6 and len(search.calls) == 1
+    # What the search found is kept for the next try, none of it as missing.
+    (pool,) = service.repo.topic_pools.values()
+    assert pool["entries"] and not any(e["dead"] for e in pool["entries"])
+
+
+async def test_lookups_are_spaced_out(make, service, sid, guild_id, monkeypatch):
+    monkeypatch.setattr(ai_playlist, "LOOKUP_PAUSE_S", 1.0)
+    builder = make(Search([_new(n) for n in range(1, 30)]), parser=Parser(SIX_MONTHS))
+    pauses = []
+
+    async def sleep(seconds):
+        pauses.append(seconds)
+
+    builder.sleep = sleep
+    outcome = await builder.build(guild_id, _ask(SIX))
+    # Six songs, three at a time: one pause between, none before or after.
+    assert outcome.tracks == 6 and pauses == [1.0]
 
 
 async def test_the_same_words_share_a_pool_and_other_words_do_not(

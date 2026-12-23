@@ -55,7 +55,7 @@ tracks at position.
 | `services/lavalink` | Audio engine. Plugin version templated from `.env` (drift impossible); layered YouTube auth: client ordering + poToken + OAuth |
 | `services/token-minter` | Refreshes poToken/visitorData every 5.5h via pot-provider, pushes to Lavalink at runtime, persists for cold starts ([ADR-0004](docs/architecture/decisions/0004-bgutil-pot-provider.md)) |
 | `pot-provider` | Stock bgutil sidecar that solves YouTube's BotGuard attestation |
-| `services/guardian` | The supervisor: canary probe every 2 min → classify failures (playbooks F1–F9) → auto-restart through `socket-proxy` → Discord webhook alerts with the exact fix command |
+| `services/guardian` | The supervisor: canary probe every 2 min → classify failures (playbooks F1–F10) → auto-restart through `socket-proxy` → Discord webhook alerts with the exact fix command |
 | `socket-proxy` | Filtering proxy in front of the Docker socket: guardian may list and restart containers, and nothing else |
 | `cipher` | yt-cipher sidecar: runs YouTube's player JavaScript to compute stream signatures, so player updates do not break playback |
 | `cloudflared` | Outbound Cloudflare tunnel carrying the control API: hardware keys, AI Listen, and the dashboard's members-only sections (opt-in profile `control`) |
@@ -63,7 +63,7 @@ tracks at position.
 **Docs:** [Architecture](docs/architecture/ARCHITECTURE.md) ·
 [Track catalog](docs/architecture/TRACK-CATALOG.md) ·
 [AI playlists](docs/architecture/AI-PLAYLISTS.md) ·
-[Runbook (F1–F9)](docs/operations/RUNBOOK.md) ·
+[Runbook (F1–F10)](docs/operations/RUNBOOK.md) ·
 [Deployment](docs/operations/DEPLOYMENT.md) ·
 [NAS setup](docs/operations/NAS-SETUP.md) ·
 [Dashboard deployment](PRODUCTION.md) ·

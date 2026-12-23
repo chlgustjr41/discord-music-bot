@@ -113,6 +113,27 @@ describe("DreamCloud", () => {
     expect(list.closest("[aria-live], [role='status']")).toBeNull();
   });
 
+  it("shows a spinner on the step being worked on, and only while it is", () => {
+    const steps = [step("request", "Popular K-pop songs."), step("pick", "Finding songs")];
+    const running = build({ status: "searching", candidates: [], steps });
+    const show = (b: AiBuild) => (
+      <DreamExpanded open build={b} onCollapse={() => {}} onMinimize={() => {}} />
+    );
+    const spinners = () =>
+      Array.from(document.querySelectorAll("ol > li[class~='dream-in']")).map(
+        (li) => li.querySelectorAll("[data-working].dream-spin").length,
+      );
+    const { rerender } = render(show(running));
+    expect(spinners()).toEqual([0, 1]);
+    // Failed: nothing turns any more, and the step it stopped at says so.
+    rerender(show({ ...running, status: "failed", error: "YouTube isn't answering." }));
+    expect(document.querySelector("[data-working]")).toBeNull();
+    expect(screen.getAllByText("(stopped here)")).toHaveLength(1);
+    rerender(show({ ...running, status: "done", name: "K-pop" }));
+    expect(document.querySelector("[data-working]")).toBeNull();
+    expect(screen.queryByText("(stopped here)")).toBeNull();
+  });
+
   it("brings new steps in one at a time, however fast the bot reported them", () => {
     const searching = build({
       status: "searching",

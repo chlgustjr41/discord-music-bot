@@ -1047,7 +1047,7 @@ async def test_lookup_outage_stops_early_without_condemning_the_pool(
     builder, service, guild_id
 ):
     service.node.fail_loads = True
-    with pytest.raises(BuildError, match="no playable songs"):
+    with pytest.raises(BuildError, match="YouTube isn't answering"):
         await builder.build(guild_id, _web(10))
     # A few batches, not the whole pool — and nothing marked dead for it.
     # Counted on the video search: the music search is optional, and its

@@ -119,6 +119,14 @@ playlist and on the live build says why in one sentence; the channel
 message, the playlist's row and the build panel show it with "12 of 20".
 Only a build with no song at all fails.
 
+A lookup YouTube did not answer says nothing about the song: Lavalink reports
+it as an answer of type `error`, `audio/finder.py` raises `LookupFailed`, and
+the song is not remembered as missing. After four in a row the build stops
+looking, makes no further paid search, keeps what it has (songs whose link is
+already known can still be added) and says that YouTube is not answering.
+Lookups go three at a time with a second between handfuls, because a burst
+from one home address is what seems to set such an outage off.
+
 ### What is reused, and what never is
 
 | Request | Songs come from |
@@ -160,8 +168,10 @@ most every four seconds — not every second as before.
 `frontend/src/components/AiPlaylistDream.tsx`. One build, three sizes:
 
 - **Card** (how it appears, bottom right). Title, status line, then the
-  steps: earlier ones ticked, the current one marked. A new step appears no
-  sooner than 1.4 s after the one before. "Show more" on a step opens its
+  steps: earlier ones ticked, the current one with a turning spinner, and the
+  one a failed build stopped at with a warning sign. With reduced motion the
+  spinner fades in and out instead: it must never look stuck. A new step
+  appears no sooner than 1.4 s after the one before. "Show more" on a step opens its
   detail. Once songs are being looked up, the candidates and picks take the
   steps' place.
 - **Expanded** (the expand button). A dialog over most of the window: every

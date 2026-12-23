@@ -1,9 +1,9 @@
 """The supervisor loop: probe -> classify -> act -> alert.
 
-Policy (RUNBOOK F1-F9):
+Policy (RUNBOOK F1-F10):
 - F4 Lavalink unreachable  -> restart lavalink (cooldown), alert
 - F1 poToken rejected      -> restart token-minter (mints immediately), alert
-- F2/F3/unknown            -> alert with the exact operator command
+- F2/F3/F10/unknown        -> alert with the exact operator command
 - F5 bot health failing    -> two strikes, then restart bot, alert
 - F6 frozen position       -> two strikes, then restart bot (convergence
                               resumes at position), alert
