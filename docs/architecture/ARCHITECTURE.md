@@ -149,6 +149,21 @@ module each:
 - `guardian` restarts → Docker `restart: unless-stopped`; it is stateless
 - `token-minter` fails → previous token remains valid (token validity windows overlap)
 
+## Web app: three designs of one dashboard
+
+The session dashboard has three designs, and a press on its title turns to the next one (`hooks/useDesign.ts`; the choice is kept in the browser). The logo leads to the home page.
+
+| Design | Where | For |
+|---|---|---|
+| **Side by side** (shown first) | `components/side/` | Easy reading: the record player on the left, one page at a time on the right, large text, a picture for every song |
+| **Jukebox** | `components/jukebox/` | Everything at a glance, with song codes for a keypad |
+| **Original** | `components/OriginalDashboard.tsx` | The panels from before the Jukebox |
+
+- **The session lives outside of them.** `Dashboard.tsx` holds the live document, presence and the log, and gives every design the same `DesignProps`, so a turn changes only the looks.
+- **One place changes the queue.** The first two designs share `jukebox/session.ts` (every write, and its Undo) and the other `.ts` modules beside it (voting, saved servers, what happened, the catalog's jobs, server taste, the map's drawing). A fix there reaches both; a component file holds looks only. The original has its own older hooks.
+- **Nothing leaks from one to another.** The side-by-side styles sit under `.sd`, the Jukebox's under `.jb`. What the first one sets on `<html>` (text size, light or dark) is taken back when it leaves the page.
+- **A song asked for is shown at once.** The record changes on the press and waits up to eight seconds for the bot to confirm with a new `currentTrack`; then the page shows what the document says.
+
 ## Web app: members-only sections
 
 A session code opens the dashboard; no account is needed. Three sections ask for more, when they are opened: the **songs of the catalog** (their list, their map, and what is suggested from them), the **Command History** and the **Log**. The visitor signs in with Discord and must be a member of the server.
