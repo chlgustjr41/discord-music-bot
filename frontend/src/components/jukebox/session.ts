@@ -83,6 +83,8 @@ export interface Jukebox {
   catalog: CatalogStatus | null | undefined;
   /** Every song of the catalog, newest first; undefined until fetched. */
   tracks: CatalogTrack[] | undefined;
+  /** Songs in the catalog when `tracks` came; more than are listed when it is very large. */
+  total: number;
   /** What happened on this page since it was opened. */
   log: LogEntry[];
 
@@ -98,12 +100,16 @@ export interface Jukebox {
   land: Land | null;
   /** The songs have answered (or cannot be asked for): nothing more is coming. */
   mapReady: boolean;
+  /** Why the map could not be had, when only that failed. */
+  mapProblem: MemberProblem | null;
   find: (track: Loose) => number;
   songOf: (track: Loose) => Song;
   songAt: (index: number) => Song;
 
   /** This server's most played songs, most first. */
   top: MusicHistoryEntry[];
+  /** Whether `top` has come in; until then an empty one says nothing. */
+  playsReady: boolean;
   /** And its latest, newest first. */
   recent: MusicHistoryEntry[];
   /** Times each song of the map was played here: its place -> times. */
@@ -192,11 +198,13 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
   const fetched = useCatalogTracks(access, catalog?.songs ?? 0);
   const { problem } = fetched;
   const published = useSongMap(access);
+  const mapProblem = published.problem;
   // Someone who has left the server stops seeing songs from before, too.
   const shut = !access || problem === "not-a-member";
   const tracks = shut ? undefined : fetched.tracks;
-  const map = shut ? undefined : published;
-  const top = useTopPlays(serverId);
+  const map = shut ? undefined : published.map;
+  const played = useTopPlays(serverId);
+  const top = useMemo(() => played ?? [], [played]);
   const recent = useRecentPlays(serverId);
   const [toast, setToast] = useState<Toast | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -471,7 +479,8 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
   return {
     serverId, sessionCode, state, me, connected: !!state.voiceChannelId, resetting,
     membersUrl, access, problem, catalog, tracks, log,
-    songs, placed, regions, areas, toneOf, land, mapReady: !access || !!problem || (map !== undefined && tracks !== undefined),
+    songs, placed, regions, areas, toneOf, land, mapReady: !access || !!problem || !!mapProblem || (map !== undefined && tracks !== undefined),
+    mapProblem, total: fetched.total, playsReady: played !== undefined,
     find, songOf, songAt, top, recent, plays, likely, keys, toast, say, hideToast,
     add, addTracks, replace, remove, move, shuffle, clear, playNow, playNext,
     toggle, skip, loop, seek, setVolume, announce, go, edit,

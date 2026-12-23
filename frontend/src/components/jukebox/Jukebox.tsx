@@ -45,6 +45,8 @@ export interface JukeboxProps {
 }
 
 const TURN_MS = 7000;
+/** Longer than this, a name is set smaller. */
+const LONG_NAME = 16;
 
 /**
  * The name over the door: "‹server› Radio", turning every few seconds to
@@ -56,6 +58,9 @@ function Sign({ server, channel }: { server?: string; channel?: string }) {
   const [turns, setTurns] = useState(0);
   const [held, setHeld] = useState(false);
   const several = names.length > 1;
+  // Sized for the longer of the two, so the sign does not change as it turns.
+  const longest = Math.max(0, ...names.map((n) => n.length));
+  const size = longest > 22 ? "longest" : longest > LONG_NAME ? "longer" : undefined;
   useEffect(() => {
     if (!several || held) return;
     const timer = setInterval(() => setTurns((n) => n + 1), TURN_MS);
@@ -65,7 +70,7 @@ function Sign({ server, channel }: { server?: string; channel?: string }) {
   const hold = { onPointerEnter: () => setHeld(true), onPointerLeave: () => setHeld(false), onFocus: () => setHeld(true), onBlur: () => setHeld(false) };
   return (
     <div className="sign" {...hold}>
-      <h1 tabIndex={0} aria-label={`${names.join(", ")} Radio`}>
+      <h1 tabIndex={0} aria-label={`${names.join(", ")} Radio`} className={size}>
         <span className={"turn" + (turns ? " in" : "")} key={turns} aria-hidden="true">{names[turns % names.length]}</span>
         <span className="fixed-word" aria-hidden="true">Radio</span>
       </h1>
@@ -86,12 +91,17 @@ const letterOf = (p: Participant) =>
   (isAnonymousId(p.uid) && /^Anonymous (\d+)$/.exec(p.name)?.[1]) || (p.name.trim()[0] ?? "?").toUpperCase();
 
 /** Who is in the room, as a row of small records. */
-function Crowd({ people, selfId }: { people: Participant[]; selfId: string | null }) {
+function Crowd({ people, selfId, max }: {
+  people: Participant[];
+  selfId: string | null;
+  /** How many there is room for beside the name over the door. */
+  max: number;
+}) {
   if (!people.length) return null;
   const said = people.map((p) => p.name + (p.focused ? "" : ", away")).join("; ");
   return (
     <div className="crowd" role="img" aria-label={`In the room: ${said}`}>
-      {people.slice(0, 6).map((p) => (
+      {people.slice(0, max).map((p) => (
         <span key={p.uid} className={"disc" + (p.focused ? "" : " away")}
           title={p.name + (p.uid === selfId ? " (you)" : p.focused ? "" : ", away")}>
           {isAllowedPhotoUrl(p.photoURL) ? (
@@ -100,7 +110,7 @@ function Crowd({ people, selfId }: { people: Participant[]; selfId: string | nul
           ) : letterOf(p)}
         </span>
       ))}
-      {people.length > 6 && <span className="disc away" title={`${people.length - 6} more`}>+{people.length - 6}</span>}
+      {people.length > max && <span className="disc away" title={`${people.length - max} more`}>+{people.length - max}</span>}
     </div>
   );
 }
@@ -290,10 +300,13 @@ export function Jukebox({ serverId, sessionCode, state, people, selfId, resettin
       </Dialog>
     </>
   );
+  // The name over the door comes first; a long one leaves room for fewer people.
+  const roomy = Math.max(state.serverName?.trim().length ?? 0, state.voiceChannelName?.trim().length ?? 0) <= 11;
+  const faces = phone ? (roomy ? 5 : 2) : roomy ? 6 : 3;
   const marquee = (
     <header className="marquee">
       <Sign server={state.serverName} channel={state.voiceChannelName} />
-      <Crowd people={people} selfId={selfId} />
+      <Crowd people={people} selfId={selfId} max={faces} />
     </header>
   );
 

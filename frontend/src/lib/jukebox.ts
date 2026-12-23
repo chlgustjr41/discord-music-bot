@@ -20,8 +20,10 @@ export function time(seconds: number): string {
 
 /** "42 min", "1 h 5 min": how long a set of songs lasts. */
 export function long(seconds: number): string {
-  if (seconds < 3600) return `${Math.max(1, Math.round(seconds / 60))} min`;
-  return `${Math.floor(seconds / 3600)} h ${Math.round((seconds % 3600) / 60)} min`;
+  // Rounded first, so that it never says "60 min".
+  const minutes = Math.max(1, Math.round(seconds / 60));
+  const [h, min] = [Math.floor(minutes / 60), minutes % 60];
+  return [h && `${h} h`, min && `${min} min`].filter(Boolean).join(" ");
 }
 
 /** "9:27 PM" in the reader's own way of writing the time. */

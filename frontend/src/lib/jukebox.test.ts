@@ -15,7 +15,7 @@ describe("words", () => {
     expect(time(0)).toBe("0:00");
     expect(time(65)).toBe("1:05");
     expect(time(3725)).toMatch(/^1:02:05$|^62:05$/);
-    expect(long(59 * 60)).toMatch(/59 min/);
+    expect([0, 59 * 60, 3599, 3600, 3900, 7199].map(long)).toEqual(["1 min", "59 min", "1 h", "1 h", "1 h 5 min", "2 h"]);
     expect(ago(0, 1000)).toBe("just now");
     expect(ago(0, 12 * 60_000)).toBe("12 min ago");
   });

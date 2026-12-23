@@ -1,0 +1,78 @@
+/* Place 2, the playlists: what the real data needs beyond the mockup, whose
+   own rules are in jukebox.css. Imported after it, by index.css. */
+@layer components {
+.jb {
+  .pl-in { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+  .pl-say { margin: 0 4px 12px; }
+  .ask.pl-ask { grid-template-columns: minmax(0,1fr) auto; column-gap: 24px; }
+  .ask.pl-ask .asked-for { margin-bottom: 4px; }
+  .ask.pl-ask .bar { margin-top: 10px; }
+  .ask.pl-ask .setting label { font: inherit; margin: 0; }
+  .album h3 { overflow-wrap: anywhere; }
+  .opened h2 { padding-bottom: 4px; margin-bottom: -4px; } /* the tails of g and y are not cut off */
+
+  /* nothing is picked yet: the bar says that it is at work */
+  .pl-busy { position: relative; }
+  .pl-busy::after { content: ''; position: absolute; inset: 0 auto 0 0; width: 28%; border-radius: 4px; background: var(--teal); animation: jb-seek 1.8s ease-in-out infinite alternate; }
+
+  /* what was asked for, and whether this is it */
+  .pl-answer { margin: -4px 4px 12px; font-size: 15px; color: var(--soft); display: flex; flex-direction: column; gap: 6px; }
+  .pl-asked { display: flex; align-items: center; gap: 8px 20px; }
+  .pl-asked > p { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+  .pl-asked > div { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+  .pl-asked .btn { padding: 0 12px; color: var(--paper); } .pl-asked .btn.on { color: var(--ink); }
+  .pl-answer .inside { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+  .pl-answer .inside .btn { color: #fff; }
+
+  /* the record */
+  .pl-pair { display: contents; }
+  .record-of dd { overflow-wrap: anywhere; }
+  .steps li > :last-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .steps svg { flex: none; } .steps .pl-warn { color: var(--coral); }
+  .pl-more { color: var(--soft); margin-top: 4px; display: flex; flex-direction: column; gap: 6px; }
+  .pl-more em { color: var(--paper); font-style: normal; }
+  .pl-lines { padding-left: 18px; list-style: disc; } ol.pl-lines { list-style: decimal; }
+  .steps .pl-lines li { display: list-item; padding: 1px 0; font-size: inherit; }
+  .pl-songs { display: flex; flex-direction: column; gap: 8px; overflow-wrap: anywhere; }
+  .pl-songs small { display: block; font-size: 14px; color: var(--soft); }
+  .record-of details { border-top: 1px solid var(--line); padding-top: 4px; }
+  .record-of summary { min-height: 44px; display: flex; align-items: center; font-weight: 600; cursor: pointer; gap: 8px; }
+  .record-of summary::before, .steps summary::after { content: ''; flex: none; width: 7px; height: 7px; border: solid var(--soft); border-width: 0 2px 2px 0; rotate: -45deg; transition: rotate .15s; }
+  .record-of details[open] > summary::before { rotate: 45deg; }
+  .record-of table { width: 100%; border-collapse: collapse; font-size: 15px; text-align: left; }
+  .record-of :is(th, td) { padding: 7px 12px 7px 0; vertical-align: top; font-weight: 400; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+  .record-of thead th { color: var(--soft); } .record-of td { color: var(--soft); }
+  .record-of tr > :last-child { padding-right: 0; text-align: right; white-space: nowrap; } .record-of td:last-child { color: var(--paper); }
+  .record-of tfoot :is(th, td) { font-weight: 600; border: 0; }
+
+  /* a playlist being made */
+  .build .slots { grid-template-rows: repeat(var(--rows, 6), minmax(0, 92px)); }
+  .build .slots.pl-tall { grid-template-rows: none; grid-auto-rows: 72px; grid-auto-flow: row; padding-right: 6px; }
+  .steps summary { cursor: pointer; padding-right: 4px; display: flex; justify-content: space-between; gap: 8px; }
+  .steps summary::after { margin-top: 5px; } .steps details[open] > summary::after { rotate: 45deg; }
+  .steps details p { white-space: pre-line; margin-top: 4px; font-size: 14px; }
+  .pl-thought { margin-top: 10px; font-size: 15px; }
+  .pl-thought > div { max-height: 126px; margin-top: 4px; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; -webkit-mask: linear-gradient(transparent, #000 40px); mask: linear-gradient(transparent, #000 40px); }
+  .pl-thought p { flex: none; white-space: pre-line; overflow-wrap: anywhere; }
+  .pl-short { margin-top: 8px; font-size: 15px; }
+
+  /* the editor */
+  .pl-none { padding: 12px; }
+  .pl-group { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 34px; padding: 4px 6px 0; color: var(--soft); font-size: 15px; font-weight: 600; }
+  .pl-group .btn { color: var(--paper); }
+  .boxin footer .pl-problem { color: var(--coral); font-size: 16px; }
+
+  @media (max-width: 1000px) {
+    .ask.pl-ask .soft { margin-bottom: 0; }
+    .ask.pl-ask > :last-child:not(.btn) { grid-column: 1 / -1; }
+    .ask.pl-ask > .btn:last-child:nth-child(2) { grid-column: auto; } .ask.pl-ask:has(> .btn) > div:first-child { grid-column: auto; }
+    .pl-asked { flex-wrap: wrap; } .pl-asked > p { flex-basis: 100%; } .pl-asked > div { margin-left: 0; }
+    .build .slots, .build .slots.pl-tall { grid-template-rows: none; grid-auto-rows: 62px; padding-right: 0; }
+    .edit .line.wgrip { grid-template-columns: 44px 40px minmax(0,1fr) auto; gap: 8px; }
+    /* On a phone the story comes first: the strips alone say little while they are blank. */
+    .build:not(.done) { display: flex; flex-direction: column; } .build:not(.done) .tale { order: -1; flex: none; overflow: visible; }
+    .build:not(.done) .steps li:not(:nth-last-child(-n+2)) { display: none; }
+  }
+}
+}
+@keyframes jb-seek { from { transform: translateX(-30%); } to { transform: translateX(290%); } }

@@ -32,7 +32,7 @@ vi.mock("../../lib/social", () => ({
 }));
 vi.mock("../../lib/memberAccess", () => ({ safeMembersUrl: () => null, useMemberLogin: () => ({ login: null }) }));
 vi.mock("../../hooks/useCatalog", () => ({ useCatalogStatus: () => null, useCatalogTracks: () => ({ tracks: undefined, problem: null }) }));
-vi.mock("../../hooks/useSongMap", () => ({ useSongMap: () => undefined, useTopPlays: () => [] }));
+vi.mock("../../hooks/useSongMap", () => ({ useSongMap: () => ({ map: undefined, problem: null }), useTopPlays: () => [] }));
 
 import { useSession } from "./session";
 

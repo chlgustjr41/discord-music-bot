@@ -58,7 +58,7 @@ export function Members({ what, children }: { what: string; children: (access: M
     return (
       <div className="empty" style={{ padding: "20px 4px" }}>
         <h3>For members of this server</h3>
-        <p>{PROBLEMS[problem]} You can sign out of Discord in The room.</p>
+        <p>{PROBLEMS[problem]} You can sign out of Discord in The room, under Here now.</p>
       </div>
     );
   }

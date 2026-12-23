@@ -457,7 +457,8 @@ html.jb-open, html.jb-open body { height: 100%; overflow: hidden; }
     .sign .whole dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 4px 12px; margin: 0; }
     .sign .whole dt { color: var(--soft); font-size: 15px; }
     .sign .whole dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
-    .phone .sign h1 { font-size: 31px; }
+    .sign h1.longer { font-size: 31px; } .sign h1.longest { font-size: 25px; }
+    .phone .sign h1 { font-size: 31px; } .phone .sign h1.longer { font-size: 27px; } .phone .sign h1.longest { font-size: 23px; }
   }
 }
 @keyframes jb-name { from { opacity: 0; translate: 0 .3em; } }

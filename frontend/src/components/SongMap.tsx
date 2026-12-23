@@ -35,8 +35,9 @@ const count = (n: number, one: string) => `${n.toLocaleString("en-US")} ${n === 
 /** Every described song as a dot, similar ones side by side: search it, see
  *  what this server plays on it, point at a dot to read about the song. */
 export function SongMap({ access, tracks, playingUrl }: Props) {
-  const map = useSongMap(access);
-  const history = useTopPlays(access.serverId);
+  const { map, problem } = useSongMap(access);
+  const plays100 = useTopPlays(access.serverId);
+  const history = useMemo(() => plays100 ?? [], [plays100]);
   const [search, setSearch] = useState("");
   const [ours, setOurs] = useState(false);
   // By track, not by position: a new map renumbers the songs.
@@ -56,7 +57,7 @@ export function SongMap({ access, tracks, playingUrl }: Props) {
     return { matches: [...plays.keys()], related: predictSongs(songs, plays).slice(0, 20) };
   }, [songs, asked, ours, plays]);
 
-  if (map === undefined) {
+  if (map === undefined && !problem) {
     return <p className="text-muted-foreground">Loading the map…</p>;
   }
   if (songs.length === 0) {

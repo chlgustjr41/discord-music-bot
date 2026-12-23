@@ -5,6 +5,8 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "./components/jukebox/jukebox.css";
+@import "./components/jukebox/playlists.css";
+@import "./components/jukebox/room.css";
 
 @custom-variant dark (&:is(.dark *));
 

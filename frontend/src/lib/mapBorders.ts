@@ -82,6 +82,27 @@ export function land(spots: readonly Spot[], regions: number, size = 1000): Land
       const at = corners.map(([x, y]) => y * n + x);
       const owners = [...new Set(at.map((k) => own[k]))];
       if (owners.length < 2) continue;
+      if (owners.length > 2) {
+        // Three areas meet in here. Each border comes in through a side of
+        // the cell and ends where they meet, instead of running on past it.
+        const cuts: [number, number][] = [];
+        for (let e = 0; e < 4; e++) {
+          const next = (e + 1) % 4;
+          const [p, q] = [own[at[e]], own[at[next]]];
+          if (p === q) continue;
+          const [from, to] = [at[e], at[next]].map((k) => level(p, k) - level(q, k));
+          const t = from === to ? 0.5 : from / (from - to);
+          cuts.push([
+            (corners[e][0] + (corners[next][0] - corners[e][0]) * t) * step,
+            (corners[e][1] + (corners[next][1] - corners[e][1]) * t) * step,
+          ]);
+          pairs.add(`${Math.min(p, q)}-${Math.max(p, q)}`);
+        }
+        const x = cuts.reduce((sum, c) => sum + c[0], 0) / cuts.length;
+        const y = cuts.reduce((sum, c) => sum + c[1], 0) / cuts.length;
+        for (const [fromX, fromY] of cuts) lines.push([fromX, fromY, x, y]);
+        continue;
+      }
       for (let p = 0; p < owners.length; p++) {
         for (let q = p + 1; q < owners.length; q++) {
           const a = Math.min(owners[p], owners[q]);

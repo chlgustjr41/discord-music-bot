@@ -201,6 +201,8 @@ export function Songs({ query, setQuery, phone, cols }: {
             <Members what="every song the bot knows">
               {() => (jb.problem ? <p role="status">{PROBLEMS[jb.problem]}</p> : jb.mapReady ? <h3>No songs yet</h3> : <h3>Loading the songs</h3>)}
             </Members>
+          ) : !jb.playsReady ? (
+            <h3>Loading what was played</h3>
           ) : (
             <>
               <h3>No songs played yet</h3>

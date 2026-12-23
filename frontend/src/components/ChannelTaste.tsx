@@ -72,7 +72,7 @@ function Facts({ facts }: { facts: Fact[] }) {
 
 function CatalogTaste({ access, history, busy, onAdd }: CatalogTasteProps & { access: MemberAccess }) {
   const { tracks, problem } = useCatalogTracks(access, 0);
-  const map = useSongMap(access);
+  const { map } = useSongMap(access);
   const id = useId();
   const songs = useMemo(() => (map && tracks ? joinSongs(map.places, tracks) : []), [map, tracks]);
   const plays = useMemo(() => playsOf(songs, history), [songs, history]);
