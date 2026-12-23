@@ -84,7 +84,7 @@ vi.mock("../../lib/social", () => ({
     fake.watchers.forEach((f) => f());
   },
 }));
-vi.mock("../jukebox/useOnline", () => ({ 
+vi.mock("../jukebox/useOnline", () => ({
   useOnline: (q: string) => {
     fake.asked = q;
     return q ? fake.online : { status: "idle", results: [] };
