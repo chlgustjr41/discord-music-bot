@@ -357,7 +357,7 @@ html.jb-open, html.jb-open body { height: 100%; overflow: hidden; }
   /* ── a smaller desktop ─────────────────────────────────────────────── */
   @media (max-width: 1240px) {
     & { --side: 330px; --gap: 16px; --pad: 14px; }
-    .marquee, .top { height: 46px; margin-bottom: 10px; } .marquee h1 { font-size: 32px; }
+    .marquee, .top { height: 46px; margin-bottom: 10px; }
     .tab { padding: 0 11px; font-size: 17px; } .top { gap: 8px; } .top .field { width: auto; flex: 1; }
     .top .ai .txt { display: none; } .top .ai { width: 44px; padding: 0; }
     .lit-well { border-radius: 165px 165px 14px 14px; padding: 10px 12px 8px; } .platter { height: 160px; margin: 0 -12px; } .platter .big { width: 226px; height: 226px; margin-left: -113px; }
@@ -378,7 +378,7 @@ html.jb-open, html.jb-open body { height: 100%; overflow: hidden; }
 
   /* ── the phone ─────────────────────────────────────────────────────── */
   .phone { height: 100dvh; display: flex; flex-direction: column; }
-  .phone .marquee { height: auto; margin: 0; padding: 10px 16px 4px; } .phone .marquee h1 { font-size: 31px; }
+  .phone .marquee { height: auto; margin: 0; padding: 10px 16px 4px; }
   .phone .find { display: flex; gap: 8px; padding: 6px 16px 10px; } .phone .find .field { flex: 1; } .phone .find .ai { width: 48px; padding: 0; min-height: 44px; } .phone .find .ai .txt { display: none; }
   .phone .place { flex: 1; } .phone .panel { border-radius: 14px 14px 0 0; padding: 12px 12px 0; }
   .phone .racks { overflow-x: auto; scrollbar-width: none; margin: -4px -12px 6px; padding: 0 0 0 8px; height: 46px; flex: none; gap: 2px; } .phone .rack { height: 44px; padding: 0 6px; flex: none; font-size: 15px; } .phone .rack:first-child { margin-left: 0; }
@@ -447,18 +447,26 @@ html.jb-open, html.jb-open body { height: 100%; overflow: hidden; }
 @layer components {
   .jb {
     /* The name over the door: "‹server› Radio", turning to "‹voice channel› Radio". */
-    .sign { position: relative; min-width: 0; flex: 1; }
+    .sign { position: relative; z-index: 30; min-width: 0; flex: 1; container-type: inline-size; }
+    /* As large as the name and "Radio" (2.6em, with the space between) have room for. */
+    .sign h1 { --most: 40px; --least: 28px; font-size: clamp(var(--least), (100cqi - 10px) / (var(--ems) + 2.6), var(--most)); }
+    @media (max-width: 1240px) { .sign h1 { --most: 32px; --least: 24px; } }
     .sign h1 { display: flex; align-items: baseline; gap: .28em; white-space: nowrap; }
+    .sign h1 .name { min-width: 0; display: flex; }
     .sign h1 .turn { min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0 .1em 0 2px; margin-right: -.1em; }
     .sign h1 .turn.in { animation: jb-name .5s ease both; }
-    .sign h1 .fixed-word { flex: none; }
+    /* "Radio" tips a little under the pointer: pressed, the whole page turns over. */
+    .sign h1 .radio { flex: none; font: inherit; padding: 3px 0; margin: -3px 0; border-radius: 6px; transition: transform .25s ease, color .25s ease; }
+    .sign h1 .radio:hover { transform: perspective(240px) rotateY(-24deg); color: var(--lavender); }
+    .logo { flex: none; display: grid; place-items: center; width: 44px; height: 44px; margin: 0 -6px 0 -4px; border-radius: 10px; }
+    .logo img { display: block; transition: scale .2s ease; } .logo:hover img { scale: 1.06; }
     .sign .whole { position: absolute; left: 0; top: calc(100% + 4px); z-index: 30; min-width: 220px; max-width: min(420px, 86vw); padding: 10px 14px; border-radius: 8px; background: var(--card); border: 1px solid var(--rail); box-shadow: 0 10px 30px #0009; display: none; }
-    .sign:hover .whole, .sign:focus-within .whole { display: block; }
+    .sign:has(.name:hover, .name:focus) .whole, .sign .whole:hover { display: block; }
     .sign .whole dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 4px 12px; margin: 0; }
     .sign .whole dt { color: var(--soft); font-size: 15px; }
     .sign .whole dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
-    .sign h1.longer { font-size: 31px; } .sign h1.longest { font-size: 25px; }
-    .phone .sign h1 { font-size: 31px; } .phone .sign h1.longer { font-size: 27px; } .phone .sign h1.longest { font-size: 23px; }
+    .phone .sign h1 { --most: 31px; --least: 23px; }
+    .phone .marquee { min-height: 54px; }
   }
 }
 @keyframes jb-name { from { opacity: 0; translate: 0 .3em; } }

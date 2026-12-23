@@ -5,6 +5,7 @@ import { db } from "../firebase";
 import { useServerState } from "../hooks/useServerState";
 import { useActivityToasts } from "../hooks/useActivityToasts.js";
 import { useAuth } from "../hooks/useAuth";
+import { useDesign } from "../hooks/useDesign";
 import { usePresence } from "../hooks/usePresence";
 import { Jukebox } from "./jukebox/Jukebox";
 import { TITLE } from "./jukebox/parts";
@@ -25,9 +26,10 @@ export function Dashboard() {
 function DashboardView({ sessionCode }: { sessionCode: string | undefined }) {
   const { serverId, state, error, loading, sessionExpired } = useServerState(sessionCode);
   const navigate = useNavigate();
-  // Others' changes are noted for the room's "What happened"; this page
-  // says its own in the toast under the queue, so no pop-ups here.
-  const log = useActivityToasts(state, true);
+  const { Original, turn, warm } = useDesign();
+  // Others' changes are noted for the room's "What happened"; the new design
+  // says its own in the toast under the queue, so no pop-ups there.
+  const log = useActivityToasts(state, !Original);
   const { user } = useAuth();
   const [exiting, setExiting] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -83,7 +85,7 @@ function DashboardView({ sessionCode }: { sessionCode: string | undefined }) {
     }
   }, [sessionExpired, navigate]);
 
-  if (loading) {
+  if (loading || Original === undefined) {
     return (
       <div className="jb">
         <div className="over" role="status">
@@ -117,19 +119,21 @@ function DashboardView({ sessionCode }: { sessionCode: string | undefined }) {
     );
   }
 
+  const session = {
+    serverId,
+    sessionCode: sessionCode ?? state.sessionCode ?? "",
+    state,
+    people: participants,
+    selfId: selfId ?? null,
+    resetting,
+    log,
+    onReset: handleReset,
+    onEnd: handleExit,
+  };
+  if (Original) return <Original {...session} exiting={exiting} onTurn={() => void turn()} />;
   return (
     <div className="jb">
-      <Jukebox
-        serverId={serverId}
-        sessionCode={sessionCode ?? state.sessionCode ?? ""}
-        state={state}
-        people={participants}
-        selfId={selfId ?? null}
-        resetting={resetting}
-        log={log}
-        onReset={handleReset}
-        onEnd={handleExit}
-      />
+      <Jukebox {...session} onTurn={turn} onNearTurn={warm} />
     </div>
   );
 }

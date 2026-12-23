@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { Link } from "react-router-dom";
 import { ChevronDown, Disc3, ListMusic, Map as MapIcon, Music, Search, SkipForward, Users, X, type LucideIcon } from "lucide-react";
 import { useAiBuild } from "../../hooks/useAiBuild";
 import { isFinished } from "../../lib/aiBuild";
@@ -11,7 +12,7 @@ import { typing, useMedia } from "./feel";
 import { Dialog } from "./kit";
 import { Listen } from "./Listen";
 import { MapPlace } from "./MapPlace";
-import { TITLE } from "./parts";
+import { HOUSE } from "./parts";
 import { PlaylistEdit } from "./PlaylistEdit";
 import { Playlists } from "./Playlists";
 import { Before, Queue, Toast } from "./QueuePane";
@@ -42,45 +43,64 @@ export interface JukeboxProps {
   log: LogEntry[];
   onReset: () => void;
   onEnd: () => void;
+  /** Turn over to the original design; rejects when it could not be loaded. */
+  onTurn: () => Promise<void>;
+  /** The pointer is on the way there: a moment to load it ahead of the press. */
+  onNearTurn: () => void;
 }
 
 const TURN_MS = 7000;
-/** Longer than this, a name is set smaller. */
-const LONG_NAME = 16;
+/** About how wide a name is in the sign's lettering, in ems; Korean, Japanese
+ *  and Chinese characters take more than twice the room of a Latin letter. */
+const emsOf = (name: string) => [...name].reduce((sum, c) => sum + (c >= "\u2e80" ? 1 : 0.39), 0);
 
 /**
  * The name over the door: "‹server› Radio", turning every few seconds to
- * "‹voice channel› Radio" and back. Pointing at it (or focusing it) holds it
- * still and shows both names in full.
+ * "‹voice channel› Radio" and back. Pointing at the name (or focusing it)
+ * holds it still and shows both in full. "Radio" itself turns the whole
+ * dashboard over to its original design.
  */
-function Sign({ server, channel }: { server?: string; channel?: string }) {
+function Sign({ server, channel, onTurn, onNearTurn }: {
+  server?: string;
+  channel?: string;
+  onTurn: () => void;
+  onNearTurn: () => void;
+}) {
   const names = [server, channel].map((n) => n?.trim() ?? "").filter(Boolean);
   const [turns, setTurns] = useState(0);
   const [held, setHeld] = useState(false);
   const several = names.length > 1;
   // Sized for the longer of the two, so the sign does not change as it turns.
-  const longest = Math.max(0, ...names.map((n) => n.length));
-  const size = longest > 22 ? "longest" : longest > LONG_NAME ? "longer" : undefined;
+  const ems = Math.max(emsOf(HOUSE), ...names.map(emsOf));
   useEffect(() => {
     if (!several || held) return;
     const timer = setInterval(() => setTurns((n) => n + 1), TURN_MS);
     return () => clearInterval(timer);
   }, [several, held]);
-  if (!names.length) return <div className="sign"><h1 className="cut">{TITLE}</h1></div>;
   const hold = { onPointerEnter: () => setHeld(true), onPointerLeave: () => setHeld(false), onFocus: () => setHeld(true), onBlur: () => setHeld(false) };
   return (
-    <div className="sign" {...hold}>
-      <h1 tabIndex={0} aria-label={`${names.join(", ")} Radio`} className={size}>
-        <span className={"turn" + (turns ? " in" : "")} key={turns} aria-hidden="true">{names[turns % names.length]}</span>
-        <span className="fixed-word" aria-hidden="true">Radio</span>
+    <div className="sign">
+      <h1 style={{ "--ems": ems } as CSSProperties}>
+        {names.length ? (
+          <span className="name" tabIndex={0} {...hold}>
+            <span className="sr">{names.join(", ")}</span>
+            <span className={"turn" + (turns ? " in" : "")} key={turns} aria-hidden="true">{names[turns % names.length]}</span>
+          </span>
+        ) : HOUSE}{" "}
+        <button type="button" className="radio" data-turn-over title="Turn over to the original design"
+          onPointerEnter={onNearTurn} onFocus={onNearTurn} onClick={onTurn}>
+          Radio
+        </button>
       </h1>
-      <div className="whole" role="tooltip">
-        <dl>
-          {server?.trim() && (<><dt>Server</dt><dd>{server.trim()}</dd></>)}
-          <dt>Voice channel</dt>
-          <dd>{channel?.trim() || "Not connected"}</dd>
-        </dl>
-      </div>
+      {names.length > 0 && (
+        <div className="whole" role="tooltip">
+          <dl>
+            {server?.trim() && (<><dt>Server</dt><dd>{server.trim()}</dd></>)}
+            <dt>Voice channel</dt>
+            <dd>{channel?.trim() || "Not connected"}</dd>
+          </dl>
+        </div>
+      )}
     </div>
   );
 }
@@ -99,9 +119,11 @@ function Crowd({ people, selfId, max }: {
 }) {
   if (!people.length) return null;
   const said = people.map((p) => p.name + (p.focused ? "" : ", away")).join("; ");
+  // "+1" would take the room of the one person it stands for.
+  const shown = people.length > max + 1 ? max : people.length;
   return (
     <div className="crowd" role="img" aria-label={`In the room: ${said}`}>
-      {people.slice(0, max).map((p) => (
+      {people.slice(0, shown).map((p) => (
         <span key={p.uid} className={"disc" + (p.focused ? "" : " away")}
           title={p.name + (p.uid === selfId ? " (you)" : p.focused ? "" : ", away")}>
           {isAllowedPhotoUrl(p.photoURL) ? (
@@ -110,7 +132,7 @@ function Crowd({ people, selfId, max }: {
           ) : letterOf(p)}
         </span>
       ))}
-      {people.length > max && <span className="disc away" title={`${people.length - max} more`}>+{people.length - max}</span>}
+      {people.length > shown && <span className="disc away" title={`${people.length - shown} more`}>+{people.length - shown}</span>}
     </div>
   );
 }
@@ -156,7 +178,7 @@ function Dock({ onOpen }: { onOpen: () => void }) {
 }
 
 /** The whole dashboard: the player and queue on one side, the places on the other. */
-export function Jukebox({ serverId, sessionCode, state, people, selfId, resetting, log, onReset, onEnd }: JukeboxProps) {
+export function Jukebox({ serverId, sessionCode, state, people, selfId, resetting, log, onReset, onEnd, onTurn, onNearTurn }: JukeboxProps) {
   const phone = useMedia("(max-width: 1000px)");
   const mid = useMedia("(max-width: 1240px)");
   const cols = mid ? 2 : 3;
@@ -301,11 +323,15 @@ export function Jukebox({ serverId, sessionCode, state, people, selfId, resettin
     </>
   );
   // The name over the door comes first; a long one leaves room for fewer people.
-  const roomy = Math.max(state.serverName?.trim().length ?? 0, state.voiceChannelName?.trim().length ?? 0) <= 11;
-  const faces = phone ? (roomy ? 5 : 2) : roomy ? 6 : 3;
+  const roomy = Math.max(state.serverName?.trim().length ?? 0, state.voiceChannelName?.trim().length ?? 0) <= 8;
+  const faces = !phone && !mid && roomy ? 4 : 2;
   const marquee = (
     <header className="marquee">
-      <Sign server={state.serverName} channel={state.voiceChannelName} />
+      <Link to="/" className="logo" aria-label="Jacky Music home page" title="Jacky Music home page">
+        <img src="/favicon.svg" alt="" width={36} height={36} />
+      </Link>
+      <Sign server={state.serverName} channel={state.voiceChannelName} onNearTurn={onNearTurn}
+        onTurn={() => void onTurn().catch(() => jb.say("The original design could not be loaded. Refresh the page and try again."))} />
       <Crowd people={people} selfId={selfId} max={faces} />
     </header>
   );

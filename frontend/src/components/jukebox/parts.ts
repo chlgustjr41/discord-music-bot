@@ -4,7 +4,8 @@ import type { MenuItem } from "./kit";
 import type { Item, Jukebox, Song } from "./session";
 
 /** The name over the door when the server's own is not known. */
-export const TITLE = "Jacky Radio";
+export const HOUSE = "Jacky";
+export const TITLE = `${HOUSE} Radio`;
 
 /** A list of songs under one name: a row of the racks, a playlist, an answer. */
 export interface Rack {

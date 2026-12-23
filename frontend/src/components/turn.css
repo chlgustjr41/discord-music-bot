@@ -1,0 +1,18 @@
+/* Turning the dashboard over to its other design (hooks/useDesign.ts). The
+   browser has a picture of each side; one turns edge-on, then the other turns
+   to face you. The two curves meet at the same speed, so it reads as one turn. */
+html[data-turn] { --turn: -90deg; }
+html[data-turn="new"] { --turn: 90deg; }
+html[data-turn]::view-transition { background: #07080b; }
+html[data-turn]::view-transition-old(root),
+html[data-turn]::view-transition-new(root) { mix-blend-mode: normal; transform-origin: 50% 50%; }
+html[data-turn]::view-transition-old(root) { animation: turn-away .42s cubic-bezier(.5,0,.8,.6) both; }
+html[data-turn]::view-transition-new(root) { animation: turn-to-face .42s .42s cubic-bezier(.2,.4,.5,1) both; }
+@keyframes turn-away {
+  from { transform: perspective(220vmax) translateZ(0) rotateY(0deg); opacity: 1; }
+  to { transform: perspective(220vmax) translateZ(-24vmax) rotateY(var(--turn)); opacity: .45; }
+}
+@keyframes turn-to-face {
+  from { transform: perspective(220vmax) translateZ(-24vmax) rotateY(calc(var(--turn) * -1)); opacity: .45; }
+  to { transform: perspective(220vmax) translateZ(0) rotateY(0deg); opacity: 1; }
+}
