@@ -19,6 +19,10 @@ from jacky.state.untrusted import as_seek_seconds, as_volume, shape
 
 log = logging.getLogger("jacky.listener")
 
+#: How many songs a search from the dashboard brings back. It shows a few at a
+#: time; a page of YouTube results holds about twenty.
+SEARCH_RESULTS = 25
+
 
 class ServerDocListener:
     def __init__(self, bot, repo, service, server_id: str) -> None:
@@ -248,7 +252,7 @@ class ServerDocListener:
         FUTURE #4 semantics:
         - playlist URL      -> the URL's own video first, then the playlist
         - single-video URL  -> that video, then similar tracks (title search)
-        - text              -> top 10 search results
+        - text              -> top SEARCH_RESULTS search results
         """
         try:
             result = await self.service.resolve(query)
@@ -260,7 +264,7 @@ class ServerDocListener:
                 source = [result.first]
                 source += await self._similar_tracks(result.first)
             else:
-                source = result.tracks[:10]
+                source = result.tracks[:SEARCH_RESULTS]
             tracks = []
             for t in source:
                 td = to_track_data(t)

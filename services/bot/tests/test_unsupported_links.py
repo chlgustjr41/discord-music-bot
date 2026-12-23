@@ -17,7 +17,7 @@ import pytest
 
 from jacky.api.voice_actions import Action
 from jacky.audio.models import UNSUPPORTED_LINK_MESSAGE, LoadResult, is_url, supported_url
-from jacky.state.listener import ServerDocListener
+from jacky.state.listener import SEARCH_RESULTS, ServerDocListener
 from tests.conftest import FakeVoice
 
 BAD = "http://192.168.1.1/admin"
@@ -78,6 +78,24 @@ async def test_dashboard_search_for_an_unsupported_link_finds_nothing(
     state = await service.repo.get_state(sid)
     # The dashboard waits on searchQuery clearing — it must not hang.
     assert state["searchResults"] == [] and state["searchQuery"] is None
+
+
+async def test_dashboard_search_brings_more_than_one_page_but_not_everything(
+    listener, service, sid
+):
+    service.node.load_results["ytsearch:rain"] = LoadResult(kind="search", tracks=[
+        {"encoded": str(i), "info": {
+            "identifier": f"id{i}", "title": f"Rain {i}", "author": "A",
+            "uri": f"https://www.youtube.com/watch?v=id{i}", "length": 1000,
+        }}
+        for i in range(SEARCH_RESULTS + 5)
+    ])
+    await listener._handle_changes({}, {"searchQuery": "rain"})
+
+    found = (await service.repo.get_state(sid))["searchResults"]
+    # The dashboard shows a few, then more: ten would leave it nothing to show.
+    assert SEARCH_RESULTS > 10
+    assert [t["title"] for t in found] == [f"Rain {i}" for i in range(SEARCH_RESULTS)]
 
 
 async def test_dashboard_search_with_a_non_string_query_does_not_raise(
