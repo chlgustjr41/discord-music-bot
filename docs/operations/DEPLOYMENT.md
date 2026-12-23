@@ -7,51 +7,58 @@ connection the stack makes is outbound.
 
 ## Development workflow
 
-`main` is the only long-lived branch and it is protected: nothing is pushed
-to it directly.
+`master` is the only long-lived branch.
 
-1. Branch from `main`, commit, push the branch.
-2. Open a pull request into `main`. CI (`.github/workflows/ci.yml`) runs on
-   it: Python lint and tests, compose validation, image builds, the
-   dashboard's type-check and unit tests, and `firestore.rules` against the
-   emulator. The Integration workflow also runs when `services/` or
-   `deploy/` change.
-3. Merge when the checks are green.
+1. Branch from `master`, commit, push the branch.
+2. Merge into `master`, through a pull request or directly. These run on
+   every pull request and on every push to `master`:
+   - **CI** (`.github/workflows/ci.yml`): Python lint and tests, compose
+     validation, image builds, the dashboard's type-check and unit tests,
+     and `firestore.rules` against the emulator.
+   - **Integration** (`integration.yml`), when `services/` or `deploy/`
+     changed: boots the audio stack and the guardian together.
+3. Deploy once the checks are green.
 
-What happens after a merge depends on what the pull request touched:
+Branches named `ci/…` run both on every push, to try a change to the checks
+themselves.
 
-| Changed | Deployed by | How |
-|---|---|---|
-| `frontend/`, `firestore.rules`, `firebase.json`, `.firebaserc` | GitHub Actions, automatically | `.github/workflows/deploy-firebase.yml` builds the dashboard and runs `firebase deploy --only hosting,firestore:rules` |
-| `services/`, `deploy/` | You, on the NAS | `make deploy` (pulls `main`, rebuilds, restarts). No runner can reach the NAS — it accepts no inbound connections |
+| Changed | Deploy |
+|---|---|
+| `frontend/`, `firestore.rules`, `firebase.json`, `.firebaserc` | By hand: `npm run build` in `frontend/`, then `firebase deploy --only hosting,firestore:rules`. Or automatically, once turned on (below) |
+| `services/`, `deploy/` | On the NAS: `make deploy` (pulls `master`, rebuilds, restarts). No runner can reach the NAS — it accepts no inbound connections |
 
-A change that needs both (a new dashboard feature with new bot behaviour)
-is deployed in two halves: Firebase goes out on merge, the bot when
-`make deploy` is run. Merge such changes when you are ready to run it.
+### Automatic website deploys
 
-The Firebase deploy can also be started by hand from the Actions tab
-("Deploy Firebase" → Run workflow), for a re-deploy with nothing changed.
+`.github/workflows/deploy-firebase.yml` can publish the dashboard and the
+rules whenever a change to them lands on `master`. It is **off**, and shows
+as skipped, until all of this is set in the repository's settings on GitHub:
 
-### Repository settings this relies on
+1. **Environment `production`**, limited to the `master` branch, with two
+   secrets:
+   - `FRONTEND_ENV` — the full contents of `frontend/.env` (the `VITE_*`
+     build settings).
+   - `FIREBASE_SERVICE_ACCOUNT` — the JSON key of a service account used
+     only for deploys, with the roles Firebase Hosting Admin, Firebase Rules
+     Admin and Service Usage Consumer on the Firebase project. It is NOT the
+     bot's service account (see Secrets below), which must never leave the
+     host.
+2. **Repository variable `FIREBASE_AUTO_DEPLOY`** = `true` — last, because
+   it is the switch.
 
-These live in GitHub's settings, not in the repo:
+Once on, a change that needs both halves (a dashboard feature with new bot
+behaviour) goes out in two steps: the site on merge, the bot when
+`make deploy` is run. It can also be started by hand from the Actions tab
+("Deploy Firebase" → Run workflow).
 
-- **Default branch** `main`.
-- **Branch ruleset on `main`**: require a pull request before merging;
-  require the status checks `lint`, `test (bot)`, `test (guardian)`,
-  `test (token-minter)`, `compose-validate`, `docker-build (bot)`,
-  `docker-build (guardian)`, `docker-build (lavalink)`,
-  `docker-build (token-minter)`, `frontend` and `firestore-rules`; block
-  force pushes and deletion.
-- **Environment `production`**, limited to the `main` branch, holding two
-  secrets:
-  - `FRONTEND_ENV` — the full contents of `frontend/.env` (the `VITE_*`
-    build settings).
-  - `FIREBASE_SERVICE_ACCOUNT` — the JSON key of a service account used
-    only for deploys, with the roles Firebase Hosting Admin, Firebase Rules
-    Admin and Service Usage Consumer on the Firebase project. It is NOT the
-    bot's service account (see Secrets below), which must never leave the
-    host.
+### Optional: protect `master`
+
+A branch ruleset can require a pull request and green checks before anything
+reaches `master`. The checks to require: `lint`, `test (bot)`,
+`test (guardian)`, `test (token-minter)`, `compose-validate`,
+`docker-build (bot)`, `docker-build (guardian)`, `docker-build (lavalink)`,
+`docker-build (token-minter)`, `frontend` and `firestore-rules`. Not
+Integration: it does not run for every change, and a required check that
+never runs blocks the merge.
 
 ## Target host: home NAS (UGREEN DXP2800)
 

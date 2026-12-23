@@ -1,16 +1,20 @@
 name: Deploy Firebase
 
 # Publishes the web dashboard (Firebase Hosting) and firestore.rules whenever
-# a change to either lands on main — which, main being protected, means
-# whenever a pull request that touched them is merged. Nothing else deploys
-# from here: the bot stack runs on the home NAS and is updated there
-# (`make deploy`), because nothing on the internet can reach it.
+# a change to either lands on master. Nothing else deploys from here: the bot
+# stack runs on the home NAS and is updated there (`make deploy`), because
+# nothing on the internet can reach it.
+#
+# OFF until the repository variable FIREBASE_AUTO_DEPLOY is set to "true":
+# without the two secrets below there is nothing to deploy with. While it is
+# off, a push shows this workflow as skipped. How to turn it on:
+# docs/operations/DEPLOYMENT.md, "Automatic website deploys".
 #
 # The workflow file itself is deliberately NOT in the path list: editing how
-# deploys work must not, by itself, publish whatever main happens to hold.
+# deploys work must not, by itself, publish whatever master happens to hold.
 on:
   push:
-    branches: [main]
+    branches: [master]
     paths:
       - "frontend/**"
       - "firestore.rules"
@@ -31,19 +35,41 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  # The rules go live together with the site, so they pass their tests first.
+  rules:
+    if: vars.FIREBASE_AUTO_DEPLOY == 'true'
     runs-on: ubuntu-latest
-    # The two secrets live in this environment, which is restricted to main
+    defaults:
+      run:
+        working-directory: firestore-tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: firestore-tests/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: npm ci
+      - run: npm test
+
+  deploy:
+    needs: rules
+    runs-on: ubuntu-latest
+    # The two secrets live in this environment, which is restricted to master
     # in the repository settings — so a workflow edited on some other branch
     # cannot read them.
     environment: production
     steps:
-      # Manual runs can be started from any branch in the UI; only main may
+      # Manual runs can be started from any branch in the UI; only master may
       # publish.
-      - name: Only main deploys
-        if: github.ref != 'refs/heads/main'
+      - name: Only master deploys
+        if: github.ref != 'refs/heads/master'
         run: |
-          echo "::error::Deploys run from main only (this is ${GITHUB_REF})."
+          echo "::error::Deploys run from master only (this is ${GITHUB_REF})."
           exit 1
 
       - uses: actions/checkout@v4
@@ -77,8 +103,8 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      # The same gate a pull request passes, repeated here: what is about to
-      # be published is this exact commit, not the one CI saw before a merge.
+      # CI runs the same tests, but beside this workflow, not before it: a
+      # deploy must not go out while they are still failing over there.
       - name: Test
         working-directory: frontend
         run: npx vitest run

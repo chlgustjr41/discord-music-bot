@@ -38,7 +38,7 @@ lock: ## Re-resolve the pinned Python packages (changes files only; review, test
 	./scripts/lock-deps.sh
 
 deploy: ## Production deploy (run on the host)
-	git pull origin main && $(COMPOSE) up -d --build
+	git pull origin master && $(COMPOSE) up -d --build
 
 reauth: ## YouTube OAuth device flow for the v2 stack (playbook F2)
 	./scripts/reauth-v2.sh

@@ -141,12 +141,11 @@ npx tsc -b && npx vitest run
 cd firestore-tests && npm install && npm test
 ```
 
-CI runs ruff, pytest and image builds on every PR and every push to
-`master`. The dashboard's tests and the rules tests are **not** in CI yet:
-run them before deploying either. PRs that touch the services also get a
-compose-based integration smoke (Lavalink boot, synthetic + real token
-injection, guardian boot). A daily scheduled run doubles as the live
-YouTube mint canary.
+On every PR and every push to `master`, CI runs ruff, pytest, the image
+builds, the dashboard's type-check and tests, and the Firestore rules tests.
+Changes to `services/` or `deploy/` also get the Integration workflow, which
+boots the audio stack and the guardian together (Lavalink start, token
+injection, what the guardian may ask of Docker). Neither needs YouTube.
 
 ## Repository Structure
 

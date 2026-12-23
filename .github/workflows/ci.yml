@@ -1,12 +1,11 @@
 name: CI
 
-# Every pull request, and every commit that lands on main. main is protected:
-# changes reach it only through a pull request whose checks below are green
-# (docs/operations/DEPLOYMENT.md, "Development workflow").
+# Every pull request and every push to master. Branches named ci/… run too, so
+# that a change to the checks themselves can be tried before it is merged.
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [master, "ci/**"]
 
 # Least privilege for the workflow token: every job only reads the repo.
 permissions:
