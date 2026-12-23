@@ -94,6 +94,21 @@ export function shuffled<T>(list: readonly T[], random: () => number = Math.rand
 }
 
 /**
+ * The queue as it is now, put back in the order it had. For undoing a new
+ * order: a song that has started or was removed since is not brought back,
+ * and one that somebody added since keeps its place at the end.
+ */
+export function reordered<T extends { url: string }>(before: readonly T[], now: readonly T[]): T[] {
+  const left = [...now];
+  const back: T[] = [];
+  for (const { url } of before) {
+    const i = left.findIndex((t) => t.url === url);
+    if (i >= 0) back.push(...left.splice(i, 1));
+  }
+  return [...back, ...left];
+}
+
+/**
  * The queue without the songs that an Undo takes back: for each one, its
  * last occurrence with that link is removed. Songs that have gone already
  * (played, or removed by someone else) are left alone.

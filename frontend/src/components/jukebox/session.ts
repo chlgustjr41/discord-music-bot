@@ -7,7 +7,7 @@ import { db } from "../../firebase";
 import { useCatalogStatus, useCatalogTracks } from "../../hooks/useCatalog";
 import { useSongMap, useTopPlays } from "../../hooks/useSongMap";
 import { getIdentityName, useIdentity } from "../../lib/identity";
-import { cap, elapsedOf, hash, many, moved, queueKeys, shuffled, without } from "../../lib/jukebox";
+import { cap, elapsedOf, hash, many, moved, queueKeys, reordered, shuffled, without } from "../../lib/jukebox";
 import { land as landOf, tones as tonesOf, type Land } from "../../lib/mapBorders";
 import { safeMembersUrl, useMemberLogin, type MemberAccess, type MemberProblem } from "../../lib/memberAccess";
 import { addTracksToQueue, bumpMemberStat } from "../../lib/social";
@@ -299,6 +299,9 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
     const snap = await getDoc(ref);
     return snap.exists() ? ((snap.data().queue as Track[] | undefined) ?? []) : [];
   };
+  /** Undoes a new order, with the queue as it is by then. */
+  const putBack = async (before: Track[]) =>
+    updateDoc(ref, { queue: reordered(before, await liveQueue()) });
   const queue = state.queue ?? [];
   const at = (key: string) => keys.indexOf(key);
 
@@ -347,7 +350,10 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
     if (!next.length) return;
     attempt(async () => {
       await updateDoc(ref, { queue: next });
-      say(`Queue replaced with ${label}`, () => updateDoc(ref, { queue: before }));
+      // What was added since stays, after the songs that come back.
+      say(`Queue replaced with ${label}`, async () => {
+        await updateDoc(ref, { queue: [...before, ...without(await liveQueue(), next.map((t) => t.url))] });
+      });
     });
   };
 
@@ -388,7 +394,7 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
     const before = queue;
     attempt(async () => {
       await updateDoc(ref, { queue: shuffled(queue) });
-      say("Queue shuffled", () => updateDoc(ref, { queue: before }));
+      say("Queue shuffled", () => putBack(before));
     });
   };
 
@@ -420,7 +426,7 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
     const before = queue;
     attempt(async () => {
       await updateDoc(ref, { queue: moved(queue, i, 0) });
-      say(`${queue[i].title} plays next`, () => updateDoc(ref, { queue: before }));
+      say(`${queue[i].title} plays next`, () => putBack(before));
     });
   };
 

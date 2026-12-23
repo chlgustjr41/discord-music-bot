@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Track } from "../types";
 import {
   ARM_REST, ARM_SWEEP, LAP, TAIL, ago, armAt, armHeld, code, dialTurned, elapsedOf, long, many, moved, pagesOf,
-  queueKeys, recordSeconds, recordTurn, shapeOf, shortTurn, shuffled, startsIn, time, without,
+  queueKeys, recordSeconds, recordTurn, reordered, shapeOf, shortTurn, shuffled, startsIn, time, without,
 } from "./jukebox";
 
 const track = (url: string, duration = 100): Track =>
@@ -49,6 +49,14 @@ describe("the queue", () => {
     expect(without([before, track("b"), added], ["a"])).toEqual([before, track("b")]);
     expect(without([track("b")], ["gone"])).toEqual([track("b")]);
   });
+});
+
+describe("putting an order back", () => {
+  const [a, b, c, d] = ["a", "b", "c", "d"].map((url) => track(url));
+  it("restores the order", () => expect(reordered([a, b, c], [c, a, b])).toEqual([a, b, c]));
+  it("keeps what was added since, at the end", () => expect(reordered([a, b], [b, d, a])).toEqual([a, b, d]));
+  it("does not bring back a song that has started or was removed", () => expect(reordered([a, b, c], [c, b])).toEqual([b, c]));
+  it("keeps both copies of a song that is in the queue twice", () => expect(reordered([a, b, a], [b, a, a])).toEqual([a, b, a]));
 });
 
 describe("the strips", () => {
