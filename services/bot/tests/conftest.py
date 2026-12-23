@@ -52,6 +52,12 @@ class FakeRepo:
             **data, "name": name,
         }
 
+    async def get_ai_playlist(self, sid, name):
+        return self.__dict__.get("ai_playlists", {}).get(sid, {}).get(name)
+
+    async def update_ai_playlist(self, sid, name, patch):
+        self.ai_playlists[sid][name].update(patch)
+
     async def list_ai_playlists(self, sid):
         return list(self.__dict__.get("ai_playlists", {}).get(sid, {}).values())
 

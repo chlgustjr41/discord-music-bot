@@ -1,14 +1,12 @@
-import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   PROBLEMS,
-  setMemberLogin,
-  signInMember,
   signOutMember,
   useMemberLogin,
   type MemberAccess,
   type MemberProblem,
 } from "../lib/memberAccess";
+import { useDiscordSignIn } from "../hooks/useDiscordSignIn";
 import { Button } from "@/components/ui/button";
 import { LogIn } from "lucide-react";
 
@@ -71,32 +69,7 @@ export function SectionStatus({ problem }: { problem: MemberProblem | null }) {
 }
 
 function SignIn({ url, what, notice }: { url: string; what: string; notice: string }) {
-  const [message, setMessage] = useState(notice);
-  const [waiting, setWaiting] = useState(false);
-  const attempt = useRef<AbortController | null>(null);
-  useEffect(() => () => attempt.current?.abort(), []);
-
-  const start = async () => {
-    if (attempt.current) return;
-    const abort = new AbortController();
-    attempt.current = abort;
-    setWaiting(true);
-    setMessage("Finish signing in in the Discord window.");
-    const result = await signInMember(url, abort.signal);
-    // Cancelled, or the panel closed.
-    if (abort.signal.aborted) return;
-    attempt.current = null;
-    setWaiting(false);
-    if ("error" in result) setMessage(result.error);
-    else setMemberLogin(result);
-  };
-
-  const cancel = () => {
-    attempt.current?.abort();
-    attempt.current = null;
-    setWaiting(false);
-    setMessage("Sign-in cancelled.");
-  };
+  const { message, waiting, start, cancel } = useDiscordSignIn(url, notice);
 
   return (
     <div className="space-y-2 rounded-lg border p-3 text-sm">

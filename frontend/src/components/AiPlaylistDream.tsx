@@ -33,6 +33,7 @@ import {
   thoughtText,
 } from "../lib/aiBuild";
 import { OriginBadges } from "./AiOrigin";
+import { VoicePrompt } from "./VoicePrompt";
 import {
   Dialog,
   DialogClose,
@@ -669,6 +670,7 @@ function ExpandedBody({ build, onMinimize }: { build: AiBuild; onMinimize: () =>
         </DialogClose>
       </div>
 
+      <VoicePrompt prompt={build.prompt} />
       {heard && <p className="text-xs text-foreground">{heard}</p>}
       <OriginBadges origins={origins(build.basis)} />
       <p role="status" className="sr-only">

@@ -240,6 +240,18 @@ class ServerRepository:
     async def save_ai_playlist(self, server_id: str, name: str, data: dict) -> None:
         await self._run(self._save_ai_playlist, server_id, name, data)
 
+    def _ai_playlist(self, server_id: str, name: str) -> Any:
+        return (self.db.collection("servers").document(server_id)
+                .collection("aiPlaylists").document(name))
+
+    async def get_ai_playlist(self, server_id: str, name: str) -> dict | None:
+        doc = await self._run(lambda: self._ai_playlist(server_id, name).get())
+        return doc.to_dict() if doc.exists else None
+
+    async def update_ai_playlist(self, server_id: str, name: str, patch: dict) -> None:
+        """Raises when it is gone: a rating must not bring one back."""
+        await self._run(lambda: self._ai_playlist(server_id, name).update(patch))
+
     def _list_ai_playlists(self, server_id: str) -> list:
         docs = (self.db.collection("servers").document(server_id)
                 .collection("aiPlaylists").stream())

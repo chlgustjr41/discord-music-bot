@@ -59,7 +59,7 @@ vi.mock("firebase/firestore", () => ({
 const URL = "https://www.youtube.com/watch?v=now";
 
 function feedback(over: Partial<Feedback> = {}): Feedback {
-  return { url: URL, up: 0, down: 0, rejected: false, canUnfit: false, label: "", last: null, ...over };
+  return { url: URL, up: 0, down: 0, rejected: false, canUnfit: false, label: "", ...over };
 }
 
 beforeEach(() => {
@@ -81,115 +81,110 @@ beforeEach(() => {
 // ── 👍 / 👎 ──────────────────────────────────────────────────────────────
 
 describe("TrackFeedback", () => {
+  const RATINGS = "https://control.test/control/members";
+  const nothing = { value: 0, wrong: false, unfit: false };
+  let said: Record<string, unknown>;
+  let sent: { url: string; body: Record<string, unknown>; token: string }[];
+
+  beforeEach(() => {
+    said = { ...nothing };
+    sent = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        if (init.method !== "POST") {
+          return new Response(JSON.stringify({ track: said, playlists: {} }));
+        }
+        const body = JSON.parse(String(init.body));
+        const headers = init.headers as Record<string, string>;
+        sent.push({ url: String(url), body, token: headers.Authorization });
+        if (body.verdict === "like") said = { ...said, value: body.on ? 1 : 0 };
+        else if (body.verdict === "dislike") said = { ...said, value: body.on ? -1 : 0 };
+        else said = { ...said, [body.verdict]: body.on };
+        return new Response(JSON.stringify({ track: said, text: `Noted: ${body.verdict}` }));
+      }),
+    );
+  });
+  afterEach(() => {
+    signOutMember(RATINGS);
+    vi.unstubAllGlobals();
+  });
+
+  const show = (over: Partial<Feedback> = {}, membersUrl: string | null = RATINGS) => (
+    <TrackFeedback
+      serverId="42" trackUrl={URL} feedback={feedback(over)} membersUrl={membersUrl}
+    />
+  );
+  const signIn = () => setMemberLogin({ token: "a".repeat(64), name: "Ada" });
+  const button = (name: string | RegExp) => screen.getByRole("button", { name });
+
   it("shows nothing until the bot has published feedback for this track", () => {
     const { container, rerender } = render(
-      <TrackFeedback serverId="1" trackUrl={URL} feedback={undefined} />,
+      <TrackFeedback serverId="1" trackUrl={URL} feedback={undefined} membersUrl={RATINGS} />,
     );
     expect(container).toBeEmptyDOMElement();
     // Feedback for the track that just ended is not this track's.
-    rerender(
-      <TrackFeedback serverId="1" trackUrl={URL} feedback={feedback({ url: "https://x.test/old" })} />,
-    );
+    rerender(show({ url: "https://x.test/old" }));
+    expect(container).toBeEmptyDOMElement();
+    // A bot that cannot tell who is asking has nobody to keep a rating for.
+    rerender(show({}, null));
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("offers the two answers, with the votes so far, and the third only for a playlist pick", () => {
-    const { rerender } = render(
-      <TrackFeedback serverId="1" trackUrl={URL} feedback={feedback({ up: 3, down: 1 })} />,
-    );
-    const group = screen.getByRole("group", { name: "Rate this track" });
-    expect(within(group).getAllByRole("button")).toHaveLength(2);
-    // Icons only: the name is the label, the count a small number beside it.
-    const like = screen.getByRole("button", { name: "Like, 3 votes" });
-    const dislike = screen.getByRole("button", { name: "Dislike, wrong version, 1 vote" });
-    expect(like).toHaveTextContent(/^3$/);
-    expect(dislike).toHaveTextContent(/^1$/);
-    // The same words appear as a tip on hover and on keyboard focus — for
-    // sighted users only, the label already says it to everyone else.
-    const tip = within(group).getByText("Like");
-    expect(tip).toHaveAttribute("aria-hidden", "true");
-    expect(tip.className).toContain("group-hover:opacity-100");
-    expect(tip.className).toContain("group-focus-within:opacity-100");
-    expect(within(group).getByText("Dislike · wrong version")).toBeInTheDocument();
-    rerender(
-      <TrackFeedback
-        serverId="1"
-        trackUrl={URL}
-        feedback={feedback({ canUnfit: true, label: "rainy day jazz" })}
-      />,
-    );
-    expect(
-      screen.getByRole("button", { name: "Doesn't fit “rainy day jazz”" }),
-    ).toBeInTheDocument();
+  it("keeps taste apart from corrections, and counts people", () => {
+    const { rerender } = render(show({ up: 3, down: 1 }));
+    const taste = screen.getByRole("group", { name: "Do you like this song?" });
+    expect(within(taste).getAllByRole("button")).toHaveLength(2);
+    expect(button("Like, 3 people")).toHaveTextContent(/^3$/);
+    expect(button("Dislike, 1 person")).toHaveTextContent(/^1$/);
+    const fixes = screen.getByRole("group", { name: "Correct the bot’s pick" });
+    expect(within(fixes).getAllByRole("button")).toHaveLength(1);
+    expect(within(fixes).getByRole("button", { name: "Wrong version of the song" })).toBeVisible();
+    rerender(show({ canUnfit: true, label: "rainy day jazz" }));
+    expect(button("Doesn't fit “rainy day jazz”")).toBeInTheDocument();
+    rerender(show({ rejected: true }));
+    expect(screen.getByText(/won't be picked for the song again/)).toBeInTheDocument();
   });
 
-  it("a press writes the vote for the bot, once, and stays pressed after a reload", async () => {
-    const { unmount } = render(
-      <TrackFeedback serverId="42" trackUrl={URL} feedback={feedback()} />,
-    );
-    const wrong = screen.getByRole("button", { name: "Dislike, wrong version" });
-    expect(wrong).toHaveAttribute("aria-pressed", "false");
-    fireEvent.click(wrong);
-    await waitFor(() => expect(store.updateDoc).toHaveBeenCalledTimes(1));
-    const [ref, patch] = store.updateDoc.mock.calls[0] as [
-      { path: string[] },
-      { trackVote: Record<string, string> },
-    ];
-    expect(ref.path).toEqual(["servers", "42"]);
-    expect(patch.trackVote).toMatchObject({ url: URL, verdict: "wrong", voter: "browser-me" });
-    expect(Object.keys(patch.trackVote).sort()).toEqual(["at", "url", "verdict", "voter"]);
-    expect(wrong).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(wrong);
-    expect(store.updateDoc).toHaveBeenCalledTimes(1);
-    // Still focusable: the press did not throw the keyboard focus away.
-    expect(wrong).not.toBeDisabled();
-
-    unmount();
-    render(<TrackFeedback serverId="42" trackUrl={URL} feedback={feedback()} />);
-    expect(screen.getByRole("button", { name: "Dislike, wrong version" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
-    expect(screen.getByRole("button", { name: "Like" })).toHaveAttribute(
-      "aria-pressed",
-      "false",
-    );
+  it("shows what this person said before, and lets them change it or take it back", async () => {
+    said = { ...nothing, value: -1 };
+    signIn();
+    render(show());
+    await waitFor(() => expect(button("Dislike")).toHaveAttribute("aria-pressed", "true"));
+    fireEvent.click(button("Like"));
+    await waitFor(() => expect(button("Like")).toHaveAttribute("aria-pressed", "true"));
+    expect(button("Dislike")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("status")).toHaveTextContent("Noted: like");
+    fireEvent.click(button("Like"));
+    await waitFor(() => expect(button("Like")).toHaveAttribute("aria-pressed", "false"));
+    expect(sent.map((s) => s.body)).toEqual([
+      { url: URL, verdict: "like", on: true },
+      { url: URL, verdict: "like", on: false },
+    ]);
+    expect(sent[0].url).toBe(`${RATINGS}/ratings/track?guildId=42`);
+    expect(sent[0].token).toBe(`Bearer ${"a".repeat(64)}`);
+    // Nothing about who said what goes through the shared document.
+    expect(store.updateDoc).not.toHaveBeenCalled();
   });
 
-  it("shows the bot's answer to this browser's vote, and nobody else's", () => {
-    const last = { voter: "browser-me", verdict: "wrong" as const, text: "Got it — never again." };
-    const { rerender } = render(
-      <TrackFeedback serverId="1" trackUrl={URL} feedback={feedback({ last })} />,
-    );
-    expect(screen.getByRole("status")).toHaveTextContent("Got it — never again.");
-    rerender(
-      <TrackFeedback
-        serverId="1"
-        trackUrl={URL}
-        feedback={feedback({ last: { ...last, voter: "someone-else" } })}
-      />,
-    );
-    expect(screen.getByRole("status")).toBeEmptyDOMElement();
-    // But everyone is told when the playing video has been marked wrong.
-    rerender(<TrackFeedback serverId="1" trackUrl={URL} feedback={feedback({ rejected: true })} />);
-    expect(screen.getByRole("status")).toHaveTextContent("won't be picked for the song again");
+  it("asks who is rating before sending anything", () => {
+    render(show());
+    expect(screen.queryByText(/Sign in with Discord to save yours/)).toBeNull();
+    fireEvent.click(button("Like"));
+    expect(screen.getByText(/Sign in with Discord to save yours/)).toBeInTheDocument();
+    expect(sent).toEqual([]);
+    expect(button("Like")).toHaveAttribute("aria-pressed", "false");
   });
 
-  it("a vote that could not be sent is said so and can be pressed again", async () => {
-    store.updateDoc.mockImplementationOnce(async () => {
-      throw new Error("offline");
-    });
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    render(<TrackFeedback serverId="1" trackUrl={URL} feedback={feedback()} />);
-    const good = screen.getByRole("button", { name: "Like" });
-    fireEvent.click(good);
+  it("a rating that could not be sent is said so and is not shown as given", async () => {
+    signIn();
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new Error("offline"))));
+    render(show());
+    fireEvent.click(button("Like"));
     await waitFor(() =>
       expect(screen.getByRole("status")).toHaveTextContent("could not be sent"),
     );
-    expect(good).toHaveAttribute("aria-pressed", "false");
-    fireEvent.click(good);
-    await waitFor(() => expect(store.updateDoc).toHaveBeenCalledTimes(2));
-    expect(good).toHaveAttribute("aria-pressed", "true");
+    expect(button("Like")).toHaveAttribute("aria-pressed", "false");
   });
 });
 

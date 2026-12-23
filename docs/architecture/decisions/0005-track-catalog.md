@@ -70,6 +70,8 @@ vote) has no reader on the dashboard today.
   Lavalink searches.
 - **New outbound calls:** the iTunes Search API (a title and an artist; no
   key) and OpenAI's embeddings endpoint, both from the bot.
+- **Changed 2026-12-23:** 👍 / 👎 became each person's taste and no longer
+  confirm or reject a link; "Wrong version" is a button of its own.
 - **Added since:** 👍 / 👎 and the grow keywords on the session dashboard,
   both through Firestore (TRACK-CATALOG.md). The dashboard cannot identify
   who is pressing, so the bot — not the rules — decides what a vote or a

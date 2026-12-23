@@ -1,5 +1,5 @@
 """The dashboard's members-only sections: the song catalog, the command
-history, and the log.
+history, and the log — and ratings, which need a person to be from.
 
 The rest of the dashboard needs a session code and no account. These sections
 need to know WHO is looking: the catalog is not for the public, and the
@@ -14,12 +14,16 @@ firestore.rules therefore gives clients no access to either.
 The log is the exception: a browser composes it from the live session, which
 the rest of the page shows anyway. /check lets the dashboard keep it with the
 other two.
+
+Ratings (feedback.py) are each person's own: /ratings answers with what the
+person asking has said, and never with anybody else's.
 """
 
 import json
 import logging
 import re
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from aiohttp import web
@@ -27,6 +31,8 @@ from aiohttp import web
 from jacky.api.cors import cors_headers, preflight
 from jacky.api.ratelimit import SlidingWindow
 from jacky.api.tokens import SCOPE_DASHBOARD
+from jacky.feedback import VERDICTS
+from jacky.state.track_feedback import publish_track_feedback
 
 log = logging.getLogger("jacky.members")
 
@@ -42,6 +48,21 @@ PER_IP = (120, 60.0)        # requests, seconds — per client address
 MEMBER_TTL_S = 120.0
 COMMANDS_SHOWN = 30
 _ROW_ID = re.compile(r"[A-Za-z0-9]{1,64}")      # Firestore's own ids
+
+
+@dataclass(frozen=True)
+class _Holder:
+    """What publish_track_feedback needs."""
+    catalog: Any
+    repo: Any
+
+
+def _playlist_name(name: object) -> bool:
+    """Can it be a playlist's document id?"""
+    return (
+        isinstance(name, str) and 0 < len(name) <= 200
+        and "/" not in name and name not in (".", "..") and not name.startswith("__")
+    )
 
 
 def _millis(value: Any) -> int:
@@ -66,12 +87,13 @@ def command_row(row: dict) -> dict:
 def register_member_routes(
     app: web.Application, *, repo: Any, token_store: Any, guild_for_member: Any,
     allowed_origins: frozenset[str], catalog_listing: Any = None,
-    catalog_map: Any = None,
+    catalog_map: Any = None, feedback: Any = None,
 ) -> None:
     """guild_for_member: async (user_id, raw_guild_id) -> (guild, member,
     error_response), as in control.py."""
     ip_limiter = SlidingWindow(*PER_IP)
-    confirmed: dict[tuple[str, str], float] = {}            # (user, guild) -> until
+    # (user, guild) -> until when that is believed, and their name there
+    confirmed: dict[tuple[str, str], tuple[float, str]] = {}
     commands: dict[str, tuple[int, list[dict]]] = {}        # guild -> (version, rows)
 
     async def options(request: web.Request) -> web.Response:
@@ -113,18 +135,23 @@ def register_member_routes(
 
     def member(handler):
         """handler(request, server_id) -> (body, status), for a member of the
-        server the request names in ?guildId=."""
+        server the request names in ?guildId=. Who it is, is in
+        request["user"]: (Discord id, name)."""
         async def checked(request: web.Request, user_id: str, _token: str):
             raw = request.query.get("guildId", "")
             now = time.monotonic()
-            if confirmed.get((user_id, raw), 0.0) > now:
+            until, name = confirmed.get((user_id, raw), (0.0, ""))
+            if until > now:
+                request["user"] = (user_id, name)
                 return await handler(request, raw)
-            guild, _member, err = await guild_for_member(user_id, raw)
+            guild, person, err = await guild_for_member(user_id, raw)
             if err is not None:
                 return err.text, err.status
-            for stale in [k for k, until in confirmed.items() if until <= now]:
+            for stale in [k for k, (until, _) in confirmed.items() if until <= now]:
                 del confirmed[stale]
-            confirmed[(user_id, str(guild.id))] = now + MEMBER_TTL_S
+            name = str(getattr(person, "display_name", "") or "")
+            confirmed[(user_id, str(guild.id))] = (now + MEMBER_TTL_S, name)
+            request["user"] = (user_id, name)
             return await handler(request, str(guild.id))
         return signed_in(checked)
 
@@ -162,13 +189,16 @@ def register_member_routes(
             held = commands[server_id] = (version, [command_row(r) for r in rows])
         return {"commands": held[1]}, 200
 
-    async def delete_commands(request: web.Request, server_id: str):
-        """{"ids": [...]} deletes those rows, {"all": true} every one."""
+    async def sent(request: web.Request) -> dict:
         try:
             body = json.loads(await request.read())
         except ValueError:
             body = None
-        body = body if isinstance(body, dict) else {}
+        return body if isinstance(body, dict) else {}
+
+    async def delete_commands(request: web.Request, server_id: str):
+        """{"ids": [...]} deletes those rows, {"all": true} every one."""
+        body = await sent(request)
         if body.get("all") is True:
             await repo.delete_commands(server_id, None)
             return {"ok": True}, 200
@@ -180,6 +210,55 @@ def register_member_routes(
         await repo.delete_commands(server_id, ids)
         return {"ok": True}, 200
 
+    async def playing(server_id: str) -> dict:
+        state = await repo.get_state(server_id) or {}
+        track = state.get("currentTrack")
+        track = track if isinstance(track, dict) else {}
+        return {k: v if isinstance(v := track.get(k), str) else ""
+                for k in ("url", "title", "artist")}
+
+    async def ratings(request: web.Request, server_id: str):
+        """What the person asking said about the track playing at ?url= (when
+        given), and about this server's AI playlists."""
+        if feedback is None:
+            return {"error": "no-catalog"}, 503
+        user_id, _name = request["user"]
+        url = request.query.get("url", "")
+        track = await feedback.catalog.opinion(user_id, server_id, url) if url else None
+        if url and track is None:
+            return {"error": "unavailable"}, 503
+        playlists = await feedback.catalog.playlist_opinions(user_id, server_id)
+        return {"track": track, "playlists": playlists}, 200
+
+    async def rate_track(request: web.Request, server_id: str):
+        """{"url", "verdict", "on"}: only for the track this server is
+        playing right now, so that what is rated is a track that exists."""
+        if feedback is None:
+            return {"error": "no-catalog"}, 503
+        body = await sent(request)
+        url, verdict, on = body.get("url"), body.get("verdict"), body.get("on")
+        if not (isinstance(url, str) and url) or verdict not in VERDICTS or not isinstance(on, bool):
+            return {"error": "bad-request"}, 400
+        track = await playing(server_id)
+        if track["url"] != url:
+            return {"track": None, "text": "That track is no longer playing, so it wasn't counted."}, 200
+        mine, text = await feedback.set_track(server_id, *request["user"], track, verdict, on)
+        if mine is not None:
+            await publish_track_feedback(_Holder(feedback.catalog, repo), server_id, url)
+        # Discord's answer is markdown; the dashboard shows plain text.
+        return {"track": mine, "text": text.replace("**", "")}, 200
+
+    async def rate_playlist(request: web.Request, server_id: str):
+        """{"name", "value"}: 1, -1, or 0 to take it back."""
+        if feedback is None:
+            return {"error": "no-catalog"}, 503
+        body = await sent(request)
+        name, value = body.get("name"), body.get("value")
+        if not _playlist_name(name) or type(value) is not int or value not in (-1, 0, 1):
+            return {"error": "bad-request"}, 400
+        mine, text = await feedback.set_playlist(repo, server_id, *request["user"], name, value)
+        return {"playlist": mine, "text": text.replace("**", "")}, 200
+
     base = "/control/members"
     app.add_routes([
         web.post(f"{base}/sign-out", signed_in(sign_out)),
@@ -188,5 +267,8 @@ def register_member_routes(
         web.get(f"{base}/map", member(song_map)),
         web.get(f"{base}/commands", member(command_history)),
         web.post(f"{base}/commands/delete", member(delete_commands)),
+        web.get(f"{base}/ratings", member(ratings)),
+        web.post(f"{base}/ratings/track", member(rate_track)),
+        web.post(f"{base}/ratings/playlist", member(rate_playlist)),
         web.options(base + "/{path:.*}", options),
     ])

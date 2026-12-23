@@ -4,10 +4,11 @@
  * bot saves them.
  */
 
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AiBuildRecord } from "./AiBuildRecord";
 import { AiPlaylists } from "./AiPlaylists";
+import { setMemberLogin, signOutMember } from "../lib/memberAccess";
 import type { AiLogEntry, AiPlaylist } from "../types";
 
 const store = vi.hoisted(() => ({ docs: [] as { id: string; data: () => unknown }[] }));
@@ -129,9 +130,9 @@ describe("AiBuildRecord", () => {
 
   it("opens with what the user was heard to say", () => {
     render(<AiBuildRecord playlist={playlist()} />);
-    expect(screen.getByText(/You said:/).parentElement).toHaveTextContent(
-      "You said: “create a new kpop playlist of 30 songs”",
-    );
+    const words = screen.getByText("“create a new kpop playlist of 30 songs”");
+    expect(words.tagName).toBe("BLOCKQUOTE");
+    expect(words.closest("figure")).toHaveTextContent("Your request, as it was heard");
   });
 
   it("says how the request was read, and what was heard when a name was corrected", () => {
@@ -484,5 +485,70 @@ describe("AiPlaylists", () => {
       "aria-expanded",
       "false",
     );
+  });
+
+  it("opens the whole record in full screen, with the words that were heard", () => {
+    open();
+    fireEvent.click(screen.getByRole("button", { name: "How kpop was made" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Show how kpop was made in full screen" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "How “kpop” was made" });
+    expect(dialog.className).toContain("h-dvh");
+    expect(dialog.className).toContain("w-screen");
+    const inside = within(dialog);
+    expect(inside.getByText("“create a new kpop playlist of 30 songs”")).toBeInTheDocument();
+    expect(inside.getByText("Read: melon.com, billboard.com")).toBeInTheDocument();
+    fireEvent.click(inside.getByRole("button", { name: "Exit full screen" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("rates a playlist against its request, once per person, in the row and full screen", async () => {
+    const members = "https://control.test/control/members";
+    const sent: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        if (init.method !== "POST") {
+          return new Response(JSON.stringify({ track: null, playlists: { k2: -1 } }));
+        }
+        const body = JSON.parse(String(init.body));
+        sent.push(body);
+        return new Response(
+          JSON.stringify({ playlist: { key: "k1", value: body.value }, text: "Noted" }),
+        );
+      }),
+    );
+    setMemberLogin({ token: "b".repeat(64), name: "Ada" });
+    store.docs = [
+      { id: "kpop", data: () => playlist({ ratingKey: "k1", rating: { up: 2, down: 0 } }) },
+      { id: "Other", data: () => playlist({ ratingKey: "k2" }) },
+    ];
+    render(<AiPlaylists serverId="1" membersUrl={members} />);
+    fireEvent.click(screen.getByRole("button", { name: /AI Playlists/ }));
+    const group = (name: string) =>
+      within(screen.getByRole("group", { name: `Does ${name} match what was asked for?` }));
+    await waitFor(() =>
+      expect(group("Other").getByRole("button", { name: "Misses the request" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
+    const good = group("kpop").getByRole("button", { name: "Matches the request, 2 people" });
+    fireEvent.click(good);
+    await waitFor(() => expect(good).toHaveAttribute("aria-pressed", "true"));
+    fireEvent.click(good);
+    await waitFor(() => expect(good).toHaveAttribute("aria-pressed", "false"));
+    expect(sent).toEqual([
+      { name: "kpop", value: 1 },
+      { name: "kpop", value: 0 },
+    ]);
+    signOutMember(members);
+    vi.unstubAllGlobals();
+  });
+
+  it("offers no rating where the bot cannot tell who is asking", () => {
+    open();
+    expect(screen.queryByRole("group", { name: /match what was asked for/ })).toBeNull();
   });
 });

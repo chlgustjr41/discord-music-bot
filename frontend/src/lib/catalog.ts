@@ -4,7 +4,7 @@
  * (CatalogGrowth.tsx). Pure — no Firestore here.
  */
 
-import type { CatalogStatus, GrowKeyword, TrackVerdict } from "../types";
+import type { CatalogStatus, GrowKeyword } from "../types";
 
 export const KEYWORD_MIN = 2;
 export const KEYWORD_MAX = 60;
@@ -119,47 +119,4 @@ export function scheduleText(schedule: CatalogStatus["schedule"]): string {
     `${plural(schedule.dailySearches, "search", "searches")} a day across all keywords ` +
     `(${left} left today), so a new keyword can take a day or more to be searched.`
   );
-}
-
-// ── which votes this browser already placed ─────────────────────────────
-// The bot counts a browser once per verdict per track whatever happens here;
-// this only lets the buttons show what was already pressed after a reload.
-
-const VOTES_KEY = "jacky:trackVotes";
-const VOTES_KEPT = 200;
-
-function readVotes(): string[] {
-  try {
-    const raw: unknown = JSON.parse(localStorage.getItem(VOTES_KEY) ?? "[]");
-    return Array.isArray(raw) ? raw.filter((v): v is string => typeof v === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-const voteKey = (url: string, verdict: TrackVerdict) => `${verdict} ${url}`;
-
-export function votesFor(url: string): TrackVerdict[] {
-  const placed = new Set(readVotes());
-  return (["good", "wrong", "unfit"] as const).filter((v) => placed.has(voteKey(url, v)));
-}
-
-export function rememberVote(url: string, verdict: TrackVerdict): void {
-  const key = voteKey(url, verdict);
-  const votes = readVotes().filter((v) => v !== key);
-  votes.push(key);
-  try {
-    localStorage.setItem(VOTES_KEY, JSON.stringify(votes.slice(-VOTES_KEPT)));
-  } catch {
-    // Storage full or blocked: the buttons simply forget on reload.
-  }
-}
-
-export function forgetVote(url: string, verdict: TrackVerdict): void {
-  const key = voteKey(url, verdict);
-  try {
-    localStorage.setItem(VOTES_KEY, JSON.stringify(readVotes().filter((v) => v !== key)));
-  } catch {
-    // As above.
-  }
 }

@@ -130,7 +130,63 @@ CREATE TABLE IF NOT EXISTS grow_seen (
     url  TEXT PRIMARY KEY,
     at   REAL NOT NULL
 );
--- 👍 / 👎 on a link as a VERSION: is this video the song's own recording?
+-- What each person thinks of a song: 👍 (1) or 👎 (-1), one answer per
+-- person and song, theirs to change or take back. Taste, nothing else: it
+-- says nothing about the video and changes nothing the bot picks. `url` is
+-- what was playing; the song is found through `urls`, so an answer given on
+-- one link of a song holds for its others. Title and artist are kept here
+-- too, for a link that is no catalog track.
+CREATE TABLE IF NOT EXISTS ratings (
+    user_id    TEXT NOT NULL,           -- Discord user id
+    url        TEXT NOT NULL,
+    value      INTEGER NOT NULL,        -- 1 | -1
+    title      TEXT NOT NULL DEFAULT '',
+    artist     TEXT NOT NULL DEFAULT '',
+    server_id  TEXT NOT NULL DEFAULT '',
+    at         REAL NOT NULL,
+    PRIMARY KEY (user_id, url)
+);
+CREATE INDEX IF NOT EXISTS ratings_url ON ratings (url);
+-- The AI playlists made, with what each was asked for and made with, and
+-- what each person thinks of one as an ANSWER TO ITS REQUEST. Both outlive
+-- the playlist: deleting it does not undo how well it was made.
+CREATE TABLE IF NOT EXISTS playlists (
+    key        TEXT PRIMARY KEY,        -- `ratingKey` on the playlist
+    server_id  TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    prompt     TEXT NOT NULL DEFAULT '',
+    topic      TEXT NOT NULL DEFAULT '',
+    source     TEXT NOT NULL DEFAULT '',
+    model      TEXT NOT NULL DEFAULT '',
+    effort     TEXT NOT NULL DEFAULT '',
+    requested  INTEGER NOT NULL DEFAULT 0,
+    picked     INTEGER NOT NULL DEFAULT 0,
+    at         REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS playlist_ratings (
+    user_id  TEXT NOT NULL,
+    key      TEXT NOT NULL,
+    value    INTEGER NOT NULL,          -- 1 | -1
+    at       REAL NOT NULL,
+    PRIMARY KEY (user_id, key)
+);
+-- The name each rater last went by, so an analysis can be read.
+CREATE TABLE IF NOT EXISTS raters (
+    user_id  TEXT PRIMARY KEY,
+    name     TEXT NOT NULL DEFAULT ''
+);
+-- Who placed which correction ("wrong" version, "unfit" for `topic`), so
+-- that each counts once and can be taken back. The totals are in `votes`
+-- and `topic_votes`.
+CREATE TABLE IF NOT EXISTS corrections (
+    user_id  TEXT NOT NULL,
+    url      TEXT NOT NULL,
+    kind     TEXT NOT NULL,             -- wrong | unfit
+    topic    TEXT NOT NULL DEFAULT '',
+    at       REAL NOT NULL,
+    PRIMARY KEY (user_id, url, kind, topic)
+);
+-- Corrections of a link as a VERSION: is this video the song's own recording?
 -- Its own table, not columns of `urls`, because any link that played can be
 -- voted on — also one someone pasted, which is no catalog track. A link
 -- with more 👎 than 👍 is "rejected" and never chosen again; one with more
@@ -192,6 +248,13 @@ CREATE TABLE IF NOT EXISTS signals (
 CREATE INDEX IF NOT EXISTS signals_url ON signals (url);
 """
 
+
+# Any link of the same song as this one (which may be no catalog track).
+# Takes the link twice.
+_SAME_SONG = (
+    "(url = ? OR url IN (SELECT u.url FROM urls u WHERE u.track_id = "
+    "(SELECT track_id FROM urls WHERE url = ?)))"
+)
 
 # Every table that points at a track, for when two tracks become one.
 _TRACK_TABLES = ("aliases", "urls", "signals", "served", "topic_votes", "tags")
@@ -620,10 +683,12 @@ class Catalog:
         }
 
     async def feedback(self, server_id: str, url: str, verdict: str) -> dict:
-        """Record one press of a feedback button on `url`.
+        """Count one judgement of `url`. People place theirs through
+        `correct`, which counts each person once.
 
         "good"  — the right recording (and a good fit, if an AI playlist
-                  chose it): counts toward confirming the link.
+                  chose it): counts toward confirming the link. No button
+                  says this: a 👍 is about taste (`rate`).
         "wrong" — a cover, a live cut, the wrong video: counts toward
                   rejecting the link, which then is never chosen again.
         "unfit" — the right song in the wrong playlist: counts against the
@@ -637,20 +702,185 @@ class Catalog:
         ) or {"ok": False, "why": "unavailable"}
 
     async def feedback_state(self, server_id: str, url: str) -> dict:
-        """Where `url` stands, for showing the buttons next to it: its votes,
-        whether it is rejected, and — when an AI playlist chose it for this
-        server — the request "Doesn't fit" would be about."""
+        """Where `url` stands, for showing the buttons next to it: how many
+        people like and dislike the song, whether the link is rejected, and —
+        when an AI playlist chose it for this server — the request "Doesn't
+        fit" would be about. Counts only, never who."""
         def read() -> dict:
             votes = self._one("SELECT up, down FROM votes WHERE url = ?", url)
             served = self._served_for(server_id, url)
-            up, down = (votes["up"], votes["down"]) if votes else (0, 0)
+            liked = {r["value"]: r["n"] for r in self._all(
+                "SELECT value, COUNT(DISTINCT user_id) AS n FROM ratings "
+                f"WHERE {_SAME_SONG} GROUP BY value", url, url,
+            )}
             return {
-                "up": up, "down": down, "rejected": down > up,
+                "up": liked.get(1, 0), "down": liked.get(-1, 0),
+                "rejected": bool(votes and votes["down"] > votes["up"]),
                 "canUnfit": served is not None,
                 "label": served["label"] if served else "",
             }
         blank = {"up": 0, "down": 0, "rejected": False, "canUnfit": False, "label": ""}
         return await self._call(read, default=blank) or blank
+
+    # ── what each person thinks (feedback.py) ────────────────────────────
+
+    def _know_rater(self, user_id: str, name: str) -> None:
+        self._db.execute(
+            "INSERT INTO raters (user_id, name) VALUES (?, ?) ON CONFLICT (user_id) "
+            "DO UPDATE SET name = excluded.name WHERE excluded.name != ''",
+            (user_id, name),
+        )
+
+    def _opinion(self, user_id: str, server_id: str, url: str) -> dict:
+        row = self._one(
+            f"SELECT value FROM ratings WHERE user_id = ? AND {_SAME_SONG} "
+            "ORDER BY at DESC LIMIT 1", user_id, url, url,
+        )
+        served = self._served_for(server_id, url)
+        placed = {(r["kind"], r["topic"]) for r in self._all(
+            "SELECT kind, topic FROM corrections WHERE user_id = ? AND url = ?", user_id, url,
+        )}
+        return {
+            "value": row["value"] if row else 0,
+            "wrong": ("wrong", "") in placed,
+            "unfit": served is not None and ("unfit", served["topic"]) in placed,
+        }
+
+    async def opinion(self, user_id: str, server_id: str, url: str) -> dict | None:
+        """What this person said about what is playing: {"value": 1 | 0 | -1,
+        "wrong", "unfit"}; None when it cannot be read."""
+        return await self._call(self._opinion, user_id, server_id, url)
+
+    async def rate(
+        self, user_id: str, name: str, server_id: str, track: dict, value: int,
+    ) -> dict | None:
+        """This person likes (1) or dislikes (-1) the song `track` (url,
+        title, artist) is, or takes back what they said (0). Answers their
+        `opinion`, None when it could not be stored."""
+        def write() -> dict:
+            url = track["url"]
+            self._know_rater(user_id, name)
+            self._db.execute(
+                f"DELETE FROM ratings WHERE user_id = ? AND {_SAME_SONG}", (user_id, url, url)
+            )
+            if value:
+                self._db.execute(
+                    "INSERT INTO ratings (user_id, url, value, title, artist, server_id, at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (user_id, url, 1 if value > 0 else -1, track.get("title") or "",
+                     track.get("artist") or "", server_id, self.clock()),
+                )
+            return self._opinion(user_id, server_id, url)
+        return await self._call(write)
+
+    async def correct(
+        self, user_id: str, name: str, server_id: str, url: str, kind: str, on: bool,
+    ) -> dict:
+        """This person says the link is the "wrong" version, or the song
+        "unfit" for the request it was chosen for — or (`on` False) takes it
+        back. Each person counts once. Answers their `opinion` with "ok" and
+        `feedback`'s "label" and "rejected"; "ok" False (with "why") when it
+        could not be placed."""
+        def write() -> dict:
+            served = self._served_for(server_id, url)
+            if kind not in ("wrong", "unfit"):
+                return {"ok": False, "why": "unknown"}
+            if kind == "unfit" and (served is None or served["track_id"] is None):
+                return {"ok": False, "why": "no-context"}
+            topic = served["topic"] if kind == "unfit" else ""
+            said = (user_id, url, kind, topic)
+            if on:
+                self._know_rater(user_id, name)
+                if self._db.execute(
+                    "INSERT OR IGNORE INTO corrections (user_id, url, kind, topic, at) "
+                    "VALUES (?, ?, ?, ?, ?)", (*said, self.clock()),
+                ).rowcount:
+                    self._feedback(server_id, url, kind)
+            elif self._db.execute(
+                "DELETE FROM corrections WHERE user_id = ? AND url = ? AND kind = ? "
+                "AND topic = ?", said,
+            ).rowcount:
+                if kind == "wrong":
+                    self._db.execute(
+                        "UPDATE votes SET down = MAX(0, down - 1) WHERE url = ?", (url,)
+                    )
+                    self._rejected = None
+                else:
+                    self._db.execute(
+                        "UPDATE topic_votes SET down = MAX(0, down - 1) "
+                        "WHERE topic = ? AND track_id = ?", (topic, served["track_id"]),
+                    )
+            votes = self._one("SELECT up, down FROM votes WHERE url = ?", url)
+            return {
+                "ok": True, **self._opinion(user_id, server_id, url),
+                "label": served["label"] if served else "",
+                "rejected": bool(votes and votes["down"] > votes["up"]),
+            }
+        return await self._call(write) or {"ok": False, "why": "unavailable"}
+
+    async def file_playlist(self, key: str, server_id: str, name: str, facts: dict) -> None:
+        """Note an AI playlist and what it was asked for: the context a
+        rating of it needs. `facts` is the saved playlist."""
+        def text(field: str) -> str:
+            value = facts.get(field)
+            return value if isinstance(value, str) else ""
+
+        def write() -> None:
+            stats, asked = facts.get("stats"), facts.get("requestedCount")
+            picked = stats.get("picked") if isinstance(stats, dict) else 0
+            self._db.execute(
+                "INSERT OR IGNORE INTO playlists (key, server_id, name, prompt, topic, "
+                "source, model, effort, requested, picked, at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (key, server_id, name, text("prompt"), text("topic"), text("source"),
+                 text("model"), text("effort"), asked if isinstance(asked, int) else 0,
+                 picked if isinstance(picked, int) else 0, self.clock()),
+            )
+        await self._call(write)
+
+    async def rate_playlist(
+        self, user_id: str, name: str, key: str, value: int | None,
+    ) -> dict | None:
+        """This person says the AI playlist `key` answers its request well
+        (1) or badly (-1), or takes that back (0). None as `value` leaves
+        their answer as it is. Returns {"value", "up", "down", "server_id",
+        "name"}, or None when there is no such playlist on file."""
+        def write() -> dict | None:
+            playlist = self._one("SELECT server_id, name FROM playlists WHERE key = ?", key)
+            if playlist is None:
+                return None
+            if value is not None:
+                self._know_rater(user_id, name)
+                self._db.execute(
+                    "DELETE FROM playlist_ratings WHERE user_id = ? AND key = ?", (user_id, key)
+                )
+            if value:
+                self._db.execute(
+                    "INSERT INTO playlist_ratings (user_id, key, value, at) VALUES (?, ?, ?, ?)",
+                    (user_id, key, 1 if value > 0 else -1, self.clock()),
+                )
+            counts = {r["value"]: r["n"] for r in self._all(
+                "SELECT value, COUNT(*) AS n FROM playlist_ratings WHERE key = ? "
+                "GROUP BY value", key,
+            )}
+            mine = self._one(
+                "SELECT value FROM playlist_ratings WHERE user_id = ? AND key = ?", user_id, key,
+            )
+            return {
+                **dict(playlist), "value": mine["value"] if mine else 0,
+                "up": counts.get(1, 0), "down": counts.get(-1, 0),
+            }
+        return await self._call(write)
+
+    async def playlist_opinions(self, user_id: str, server_id: str) -> dict[str, int]:
+        """This person's ratings of this server's AI playlists: key -> value."""
+        def read() -> dict[str, int]:
+            return {r["key"]: r["value"] for r in self._all(
+                "SELECT r.key, r.value FROM playlist_ratings r "
+                "JOIN playlists p ON p.key = r.key "
+                "WHERE r.user_id = ? AND p.server_id = ?", user_id, server_id,
+            )}
+        return await self._call(read, default={}) or {}
 
     def _was_served(self, server_id: str, url: str) -> bool:
         return self._served_for(server_id, url) is not None

@@ -18,7 +18,7 @@ app — both stay in sync through Firestore.
   last two years"), by voice key or the dashboard's AI Listen button
   ([how](docs/architecture/AI-PLAYLISTS.md)).
 - **A song catalog** that remembers which link is the right one, describes
-  how songs sound, learns from 👍 / 👎, grows by itself, and draws a map of
+  how songs sound, keeps each listener's 👍 / 👎, grows by itself, and draws a map of
   similar songs ([how](docs/architecture/TRACK-CATALOG.md)).
 - **Hardware keys** for [Stream Deck](docs/streamdeck-control.md) and
   [Logitech MX Creative Console](docs/creative-console-control.md).
@@ -181,7 +181,7 @@ discord-music-bot (database)
 │   ├── sessionCode, currentTrack, queue[], isPlaying, isPaused
 │   ├── loopMode, volume, voiceChannelId, textChannelId, seekPosition
 │   ├── searchQuery → searchResults[] (dashboard search round-trip)
-│   ├── trackVote → trackFeedback (👍 / 👎 round-trip)
+│   ├── trackFeedback (how many like the playing track)
 │   ├── playlists/{name} · aiPlaylists/{name} · aiBuilds/ · musicHistory/
 │   ├── history/ · dragStats/ · memberStats/ · growKeywords/ · catalogRuns/
 │   └── commandHistory/          # no client access: the bot serves it to members

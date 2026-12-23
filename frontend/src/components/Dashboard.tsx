@@ -265,6 +265,7 @@ function DashboardView({ sessionCode }: { sessionCode: string | undefined }) {
         isPaused={state.isPaused || !botConnected}
         serverId={serverId}
         feedback={state.trackFeedback}
+        membersUrl={membersUrl}
       />
       <PlaybackControls state={state} serverId={serverId} disabled={!botConnected} />
       {voiceUrl && sessionCode && (
@@ -285,7 +286,7 @@ function DashboardView({ sessionCode }: { sessionCode: string | undefined }) {
         searchQuery={state.searchQuery}
         searchPlaylistName={state.searchPlaylistName}
       />
-      <AiPlaylists serverId={serverId} />
+      <AiPlaylists serverId={serverId} membersUrl={membersUrl} />
       <CatalogGrowth
         serverId={serverId}
         membersUrl={membersUrl}

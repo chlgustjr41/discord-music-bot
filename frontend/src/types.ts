@@ -55,35 +55,32 @@ export interface ServerState {
   webVoiceModels?: string[];
   serverName?: string;
   serverIcon?: string;
-  // 👍 / 👎 on the playing track. `trackFeedback` is the bot's: where the
-  // playing link stands and the answer to the last vote from a dashboard.
-  // `trackVote` is the command a dashboard writes; the bot clears it.
+  // The bot's: how many people like the playing track, and whether its video
+  // is marked as the wrong version. Ratings are sent to `membersUrl`.
   trackFeedback?: TrackFeedback | null;
-  trackVote?: TrackVote | null;
 }
 
-// "good": this video is the song. "wrong": it is a cover, a live clip, not
-// the song at all — never pick it again. "unfit": the right song, but it
-// does not belong in the playlist that was asked for.
-export type TrackVerdict = "good" | "wrong" | "unfit";
+// "like" / "dislike": this person's taste in the song. "wrong": the video is
+// a cover, a live clip, not the song at all — never pick it again. "unfit":
+// the right song, but it does not belong in the playlist that was asked for.
+export type TrackVerdict = "like" | "dislike" | "wrong" | "unfit";
 
-export interface TrackVote {
-  url: string;
-  verdict: TrackVerdict;
-  voter: string;
-  at: string;
+// What one person said about a track.
+export interface TrackOpinion {
+  value: number; // 1 likes it, -1 dislikes it, 0 has not said
+  wrong: boolean;
+  unfit: boolean;
 }
 
 export interface TrackFeedback {
-  // The link these numbers are about. Shown only while it is the playing one.
+  // The link this is about. Shown only while it is the playing one.
   url: string;
-  up: number;
+  up: number; // people who like the song
   down: number;
   rejected: boolean;
   // Was this track chosen for a playlist on this server — and for which one.
   canUnfit: boolean;
   label: string;
-  last?: { voter: string; verdict: TrackVerdict; text: string } | null;
 }
 
 // A keyword someone added for the song catalog to search the web for
@@ -193,6 +190,10 @@ export interface AiPlaylist {
   model?: string;
   // Why it holds fewer songs than were asked for; "" or absent when it does not.
   shortfall?: string;
+  // How many people say it answers its request well, or badly. Absent until
+  // somebody does; their answers are filed under `ratingKey`.
+  rating?: { up: number; down: number };
+  ratingKey?: string;
   // How it was made. Absent on playlists built before the record existed.
   basis?: AiOrigin[];
   log?: AiLogEntry[];
@@ -377,6 +378,7 @@ export interface AiBuild {
   status: "starting" | "searching" | "picking" | "done" | "failed";
   label: string; // "kpop playlist"
   topic: string;
+  prompt?: string; // the words of the request as they were recognised
   source: "web" | "history_top" | "history_recent" | "taste";
   requestedCount: number;
   searched: boolean; // a web search ran for this build
