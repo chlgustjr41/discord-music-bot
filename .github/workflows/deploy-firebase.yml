@@ -1,0 +1,134 @@
+name: Deploy Firebase
+
+# Publishes the web dashboard (Firebase Hosting) and firestore.rules whenever
+# a change to either lands on master. Nothing else deploys from here: the bot
+# stack runs on the home NAS and is updated there (`make deploy`), because
+# nothing on the internet can reach it.
+#
+# OFF until the repository variable FIREBASE_AUTO_DEPLOY is set to "true":
+# without the two secrets below there is nothing to deploy with. While it is
+# off, a push shows this workflow as skipped. How to turn it on:
+# docs/operations/DEPLOYMENT.md, "Automatic website deploys".
+#
+# The workflow file itself is deliberately NOT in the path list: editing how
+# deploys work must not, by itself, publish whatever master happens to hold.
+on:
+  push:
+    branches: [master]
+    paths:
+      - "frontend/**"
+      - "firestore.rules"
+      - "firebase.json"
+      - ".firebaserc"
+  # A manual run, for a first deploy or a re-deploy with nothing changed.
+  workflow_dispatch:
+
+# The workflow token only reads the repo. Firebase access comes from the
+# service-account secret below, not from this token.
+permissions:
+  contents: read
+
+# One deploy at a time, in order. A deploy in flight is never cancelled:
+# half-published rules beside an old site is the state to avoid.
+concurrency:
+  group: deploy-firebase
+  cancel-in-progress: false
+
+jobs:
+  # The rules go live together with the site, so they pass their tests first.
+  rules:
+    if: vars.FIREBASE_AUTO_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: firestore-tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: firestore-tests/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: npm ci
+      - run: npm test
+
+  deploy:
+    needs: rules
+    runs-on: ubuntu-latest
+    # The two secrets live in this environment, which is restricted to master
+    # in the repository settings — so a workflow edited on some other branch
+    # cannot read them.
+    environment: production
+    steps:
+      # Manual runs can be started from any branch in the UI; only master may
+      # publish.
+      - name: Only master deploys
+        if: github.ref != 'refs/heads/master'
+        run: |
+          echo "::error::Deploys run from master only (this is ${GITHUB_REF})."
+          exit 1
+
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # The dashboard's build-time settings (the VITE_* values in
+      # frontend/.env, which is not committed). They end up in the public
+      # bundle, so they are not secret in themselves; a secret is simply the
+      # one place a multi-line file fits.
+      - name: Write the dashboard build settings
+        env:
+          FRONTEND_ENV: ${{ secrets.FRONTEND_ENV }}
+        run: |
+          if [ -z "$FRONTEND_ENV" ]; then
+            echo "::error::The FRONTEND_ENV secret is empty or missing."
+            exit 1
+          fi
+          printf '%s\n' "$FRONTEND_ENV" > frontend/.env
+          # A site built without its Firebase settings loads and then cannot
+          # connect to anything. Refuse to publish one.
+          grep -q '^VITE_FIREBASE_PROJECT_ID=.' frontend/.env || {
+            echo "::error::FRONTEND_ENV has no VITE_FIREBASE_PROJECT_ID."
+            exit 1
+          }
+
+      - name: Install
+        working-directory: frontend
+        run: npm ci
+
+      # CI runs the same tests, but beside this workflow, not before it: a
+      # deploy must not go out while they are still failing over there.
+      - name: Test
+        working-directory: frontend
+        run: npx vitest run
+
+      - name: Build
+        working-directory: frontend
+        run: npm run build
+
+      - name: Deploy hosting and Firestore rules
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            echo "::error::The FIREBASE_SERVICE_ACCOUNT secret is empty or missing."
+            exit 1
+          fi
+          test -s frontend/dist/index.html
+          key="$RUNNER_TEMP/firebase-service-account.json"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$key"
+          export GOOGLE_APPLICATION_CREDENTIALS="$key"
+          # Same pinned CLI as firestore-tests/. The project comes from
+          # .firebaserc; the rules and their database from firebase.json.
+          npx -y firebase-tools@15.35.0 deploy \
+            --only hosting,firestore:rules \
+            --non-interactive \
+            --message "${GITHUB_SHA::7}"
