@@ -141,156 +141,17 @@ function DashboardView({ sessionCode }: { sessionCode: string | undefined }) {
   }
 
   return (
-    <>
-      <header className="border-b bg-card/50 backdrop-blur supports-backdrop-filter:bg-card/60">
-        <div className="mx-auto max-w-3xl flex items-center px-4 py-3">
-          <button
-            type="button"
-            onClick={() => navigate("/")}
-            className="flex items-center gap-2 rounded-md px-2 py-1 -mx-2 text-sm font-semibold hover:bg-muted/50 transition-colors"
-            aria-label="Back to landing page"
-          >
-            <img src="/favicon.svg" alt="" className="h-6 w-6" />
-            <span>Jacky Music</span>
-          </button>
-        </div>
-      </header>
-      <div className="mx-auto max-w-3xl p-4 space-y-4">
-        {/* Header with server info */}
-        <Card>
-        <CardContent className="flex flex-wrap items-center gap-4 p-4">
-          {icon ? (
-            <img
-              src={icon}
-              alt=""
-              className="h-12 w-12 rounded-full object-cover"
-            />
-          ) : (
-            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-primary/10">
-              <Music className="h-6 w-6 text-primary" />
-            </div>
-          )}
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="truncate text-xl font-bold">
-                {state.serverName || "Jacky Music"}
-              </h1>
-              <div className={`h-2 w-2 shrink-0 rounded-full ${botConnected ? "bg-green-500" : "bg-red-500"}`} />
-            </div>
-            <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-              {botConnected && state.voiceChannelName && (
-                <>
-                  <span className="text-xs text-muted-foreground">{state.voiceChannelName}</span>
-                  <span className="text-xs text-muted-foreground/40">·</span>
-                </>
-              )}
-              <span className="text-xs text-muted-foreground">Session</span>
-              <Badge variant="secondary" className="font-mono text-xs">
-                {sessionCode}
-              </Badge>
-            </div>
-          </div>
-          {/* One wrapping cluster: at narrow widths the whole group drops to
-              its own line instead of squeezing (or clipping) the controls. */}
-          <div className="flex w-full flex-wrap items-center justify-end gap-1 sm:w-auto sm:gap-2">
-          <IdentityChip />
-          <PinServerButton serverId={serverId} serverName={state.serverName} />
-          <Button
-            variant="ghost"
-            size="sm"
-            className="shrink-0 text-muted-foreground hover:text-foreground"
-            onClick={handleReset}
-            disabled={resetting || !botConnected}
-            title="Force-restart the voice session (queue is preserved)"
-          >
-            {resetting ? (
-              <Loader2 className="mr-1 h-4 w-4 animate-spin" />
-            ) : (
-              <RotateCcw className="mr-1 h-4 w-4" />
-            )}
-            {resetting ? "Resetting…" : "Reset"}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="shrink-0 text-muted-foreground hover:text-foreground"
-            onClick={handleExit}
-            disabled={exiting}
-            title="Disconnect the bot and end this session"
-          >
-            {exiting ? (
-              <Loader2 className="mr-1 h-4 w-4 animate-spin" />
-            ) : (
-              <LogOut className="mr-1 h-4 w-4" />
-            )}
-            {exiting ? "Disconnecting…" : "Exit"}
-          </Button>
-          <AccountMenu />
-          </div>
-          {/* Its own full-width row rather than a member of the control
-              cluster: the avatars expand on hover, and sharing a wrapping row
-              with six buttons would either shove them around or clip the
-              expansion. `basis-full` puts it on a new line without needing a
-              second flex container. */}
-          <div className="flex basis-full justify-end">
-            <PresenceBar participants={participants} selfId={selfId} />
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Disconnected warning banner */}
-      {!botConnected && (
-        <Card className="border-destructive/50 bg-destructive/5">
-          <CardContent className="flex items-center gap-3 p-4">
-            <WifiOff className="h-5 w-5 shrink-0 text-destructive" />
-            <div>
-              <p className="text-sm font-medium text-destructive">
-                Bot disconnected
-              </p>
-              <p className="text-xs text-muted-foreground">
-                The bot has left the voice channel. Use{" "}
-                <code className="rounded bg-muted px-1">j!play</code> in
-                Discord to start a new session. Controls are disabled until the
-                bot reconnects.
-              </p>
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-      <NowPlaying
-        track={state.currentTrack}
-        isPaused={state.isPaused || !botConnected}
+    <div className="jb">
+      <Jukebox
         serverId={serverId}
-        feedback={state.trackFeedback}
+        sessionCode={sessionCode ?? state.sessionCode}
+        state={state}
+        people={participants}
+        selfId={selfId}
+        resetting={resetting}
+        onReset={handleReset}
+        onEnd={handleExit}
       />
-      <PlaybackControls state={state} serverId={serverId} disabled={!botConnected} />
-      {voiceUrl && sessionCode && (
-        <VoiceListen
-          url={voiceUrl}
-          sessionCode={sessionCode}
-          disabled={!botConnected}
-          offered={state.webVoiceModels}
-        />
-      )}
-      <Queue queue={state.queue} serverId={serverId} />
-      <SearchPanel serverId={serverId} searchResults={state.searchResults} searchQuery={state.searchQuery} searchPlaylistName={state.searchPlaylistName} />
-      <PlaylistManager
-        serverId={serverId}
-        currentQueue={state.queue}
-        currentTrack={state.currentTrack}
-        searchResults={state.searchResults}
-        searchQuery={state.searchQuery}
-        searchPlaylistName={state.searchPlaylistName}
-      />
-      <AiPlaylists serverId={serverId} />
-      <CatalogGrowth serverId={serverId} playingUrl={state.currentTrack?.url} />
-      <StatsPanel serverId={serverId} />
-      <MusicHistory serverId={serverId} />
-      <CommandHistory serverId={serverId} />
-      <ActivityLog entries={logEntries} />
-      <AiPlaylistDream serverId={serverId} />
-      </div>
-    </>
+    </div>
   );
 }

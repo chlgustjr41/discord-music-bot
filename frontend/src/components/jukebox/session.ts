@@ -1,0 +1,471 @@
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  collection, doc, getDoc, increment, limit, onSnapshot, orderBy, query, serverTimestamp,
+  setDoc, updateDoc,
+} from "firebase/firestore";
+import { db } from "../../firebase";
+import { useCatalogTracks } from "../../hooks/useCatalog";
+import { useSongMap, useTopPlays } from "../../hooks/useSongMap";
+import { getIdentityName, useIdentity } from "../../lib/identity";
+import { cap, elapsedOf, many, moved, queueKeys, shuffled, without } from "../../lib/jukebox";
+import { land as landOf, tones as tonesOf, type Land } from "../../lib/mapBorders";
+import { addTracksToQueue, bumpMemberStat } from "../../lib/social";
+import { joinSongs, playsOf, predictSongs, type Lit, type MapRegion, type MapSong } from "../../lib/songMap";
+import type { CatalogTrack, CurrentTrack, MusicHistoryEntry, ServerState, Track } from "../../types";
+import type { DiscSong } from "./Disc";
+
+/** A song as the dashboard shows it, wherever it came from. */
+export interface Song extends DiscSong {
+  thumbnail: string;
+  duration: number;
+  /** Its area on the map; -1 when the map has no place for it. */
+  region: number;
+  /** Its place in the map's list of songs; -1 when not on it. */
+  index: number;
+  catalog?: CatalogTrack;
+}
+
+/** A song in a list, with why it is there. */
+export interface Item {
+  song: Song;
+  /** The song that this one is like. */
+  because?: Song;
+  /** Whoever added it, a play count: shown where the artist would repeat. */
+  note?: string;
+  /** What stands for it where it came from (a history row's id). */
+  ref?: string;
+}
+
+export type Where = "end" | "next" | "now";
+export type Place = "songs" | "playlists" | "map" | "room";
+export type RoomTab = "here" | "taste" | "happened" | "catalog";
+
+export interface Draft {
+  /** The saved playlist being edited; absent for a new one. */
+  name?: string;
+  title: string;
+  tracks: Track[];
+}
+
+export interface GoTo {
+  tab?: RoomTab;
+  song?: Song;
+  list?: string;
+}
+
+export interface Toast {
+  key: number;
+  text: string;
+  undo?: () => void;
+}
+
+type Loose = { url?: string; title: string; artist?: string; thumbnail?: string; duration?: number };
+
+export interface Jukebox {
+  serverId: string;
+  sessionCode: string;
+  state: ServerState;
+  /** The name this browser adds songs under. */
+  me: string;
+  /** The bot is in a voice channel. */
+  connected: boolean;
+  resetting: boolean;
+
+  /** The songs on the map, with their tracks. Empty until it has loaded. */
+  songs: MapSong[];
+  regions: MapRegion[];
+  /** The areas' names, ready to show. */
+  areas: string[];
+  /** The colour (0 … 4) of an area; -1 for none. */
+  toneOf: (region: number) => number;
+  land: Land | null;
+  /** The catalog has answered: loaded, or the bot has none. */
+  mapReady: boolean;
+  find: (track: Loose) => number;
+  songOf: (track: Loose) => Song;
+  songAt: (index: number) => Song;
+
+  /** This server's most played songs, most first. */
+  top: MusicHistoryEntry[];
+  /** And its latest, newest first. */
+  recent: MusicHistoryEntry[];
+  /** Times each song of the map was played here: its place -> times. */
+  plays: Map<number, number>;
+  /** Songs not played here yet that lie closest to what is, the best first. */
+  likely: Lit["related"];
+
+  keys: string[];
+  toast: Toast | null;
+  say: (text: string, undo?: () => void | Promise<void>) => void;
+  hideToast: () => void;
+
+  add: (songs: Song | Song[], where?: Where, label?: string) => void;
+  addTracks: (tracks: Omit<Track, "requestedBy">[], where: Where, label: string) => void;
+  replace: (tracks: Omit<Track, "requestedBy">[], label: string) => void;
+  remove: (keys: string[]) => void;
+  move: (from: number, to: number) => void;
+  shuffle: () => void;
+  clear: () => void;
+  playNow: (key: string) => void;
+  playNext: (key: string) => void;
+  toggle: () => void;
+  skip: () => void;
+  loop: () => void;
+  seek: (seconds: number) => void;
+  setVolume: (value: number) => void;
+  announce: () => void;
+
+  go: (place: Place, to?: GoTo) => void;
+  edit: (draft: Draft) => void;
+}
+
+export const JukeboxContext = createContext<Jukebox | null>(null);
+
+export function useJukebox(): Jukebox {
+  const value = useContext(JukeboxContext);
+  if (!value) throw new Error("useJukebox is used outside of the dashboard");
+  return value;
+}
+
+/** Who asked for a song, as this reader sees it. */
+export const whoOf = (name: string | undefined, me: string) =>
+  !name ? "Someone" : name === me ? "You" : name;
+
+const FAILED = "That could not be saved. Check your connection and try again.";
+
+/** This server's latest plays, newest first. One row per song: its last play. */
+function useRecentPlays(serverId: string): MusicHistoryEntry[] {
+  const [rows, setRows] = useState<MusicHistoryEntry[]>([]);
+  useEffect(
+    () =>
+      onSnapshot(
+        query(collection(db, "servers", serverId, "musicHistory"), orderBy("addedAt", "desc"), limit(50)),
+        (snap) => setRows(snap.docs.map((d) => ({ ...d.data(), id: d.id }) as MusicHistoryEntry)),
+        (e) => console.warn("useRecentPlays: listen failed", e),
+      ),
+    [serverId],
+  );
+  return rows;
+}
+
+const nameKey = (title: string, artist: string | undefined) =>
+  `${title.trim().toLowerCase()}|${(artist ?? "").trim().toLowerCase()}`;
+
+interface Wiring {
+  serverId: string;
+  sessionCode: string;
+  state: ServerState;
+  resetting: boolean;
+  go: Jukebox["go"];
+  edit: Jukebox["edit"];
+}
+
+/** Everything the dashboard's parts share: the data, and what can be done. */
+export function useSession({ serverId, sessionCode, state, resetting, go, edit }: Wiring): Jukebox {
+  const me = useIdentity().name;
+  const { tracks } = useCatalogTracks(true);
+  const map = useSongMap(true);
+  const top = useTopPlays(serverId, true);
+  const recent = useRecentPlays(serverId);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  const songs = useMemo(() => (map && tracks ? joinSongs(map.places, tracks) : []), [map, tracks]);
+  const regions = useMemo(() => map?.regions ?? [], [map]);
+  const land = useMemo(
+    () => (songs.length ? landOf(songs, regions.length) : null),
+    [songs, regions.length],
+  );
+  const tones = useMemo(
+    () => tonesOf(regions.length, land?.neighbours ?? []),
+    [regions.length, land],
+  );
+  const areas = useMemo(
+    () => regions.map((r, i) => cap(r.name.replace(/ · /g, " and ")) || `Area ${i + 1}`),
+    [regions],
+  );
+  const lookup = useMemo(() => {
+    const byUrl = new Map<string, number>();
+    const byName = new Map<string, number>();
+    songs.forEach(({ track }, i) => {
+      if (track.url) byUrl.set(track.url, i);
+      byName.set(nameKey(track.title, track.artist), i);
+    });
+    return { byUrl, byName };
+  }, [songs]);
+  const plays = useMemo(() => playsOf(songs, top), [songs, top]);
+  const likely = useMemo(
+    () => predictSongs(songs, plays).filter(({ index }) => songs[index].track.url),
+    [songs, plays],
+  );
+  const keys = useMemo(() => queueKeys(state.queue ?? []), [state.queue]);
+
+  const toneOf = (region: number) => tones[region] ?? -1;
+  const find = (track: Loose) =>
+    (track.url ? lookup.byUrl.get(track.url) : undefined) ??
+    lookup.byName.get(nameKey(track.title ?? "", track.artist)) ?? -1;
+  const songAt = (index: number): Song => {
+    const { track, region } = songs[index];
+    return {
+      title: track.title, artist: track.artist ?? "", url: track.url ?? "",
+      thumbnail: track.thumbnail ?? "", duration: track.duration ?? 0,
+      region, index, tone: toneOf(region), genre: track.genres?.[0], catalog: track,
+    };
+  };
+  const songOf = (track: Loose): Song => {
+    const index = find(track);
+    const known = index >= 0 ? songs[index] : undefined;
+    return {
+      title: track.title || "Unknown", artist: track.artist ?? "", url: track.url ?? known?.track.url ?? "",
+      thumbnail: track.thumbnail || known?.track.thumbnail || "",
+      duration: track.duration || known?.track.duration || 0,
+      region: known?.region ?? -1, index, tone: known ? toneOf(known.region) : -1,
+      genre: known?.track.genres?.[0], catalog: known?.track,
+    };
+  };
+
+  const ref = doc(db, "servers", serverId);
+  const hideToast = () => {
+    clearTimeout(timer.current);
+    setToast(null);
+  };
+  const say: Jukebox["say"] = (text, undo) => {
+    clearTimeout(timer.current);
+    const key = Date.now();
+    setToast({
+      key, text,
+      undo: undo && (() => {
+        hideToast();
+        Promise.resolve(undo()).catch(() => say(FAILED));
+      }),
+    });
+    timer.current = setTimeout(() => setToast((t) => (t?.key === key ? null : t)), undo ? 8000 : 4000);
+  };
+  /** Runs a write; a failure is said, never thrown at the reader. */
+  const attempt = (run: () => Promise<void>) => {
+    run().catch((e) => {
+      console.warn("jukebox: write failed", e);
+      say(FAILED);
+    });
+  };
+  const liveQueue = async (): Promise<Track[]> => {
+    const snap = await getDoc(ref);
+    return snap.exists() ? ((snap.data().queue as Track[] | undefined) ?? []) : [];
+  };
+  const queue = state.queue ?? [];
+  const at = (key: string) => keys.indexOf(key);
+
+  const addTracks: Jukebox["addTracks"] = (list, where, label) => {
+    const stamped: Track[] = list
+      .filter((t) => t.url)
+      .map((t) => ({
+        title: t.title || "Unknown", artist: t.artist || "", url: t.url,
+        thumbnail: t.thumbnail || "", duration: t.duration || 0, requestedBy: getIdentityName(),
+      }));
+    if (!stamped.length) return;
+    const urls = stamped.map((t) => t.url);
+    attempt(async () => {
+      if (where === "end") {
+        await addTracksToQueue(serverId, stamped);
+      } else {
+        // Read at press time: what this goes in front of must be the queue
+        // as it is now, not as it was when the page was last drawn.
+        const current = await liveQueue();
+        await updateDoc(ref, {
+          queue: [...stamped, ...current],
+          ...(where === "now" ? { currentTrack: null, isPlaying: true } : {}),
+        });
+        bumpMemberStat(serverId, "queueAdds", stamped.length);
+      }
+      const text = where === "now" ? `Playing ${label}` : where === "next" ? `${label} plays next` : `Added ${label} to the queue`;
+      // A song that plays cannot be unplayed, so "now" has no Undo.
+      say(text, where === "now" ? undefined : async () => {
+        await updateDoc(ref, { queue: without(await liveQueue(), urls) });
+      });
+    });
+  };
+
+  const add: Jukebox["add"] = (given, where = "end", label) => {
+    const list = (Array.isArray(given) ? given : [given]).filter((s) => s.url);
+    if (!list.length) return;
+    addTracks(list, where, label ?? (list.length === 1 ? list[0].title : many(list.length, "song")));
+  };
+
+  const replace: Jukebox["replace"] = (list, label) => {
+    const before = queue;
+    const next: Track[] = list.filter((t) => t.url).map((t) => ({
+      title: t.title, artist: t.artist || "", url: t.url, thumbnail: t.thumbnail || "",
+      duration: t.duration || 0, requestedBy: getIdentityName(),
+    }));
+    if (!next.length) return;
+    attempt(async () => {
+      await updateDoc(ref, { queue: next });
+      say(`Queue replaced with ${label}`, () => updateDoc(ref, { queue: before }));
+    });
+  };
+
+  const remove: Jukebox["remove"] = (gone) => {
+    const places = gone.map(at).filter((i) => i >= 0).sort((a, b) => a - b);
+    if (!places.length) return;
+    const taken = places.map((i) => [i, queue[i]] as const);
+    attempt(async () => {
+      await updateDoc(ref, { queue: queue.filter((_, i) => !places.includes(i)) });
+      say(`Removed ${taken.length === 1 ? taken[0][1].title : many(taken.length, "song")}`, async () => {
+        const current = await liveQueue();
+        for (const [i, track] of taken) current.splice(Math.min(i, current.length), 0, track);
+        await updateDoc(ref, { queue: current });
+      });
+    });
+  };
+
+  const move: Jukebox["move"] = (from, to) => {
+    if (from === to || from < 0 || to < 0 || from >= queue.length || to >= queue.length) return;
+    const track = queue[from];
+    attempt(() => updateDoc(ref, { queue: moved(queue, from, to) }));
+    // The leaderboard counts how often each song is moved. Best effort.
+    if (track?.url) {
+      setDoc(
+        doc(db, "servers", serverId, "dragStats", track.url.replace(/[^A-Za-z0-9_-]/g, "_").slice(-100)),
+        {
+          title: track.title, artist: track.artist || "", thumbnail: track.thumbnail || "", url: track.url,
+          count: increment(1), lastDraggedAt: serverTimestamp(), lastDraggedBy: getIdentityName(),
+        },
+        { merge: true },
+      ).catch(() => {});
+      bumpMemberStat(serverId, "drags");
+    }
+  };
+
+  const shuffle = () => {
+    if (queue.length < 2) return;
+    const before = queue;
+    attempt(async () => {
+      await updateDoc(ref, { queue: shuffled(queue) });
+      say("Queue shuffled", () => updateDoc(ref, { queue: before }));
+    });
+  };
+
+  const clear = () => {
+    if (!queue.length) return;
+    const before = queue;
+    attempt(async () => {
+      await updateDoc(ref, { queue: [] });
+      // Whatever someone added in the meantime stays, after what comes back.
+      say(`Removed all ${many(before.length, "song")}`, async () => {
+        await updateDoc(ref, { queue: [...before, ...(await liveQueue())] });
+      });
+    });
+  };
+
+  const playNow: Jukebox["playNow"] = (key) => {
+    const i = at(key);
+    if (i < 0) return;
+    attempt(async () => {
+      // The song goes to the front, and a skip makes the bot play it.
+      await updateDoc(ref, { queue: moved(queue, i, 0), currentTrack: null, isPlaying: true });
+      say(`Playing ${queue[i].title}`);
+    });
+  };
+
+  const playNext: Jukebox["playNext"] = (key) => {
+    const i = at(key);
+    if (i <= 0) return;
+    const before = queue;
+    attempt(async () => {
+      await updateDoc(ref, { queue: moved(queue, i, 0) });
+      say(`${queue[i].title} plays next`, () => updateDoc(ref, { queue: before }));
+    });
+  };
+
+  const toggle = () =>
+    attempt(async () => {
+      if (!state.currentTrack && queue.length > 0) {
+        // Nothing plays but songs wait: a pause and a resume wakes the bot.
+        await updateDoc(ref, { isPaused: true });
+        await updateDoc(ref, { isPaused: false });
+        return;
+      }
+      await updateDoc(ref, { isPaused: !state.isPaused });
+    });
+
+  const skip = () => {
+    const was = state.currentTrack;
+    attempt(async () => {
+      await updateDoc(ref, { currentTrack: null, isPlaying: true });
+      if (was) say(`Skipped ${was.title}`);
+    });
+  };
+
+  const loop = () => {
+    const next = { off: "track", track: "queue", queue: "off" }[state.loopMode] ?? "off";
+    attempt(() => updateDoc(ref, { loopMode: next }));
+  };
+
+  const seek: Jukebox["seek"] = (seconds) =>
+    attempt(() => updateDoc(ref, { seekPosition: Math.max(0, Math.round(seconds)) }));
+
+  const setVolume: Jukebox["setVolume"] = (value) =>
+    attempt(() => updateDoc(ref, { volume: Math.max(0, Math.min(100, Math.round(value))) }));
+
+  const announce = () => {
+    const on = state.discordNotify === false;
+    attempt(async () => {
+      await updateDoc(ref, { discordNotify: on });
+      say(on ? "New songs are posted in the Discord text channel" : "The bot stays quiet in the text channel");
+    });
+  };
+
+  return {
+    serverId, sessionCode, state, me, connected: !!state.voiceChannelId, resetting,
+    songs, regions, areas, toneOf, land, mapReady: map !== undefined && tracks !== undefined,
+    find, songOf, songAt, top, recent, plays, likely, keys, toast, say, hideToast,
+    add, addTracks, replace, remove, move, shuffle, clear, playNow, playNext,
+    toggle, skip, loop, seek, setVolume, announce, go, edit,
+  };
+}
+
+/**
+ * Seconds of the playing song gone by. Counted from when the bot says the
+ * song began, then ticked here: the bot does not write every second.
+ */
+export function useElapsed(track: CurrentTrack | null, paused: boolean): number {
+  const [gone, setGone] = useState(0);
+  const sign = track ? `${track.url}\u0000${track.startedAt}` : "";
+  const length = track?.duration ?? 0;
+  const startedAt = track?.startedAt;
+  useEffect(() => {
+    // A new song, or the same one moved to another moment (a seek).
+    setGone(sign ? elapsedOf(startedAt, length, Date.now()) : 0);
+  }, [sign, startedAt, length]);
+  useEffect(() => {
+    if (!sign || paused) return;
+    const tick = setInterval(() => setGone((g) => (length > 0 ? Math.min(g + 1, length) : g + 1)), 1000);
+    return () => clearInterval(tick);
+  }, [sign, paused, length]);
+  return gone;
+}
+
+/** A clock that moves once a minute: for "12 min ago" and for start times. */
+export function useNow(everyMs = 60_000): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = setInterval(() => setNow(Date.now()), everyMs);
+    return () => clearInterval(tick);
+  }, [everyMs]);
+  return now;
+}
+
+/** How far the playing song has come, as a share: for the phone's thin thread. */
+export function useProgress(): number {
+  const { state, connected, resetting } = useJukebox();
+  const track = state.currentTrack;
+  const gone = useElapsed(track, state.isPaused || !connected || resetting);
+  return track && track.duration > 0 ? Math.min(1, gone / track.duration) : 0;
+}
+
+/** The moment a Firestore timestamp stands for, in milliseconds; 0 when it is not one yet. */
+export function millisOf(stamp: unknown): number {
+  const at = stamp as { toMillis?: () => number } | null | undefined;
+  return typeof at?.toMillis === "function" ? at.toMillis() : 0;
+}
