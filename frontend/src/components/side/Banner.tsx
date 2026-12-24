@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { Bookmark, ChevronDown, Copy, Info, LogOut, User } from "lucide-react";
 import { useAuth } from "../../hooks/useAuth";
@@ -7,7 +7,8 @@ import { many } from "../../lib/jukebox";
 import { PROBLEMS, signOutMember, useMemberLogin } from "../../lib/memberAccess";
 import { isAllowedPhotoUrl, isAnonymousId, type Participant } from "../../lib/presence";
 import { REMEMBERED_LIMIT_MS, describeIdleLimit, useRememberLogin } from "../../lib/rememberLogin";
-import { HOUSE } from "../jukebox/parts";
+import { emsOf, HOUSE, titleNames } from "../jukebox/parts";
+import { NameMark } from "../NameMark";
 import { useMost, type MemberStat } from "../jukebox/RoomStats";
 import { useJukebox } from "../jukebox/session";
 import { useSide } from "./context";
@@ -64,13 +65,12 @@ export function Banner({ onTurn, onNearTurn, onEnd }: {
   );
 }
 
-/** "‹server› Radio", turning to "‹voice channel› Radio" and back; pointing at
- *  it holds it still and shows both. A press goes to the next design. */
+/** "‹server› Radio", turning to "‹voice channel› Radio" and back, each with its
+ *  mark; pointing at it holds it still and shows both. A press goes to the next design. */
 function Sign({ onTurn, onNearTurn }: { onTurn: () => void; onNearTurn: () => void }) {
   const { state } = useJukebox();
-  const server = state.serverName?.trim();
-  const channel = state.voiceChannelName?.trim();
-  const names = [server, channel].filter((n): n is string => !!n);
+  const names = titleNames(state);
+  const [server, channel] = (["server", "channel"] as const).map((kind) => names.find((n) => n.kind === kind)?.name);
   const [turns, setTurns] = useState(0);
   const [held, setHeld] = useState(false);
   const several = names.length > 1;
@@ -83,16 +83,21 @@ function Sign({ onTurn, onNearTurn }: { onTurn: () => void; onNearTurn: () => vo
     setHeld(on);
     if (on) onNearTurn();
   };
-  const name = names.length ? names[turns % names.length] : HOUSE;
+  const up = names[turns % (names.length || 1)];
+  const ems = Math.max(...names.map((n) => emsOf(n.name, 0.53)), 2.7);
   const said = [server && `Server: ${server}`, channel && `Voice channel: ${channel}`].filter(Boolean);
   // The heading says it whole, whichever name is up.
   const whole = `${server || HOUSE} Radio${channel ? `, voice channel ${channel}` : ""}`;
   return (
-    <h1 className="sign" aria-label={whole}>
+    // On smaller screens it is laid out for the longer name, so it stays as it is when it turns.
+    <h1 className={cx("sign", ems > 5.5 && "long")} aria-label={whole} style={{ "--ems": ems } as CSSProperties}>
       <button type="button" data-turn-over data-tip={[...said, "Press to change the design"].join("\n")}
         aria-label={`${whole}. Change the design`}
         onClick={onTurn} onPointerEnter={hold(true)} onPointerLeave={hold(false)} onFocus={hold(true)} onBlur={hold(false)}>
-        <span className={cx(turns > 0 && "turned")} key={turns}>{name}</span><b>Radio</b>
+        <span className={cx("title-name", turns > 0 && "turned")} key={turns}>
+          {up && <NameMark of={up} state={state} />}<span>{up?.name ?? HOUSE}</span>
+        </span>
+        <b>Radio</b>
       </button>
     </h1>
   );

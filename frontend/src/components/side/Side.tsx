@@ -4,6 +4,7 @@ import {
 } from "lucide-react";
 import type { DesignProps } from "../design";
 import type { ServerState } from "../../types";
+import { useHands } from "../../hooks/useHands";
 import { typing } from "../jukebox/feel";
 import { Dialog } from "../jukebox/kit";
 import { usePlaylists } from "../jukebox/playlistData";
@@ -14,6 +15,7 @@ import { CarryView } from "./CarryView";
 import { SideContext, type Page, type Side as Shared } from "./context";
 import { Editor } from "./Editor";
 import { Finding } from "./Finding";
+import { Guests } from "./Guests";
 import { Happened } from "./Happened";
 import { How } from "./How";
 import { Button, Line, Tips, Toast } from "./kit";
@@ -113,6 +115,7 @@ export function Side({
         : place === "map" ? "map" : tab === "taste" ? "taste" : tab === "happened" ? "happened" : tab === "catalog" ? "finding" : "more",
       { song }),
   });
+  useHands(sessionCode, selfId);
   const { lists, loaded, failed } = usePlaylists(serverId);
   const maker = useMaker(serverId);
   const latest = useRef<{ jb: Jukebox; lists: typeof lists }>({ jb, lists });
@@ -136,6 +139,16 @@ export function Side({
    *  a menu may have been open since the song before. */
   const expect = (song: Song, by: string | undefined) =>
     setComing({ song, by, over: signOf(latest.current.jb.state.currentTrack) });
+  // Somebody let another song play: the bot takes the first of the queue next.
+  // So it is on the record here as soon as it is where they are.
+  const [seen, setSeen] = useState(sign);
+  if (seen !== sign) {
+    setSeen(sign);
+    const first = state.queue?.[0];
+    if (!sign && !coming && state.isPlaying && jb.connected && first) {
+      setComing({ song: jb.songOf(first), by: first.requestedBy, over: "" });
+    }
+  }
   const waits = new Set((state.queue ?? []).map((t) => t.url));
   const heard = new Set([...jb.recent, ...jb.top].map((t) => t.url));
 
@@ -146,6 +159,7 @@ export function Side({
     queued: (song) => !!song.url && waits.has(song.url),
     now: waiting ? { song: coming.song, by: coming.by, waiting: true }
       : track ? { song: jb.songOf(track), by: track.requestedBy, waiting: false } : null,
+    expect,
     playSong: (song) => {
       if (!song.url) return;
       expect(song, latest.current.jb.me);
@@ -304,6 +318,7 @@ export function Side({
               }}>End session</Button>
             </div>
           </Dialog>
+          <Guests />
           <CarryView />
           <MenuHost />
           <Tips />

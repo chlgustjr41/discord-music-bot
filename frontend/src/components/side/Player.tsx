@@ -8,6 +8,7 @@ import { time } from "../../lib/jukebox";
 import type { TrackFeedback, TrackVerdict } from "../../types";
 import { useJukebox } from "../jukebox/session";
 import { useSide } from "./context";
+import { Crate } from "./Crate";
 import { IconButton } from "./kit";
 import { RatingSignIn } from "./Members";
 import { menuNow, openMenu, watchMenu } from "./menus";
@@ -149,6 +150,7 @@ function Panel({ hand, fold }: { hand: Hand; fold: () => void }) {
         <Control icon={SkipForward} word="Next" tail=" song" disabled={keys.cannotSkip} onClick={next} />
         <Control icon={keys.LoopIcon} word={keys.loopWord} data-tip={keys.loopTip} on={keys.looping} disabled={!hand.can} onClick={jb.loop} />
       </div>
+      <Crate place="panel" />
     </section>
   );
 }
@@ -190,6 +192,7 @@ function Bar({ hand, fold }: { hand: Hand; fold: () => void }) {
       <button type="button" className="btn unfold" data-fold data-tip="Show the record player" aria-label="Show the player" onClick={fold}>
         <Disc3 aria-hidden="true" size={24} /><span>Show player</span>
       </button>
+      <Crate place="bar" />
     </section>
   );
 }
@@ -203,6 +206,19 @@ function Rate({ way }: { way: "up" | "down" }) {
   // The bot tells whether the song can be rated; an older one does not.
   if (!track || !feedback || !membersUrl) return <span className="rate-none" />;
   return <Answers key={track.url} way={way} url={track.url} feedback={feedback} membersUrl={membersUrl} />;
+}
+
+/** Somebody likes the song: thumbs rise from the button, for all to see. */
+function Cheer({ likes }: { likes: number }) {
+  const [was, setWas] = useState({ likes, times: 0 });
+  // Taken back, there is nothing to cheer.
+  if (was.likes !== likes) setWas({ likes, times: was.times + (likes > was.likes ? 1 : 0) });
+  if (!was.times) return null;
+  return (
+    <span className="cheer" key={was.times} aria-hidden="true">
+      {[34, 24, 20].map((size, i) => <ThumbsUp key={i} size={size} fill="currentColor" />)}
+    </span>
+  );
 }
 
 /**
@@ -259,6 +275,7 @@ function Answers({ way, url, feedback, membersUrl }: {
       onBlur={(e: FocusEvent) => { if (e.relatedTarget && !box.current?.contains(e.relatedTarget)) setOpen(false); }}>
       {one(first, 0)}
       <div className="roll">{all.slice(1).map((answer, i) => one(answer, i + 1))}</div>
+      <Cheer likes={feedback.up} />
       <RatingSignIn rating={rating} />
     </div>
   );

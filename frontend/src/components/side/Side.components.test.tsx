@@ -486,3 +486,148 @@ describe("more", () => {
     expect(screen.getByText("The list of commands is for members of the server")).toBeInTheDocument();
   });
 });
+
+describe("together", () => {
+  const HANDS = "presence/ABC123/hands";
+  let turn = 0;
+  /** What Milo's page says of their hand. */
+  const milo = (move: Data | null, done = false) =>
+    act(async () => change(`${HANDS}/u2`, move && { tab: "milos", turn, done, at: { toMillis: () => ++clock }, ...move }));
+  let clock = 0;
+  const held = (over: Data = {}) => ({
+    kind: "disc", zone: "record", x: 0, y: 0, to: 0, from: -1, title: "new", artist: "new band", url: "https://youtu.be/new", thumbnail: "", ...over,
+  });
+  const says = () => document.querySelector(".crate-says")?.textContent ?? "";
+  const spines = () => document.querySelectorAll(".records .sleeve").length;
+
+  // The page has no layout here: the player on the left, the record in it, and the crate below that.
+  const boxes: [string, number, number, number, number][] = [
+    [".records", 20, 520, 460, 150], [".crate", 0, 500, 500, 400], [".player .disc", 50, 50, 300, 300], [".left", 0, 0, 500, 900], [".song, .song *", 600, 300, 600, 80],
+  ];
+  /** The test environment knows no pointers, and no element that scrolls the page. */
+  class Pointer extends MouseEvent {
+    pointerId = 1;
+    pointerType = "mouse";
+  }
+  beforeEach(() => {
+    turn++;
+    vi.stubGlobal("PointerEvent", Pointer);
+    Object.defineProperty(document, "scrollingElement", { value: document.documentElement, configurable: true });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const [, x, y, w, h] = boxes.find(([q]) => this.matches(q)) ?? ["", 0, 0, 0, 0];
+      return new DOMRect(x, y, w, h);
+    });
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(460);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const lift = async (what: Element) => {
+    await act(async () => {
+      fireEvent.pointerDown(what, { button: 0, clientX: 650, clientY: 340 });
+      fireEvent.pointerMove(window, { buttons: 1, clientX: 630, clientY: 340 });
+      fireEvent.pointerMove(window, { buttons: 1, clientX: 600, clientY: 340 });
+    });
+  };
+  const over = (x: number, y: number) => act(async () => void fireEvent.pointerMove(window, { buttons: 1, clientX: x, clientY: y }));
+  const letGo = (x: number, y: number) => act(async () => void fireEvent.pointerUp(window, { clientX: x, clientY: y }));
+
+  it("turns the dial along with somebody else's hand, and saves nothing", async () => {
+    open();
+    const dial = screen.getByRole("slider", { name: "Volume" });
+    await milo({ kind: "dial", value: 80 });
+    expect(dial).toHaveAttribute("aria-valuenow", "80");
+    expect(server().volume).toBe(50);
+    await milo(null);
+    expect(dial).toHaveAttribute("aria-valuenow", "50");
+  });
+  it("rolls the queue out for a record in somebody else's hand, with the place it is held over", async () => {
+    open();
+    expect(document.querySelector(".crate")).toBeNull();
+    await milo(held());
+    expect(document.querySelector(".carried.guest")).toBeInTheDocument();
+    expect(says()).toBe("3 songs up nextMilo has a record in hand.");
+    expect(spines()).toBe(3);
+    await milo(held({ zone: "crate", to: 1 }));
+    expect(says()).toBe("Milo: 2nd in lineAfterone" + "one bandBeforetwotwo band");
+    // One that comes from the queue itself is out of the line meanwhile.
+    await milo(held({ zone: "crate", to: 2, from: 0 }));
+    expect(spines()).toBe(2);
+    expect(says()).toContain("Milo: last in line");
+    expect(queue()).toBe("one two six");
+  });
+  it("takes no notice of what a closed page left behind", async () => {
+    await milo(held());
+    open();
+    expect(document.querySelector(".crate, .carried")).toBeNull();
+    // Unless it is still at it.
+    await milo(held());
+    expect(document.querySelector(".crate")).toBeInTheDocument();
+  });
+  it("shows what somebody else let play before the bot has taken it", async () => {
+    open();
+    const { queue: list } = server();
+    await act(async () => change(SERVER, { ...fake.docs.get(SERVER), currentTrack: null, isPlaying: true, queue: [track("new"), ...list!] }));
+    expect(song()).toHaveTextContent("new");
+    await act(async () => change(SERVER, { ...fake.docs.get(SERVER), currentTrack: { ...track("new"), startedAt: "t1" }, queue: list }));
+    expect(song()).toHaveTextContent("new");
+  });
+  it("cheers for a like, whoever it is from", async () => {
+    const likes = (up: number) => ({ url: track("now").url, up, down: 0, rejected: false, canUnfit: false, label: "" });
+    open(undefined, { trackFeedback: likes(1), membersUrl: "https://bot.example/control/members" } as never);
+    expect(document.querySelector(".cheer")).toBeNull();
+    await act(async () => change(SERVER, { ...fake.docs.get(SERVER), trackFeedback: likes(2) }));
+    expect(document.querySelector(".cheer")).toBeInTheDocument();
+  });
+
+  it("rolls the queue out as soon as a song is over the player, and tells the others", async () => {
+    open();
+    await lift(row(/^six/));
+    expect(document.querySelector(".crate")).toBeNull();
+    expect(fake.docs.get(`${HANDS}/u1`)).toBeUndefined();
+    await over(490, 340);
+    expect(document.querySelector(".crate")).toBeInTheDocument();
+    // Its own record is in the hand, not in the line.
+    expect(spines()).toBe(2);
+    await waitFor(() => expect(fake.docs.get(`${HANDS}/u1`)).toMatchObject({ kind: "disc", zone: "record", title: "six", from: 2, done: false }));
+    await over(600, 340);
+    await waitFor(() => expect(fake.docs.get(`${HANDS}/u1`)).toBeUndefined());
+    await letGo(600, 340);
+    expect(queue()).toBe("one two six");
+  });
+  it("stores a song of the queue at another place", async () => {
+    open();
+    await lift(row(/^six/));
+    await over(300, 200);
+    await over(24, 600);
+    expect(says()).toMatch(/^Plays next/);
+    await letGo(24, 600);
+    await waitFor(() => expect(queue()).toBe("six one two"));
+    expect(server().currentTrack).toMatchObject({ title: "now" });
+  });
+  it("stores a song from elsewhere between two others, and plays it when it is put on the record", async () => {
+    fake.online = { status: "done", results: [{ ...track("fresh"), duration: 100 }, { ...track("other"), duration: 100 }] };
+    open();
+    await tab("Add songs");
+    await act(async () => void fireEvent.change(screen.getByRole("searchbox"), { target: { value: "fresh" } }));
+    await lift(await screen.findByRole("listitem", { name: /^fresh/ }));
+    await over(300, 200);
+    await over(20 + 38 + 2, 600);
+    expect(says()).toMatch(/^2nd in line/);
+    // Somebody takes the first song away in the meantime: it still goes in front of the same one.
+    await act(async () => change(SERVER, { ...fake.docs.get(SERVER), queue: server().queue!.slice(1) }));
+    await over(20 + 10, 600);
+    expect(says()).toMatch(/^Plays next/);
+    await letGo(20 + 10, 600);
+    await waitFor(() => expect(queue()).toBe("fresh two six"));
+
+    await lift(await screen.findByRole("listitem", { name: /^other/ }));
+    await over(200, 200);
+    await letGo(200, 200);
+    await waitFor(() => expect(queue()).toBe("other fresh two six"));
+    expect(server()).toMatchObject({ currentTrack: null, isPlaying: true });
+    expect(song()).toHaveTextContent("other");
+  });
+});

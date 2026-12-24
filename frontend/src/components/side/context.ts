@@ -43,6 +43,8 @@ export interface Side {
 
   now: Now | null;
   playSong: (song: Song) => void;
+  /** Shows a song on the player ahead of the bot, which was told of it. */
+  expect: (song: Song, by: string | undefined) => void;
   /** Plays a song of the queue. */
   playKey: (key: string) => void;
   next: () => void;

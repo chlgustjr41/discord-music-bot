@@ -17,7 +17,7 @@ export const isTouch = () => asks("(pointer: coarse)");
 export const EASE = "cubic-bezier(.2, .8, .2, 1)";
 
 /** Which movement side.css makes of a change. */
-export type Move = "forward" | "back" | "fold" | "maker" | "fade";
+export type Move = "forward" | "back" | "fold" | "maker" | "about" | "beside" | "fade";
 let moving: ViewTransition | null = null;
 
 /**

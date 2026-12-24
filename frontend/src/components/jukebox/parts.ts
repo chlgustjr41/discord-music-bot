@@ -1,11 +1,28 @@
 import type { ReactNode } from "react";
 import { ArrowUpToLine, Map as MapIcon, Play, Plus } from "lucide-react";
+import type { ServerState } from "../../types";
 import type { MenuItem } from "./kit";
 import type { Item, Jukebox, Song } from "./session";
 
 /** The name over the door when the server's own is not known. */
 export const HOUSE = "Jacky";
 export const TITLE = `${HOUSE} Radio`;
+
+/** A name that the title turns to. */
+export interface TitleName {
+  kind: "server" | "channel";
+  name: string;
+}
+export function titleNames({ serverName, voiceChannelName }: Pick<ServerState, "serverName" | "voiceChannelName">): TitleName[] {
+  const names: TitleName[] = [
+    { kind: "server", name: serverName?.trim() ?? "" },
+    { kind: "channel", name: voiceChannelName?.trim() ?? "" },
+  ];
+  return names.filter((n) => n.name);
+}
+/** About how wide a name is, in ems, where a Latin letter takes `latin` of one;
+ *  Korean, Japanese and Chinese characters take a whole one in any lettering. */
+export const emsOf = (name: string, latin: number) => [...name].reduce((sum, c) => sum + (c >= "\u2e80" ? 1 : latin), 0);
 
 /** A list of songs under one name: a row of the racks, a playlist, an answer. */
 export interface Rack {

@@ -62,16 +62,15 @@ export function SongList({ rows, queue, extra, pick, label, mark }: {
   const isNow = (song: Song) => !queue && !!song.url && now?.song.url === song.url;
   const start = (row: Row) => (queue ? playKey(row.key) : playSong(row.song));
 
+  const moveTo = (key: string, to: number, before: string | undefined) => {
+    const session = live();
+    const others = session.keys.filter((k) => k !== key);
+    const place = before === undefined ? others.length : others.indexOf(before);
+    // Its neighbour left the queue as well: then the place it had will do.
+    session.move(session.keys.indexOf(key), place < 0 ? Math.min(to, others.length) : place);
+  };
   const { list, down } = useRows({
-    move: queue && !picking
-      ? (key, to, before) => {
-          const session = live();
-          const others = session.keys.filter((k) => k !== key);
-          const place = before === undefined ? others.length : others.indexOf(before);
-          // Its neighbour left the queue as well: then the place it had will do.
-          session.move(session.keys.indexOf(key), place < 0 ? Math.min(to, others.length) : place);
-        }
-      : undefined,
+    move: queue && !picking ? moveTo : undefined,
     onHold: (key, spot) => {
       const row = byKey(key);
       if (row) openMenu(spot, menuOf(row));
@@ -82,6 +81,8 @@ export function SongList({ rows, queue, extra, pick, label, mark }: {
       const playing = isNow(row.song);
       return {
         song: row.song, can: can && !playing && !!row.song.url, play: () => start(row),
+        key: queue ? key : undefined, place: queue ? rows.indexOf(row) : -1, keeps: !!row.song.url,
+        store: (to, before) => (queue ? moveTo(key, to, before) : live().add(row.song, { to, before })),
         why: playing ? "It is playing already" : !row.song.url ? "There is no link to this song yet" : "The bot is away",
       };
     },

@@ -1,5 +1,6 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { Ellipsis, Headphones, Minus, Play, Plus, Search } from "lucide-react";
+import { createPortal } from "react-dom";
+import { Ellipsis, Headphones, Maximize2, Minus, Play, Plus, Search } from "lucide-react";
 import { cap, many } from "../../lib/jukebox";
 import { SEARCH_QUERY_MAX } from "../../lib/limits";
 import { PROBLEMS } from "../../lib/memberAccess";
@@ -14,8 +15,9 @@ import { IconButton, Nothing, Picture } from "./kit";
 import { Members } from "./Members";
 import { openMenu } from "./menus";
 import { AddOne } from "./SongList";
+import { SongFull } from "./SongFull";
 import { songMenu } from "./songMenus";
-import { cx } from "./tools";
+import { cx, morph } from "./tools";
 
 /** The song map: songs that sound alike lie close together, and lines part
  *  the kinds of music. */
@@ -86,7 +88,29 @@ function Chart({ start }: { start: Song | null }) {
   const shown = chosen >= 0 ? chosen : point;
   const onMap = useMemo(() => songs.slice(0, placed), [songs, placed]);
   const counts = useMemo(() => areas.map((_, i) => onMap.filter((s) => s.region === i).length), [areas, onMap]);
-  const pick = (index: number) => setChosenId(index < 0 ? null : songs[index].track.id);
+
+  // The floating panel with all of the song, and what it is drawn into: the
+  // panes cut off whatever reaches over their edge.
+  const [full, setFull] = useState<Element | null>(null);
+  if (full && chosen < 0) setFull(null);
+  const expand = () => {
+    pick(shown);
+    const page = box.current?.closest(".sd") ?? null;
+    morph("about", () => setFull(page));
+  };
+  const shrink = () => {
+    // The keys go back to where they came from, unless they are elsewhere on
+    // the page. A button that was pressed and is off since has left them nowhere.
+    const at = document.activeElement;
+    const back = !at || at === document.body || !!at.closest(".song-full");
+    morph("beside", () => setFull(null));
+    if (back) setTimeout(() => document.querySelector<HTMLElement>(".sd [data-expand]")?.focus({ preventScroll: true }), 60);
+  };
+  const pick = (index: number) => {
+    // A press beside the dots puts the panel away first, and then the song.
+    if (index < 0 && full) shrink();
+    else setChosenId(index < 0 ? null : songs[index].track.id);
+  };
 
   const matches = useMemo(() => (q ? searchSongs(songs, q).matches : ours ? [...plays.keys()] : null), [q, ours, songs, plays]);
   const shine = useMemo(
@@ -148,7 +172,7 @@ function Chart({ start }: { start: Song | null }) {
   const hint = !matches ? TALK
     : !matches.length ? (ours ? "None of the songs played here is on the map yet." : "No song found. Try another word.")
     : ours ? `${many(matches.length, "song")} were played here. The bigger the dot, the more often.`
-    : `${many(matches.length, "song")} found. They are the bright dots.`;
+    : `${many(matches.length, "song")} found. ${matches.length === 1 ? "It is the bright dot" : "They are the bright dots"}.`;
   const song = shown >= 0 ? jb.songAt(shown) : null;
   return (
     <div className="map">
@@ -195,9 +219,9 @@ function Chart({ start }: { start: Song | null }) {
             {zoom.k > 1.01 && <button type="button" className="whole" onClick={() => engine.current?.glide(0.01)}>Whole map</button>}
           </div>
         </div>
-        <aside className={cx("about", song && "full")} aria-live="polite" aria-label={song ? "The song" : "Kinds of music"}>
+        <aside className={cx("about", song && "full", full && "away")} aria-live="polite" aria-label={song ? "The song" : "Kinds of music"}>
           {song ? (
-            <About index={shown} song={song} pick={pick} more={(el) => openMenu(el, menuFor(song))} />
+            <About index={shown} song={song} pick={pick} more={(el) => openMenu(el, menuFor(song))} expand={expand} />
           ) : (
             <>
               <h2>Pick a kind of music</h2>
@@ -214,16 +238,19 @@ function Chart({ start }: { start: Song | null }) {
           )}
         </aside>
       </div>
+      {full && song && createPortal(
+        <SongFull index={shown} pick={pick} more={(el) => openMenu(el, menuFor(song))} close={shrink} />, full)}
     </div>
   );
 }
 
-/** The song that is pointed at, or chosen. */
-function About({ index, song, pick, more }: {
+/** The song that is pointed at, or chosen: in short. SongFull has the rest. */
+function About({ index, song, pick, more, expand }: {
   index: number;
   song: Song;
   pick: (index: number) => void;
   more: (el: Element) => void;
+  expand: () => void;
 }) {
   const jb = useJukebox();
   const { playSong } = useSide();
@@ -244,6 +271,7 @@ function About({ index, song, pick, more }: {
         <IconButton icon={Play} tip="Play now" disabled={!jb.connected || !song.url} onClick={() => playSong(song)} />
         <AddOne song={song} />
         <IconButton icon={Ellipsis} tip="More for this song" onClick={(e) => more(e.currentTarget)} />
+        <IconButton icon={Maximize2} tip="Show everything about this song" onClick={expand} data-expand />
       </div>
       {closest.length > 0 && (
         <>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, type PointerEvent as Press, type RefObject } from "react";
-import { carryTo, ceiling as pageCeiling, drop, isOver, letGo, take, type Taken } from "./carry";
+import { carryTo, ceiling as pageCeiling, drop, letGo, take, zoneAt, type Taken } from "./carry";
 import { EASE, animate, still } from "./tools";
 
 interface Rows {
@@ -49,13 +49,21 @@ export function useRows(rows: Rows): { list: RefObject<HTMLOListElement | null>;
     const was = seen.current;
     const map = new Map(now.map((r) => [keyOf(r), r.offsetTop]));
     if (was && was.w === w && !still()) {
+      const high = now[0]?.offsetHeight ?? 0;
+      // One that went further than its neighbours made room for is what was
+      // moved, by somebody else as well: it goes over the others.
+      const far = now.filter((r) => Math.abs((was.map.get(keyOf(r)) ?? map.get(keyOf(r)) ?? 0) - (map.get(keyOf(r)) ?? 0)) > high * 1.5);
       for (const r of now) {
         const a = was.map.get(keyOf(r));
         const b = map.get(keyOf(r)) ?? 0;
         if (a === undefined) {
           if (was.map.size) animate(r, [{ opacity: 0 }, { opacity: 1 }], 260);
         } else if (Math.abs(a - b) > 1) {
-          animate(r, [{ transform: `translateY(${a - b}px)` }, { transform: "none" }], { duration: 300, easing: EASE });
+          const over = far.length === 1 && far[0] === r;
+          const going = animate(r, [{ transform: `translateY(${a - b}px)` }, { transform: "none" }], { duration: over ? 520 : 380, easing: EASE });
+          if (!over || !going) continue;
+          r.classList.add("passing");
+          going.finished.catch(() => {}).finally(() => r.classList.remove("passing"));
         }
       }
     }
@@ -143,7 +151,7 @@ export function useRows(rows: Rows): { list: RefObject<HTMLOListElement | null>;
     };
     const outside = (m: PointerEvent) => {
       const r = el.getBoundingClientRect();
-      return isOver(m) || m.clientX < r.left - 24 || m.clientX > r.right + 24 || m.clientY < Math.max(top() - 8, r.top - 44);
+      return zoneAt(m) !== "out" || m.clientX < r.left - 24 || m.clientX > r.right + 24 || m.clientY < Math.max(top() - 8, r.top - 44);
     };
     const go = (m: PointerEvent) => {
       if (m.pointerId !== e.pointerId) return;
@@ -193,7 +201,7 @@ export function useRows(rows: Rows): { list: RefObject<HTMLOListElement | null>;
       if (up && touch && !moved) latest.current.onHold?.(key, u);
       if (out) {
         el.classList.remove("sorting");
-        void drop(up && isOver(u), () => row.classList.remove("taken"));
+        void drop(up, () => row.classList.remove("taken"));
         return;
       }
       if (!sorts) {

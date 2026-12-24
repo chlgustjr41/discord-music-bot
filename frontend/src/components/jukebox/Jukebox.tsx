@@ -6,12 +6,14 @@ import { isFinished } from "../../lib/aiBuild";
 import { many } from "../../lib/jukebox";
 import { isAllowedPhotoUrl, isAnonymousId, type Participant } from "../../lib/presence";
 import type { DesignProps } from "../design";
+import type { ServerState } from "../../types";
+import { NameMark } from "../NameMark";
 import { Disc } from "./Disc";
 import { typing, useMedia } from "./feel";
 import { Dialog } from "./kit";
 import { Listen } from "./Listen";
 import { MapPlace } from "./MapPlace";
-import { HOUSE } from "./parts";
+import { emsOf, HOUSE, titleNames } from "./parts";
 import { PlaylistEdit } from "./PlaylistEdit";
 import { Playlists } from "./Playlists";
 import { Before, Queue, Toast } from "./QueuePane";
@@ -31,28 +33,31 @@ const PLACES: [Place, string, LucideIcon][] = [
 ];
 
 const TURN_MS = 7000;
-/** About how wide a name is in the sign's lettering, in ems; Korean, Japanese
- *  and Chinese characters take more than twice the room of a Latin letter. */
-const emsOf = (name: string) => [...name].reduce((sum, c) => sum + (c >= "\u2e80" ? 1 : 0.39), 0);
+/** How wide a letter of the sign's narrow lettering is, in ems. */
+const LETTER = 0.39;
+
+/** The room that a name's mark and the space after it take, in ems. */
+const MARK_EMS = 1.1;
 
 /**
  * The name over the door: "‹server› Radio", turning every few seconds to
- * "‹voice channel› Radio" and back. Pointing at the name (or focusing it)
+ * "‹voice channel› Radio" and back, each with its mark. Pointing at the name (or focusing it)
  * holds it still and shows both in full. "Radio" itself turns the whole
  * dashboard over to its next design.
  */
-function Sign({ server, channel, onTurn, onNearTurn }: {
-  server?: string;
-  channel?: string;
+function Sign({ state, onTurn, onNearTurn }: {
+  state: ServerState;
   onTurn: () => void;
   onNearTurn: () => void;
 }) {
-  const names = [server, channel].map((n) => n?.trim() ?? "").filter(Boolean);
+  const names = titleNames(state);
+  const [server, channel] = (["server", "channel"] as const).map((kind) => names.find((n) => n.kind === kind)?.name);
   const [turns, setTurns] = useState(0);
   const [held, setHeld] = useState(false);
   const several = names.length > 1;
   // Sized for the longer of the two, so the sign does not change as it turns.
-  const ems = Math.max(emsOf(HOUSE), ...names.map(emsOf));
+  const ems = Math.max(emsOf(HOUSE, LETTER), ...names.map((n) => emsOf(n.name, LETTER) + MARK_EMS));
+  const up = names[turns % (names.length || 1)];
   useEffect(() => {
     if (!several || held) return;
     const timer = setInterval(() => setTurns((n) => n + 1), TURN_MS);
@@ -62,10 +67,12 @@ function Sign({ server, channel, onTurn, onNearTurn }: {
   return (
     <div className="sign">
       <h1 style={{ "--ems": ems } as CSSProperties}>
-        {names.length ? (
+        {up ? (
           <span className="name" tabIndex={0} {...hold}>
-            <span className="sr">{names.join(", ")}</span>
-            <span className={"turn" + (turns ? " in" : "")} key={turns} aria-hidden="true">{names[turns % names.length]}</span>
+            <span className="sr">{names.map((n) => n.name).join(", ")}</span>
+            <span className={"turn" + (turns ? " in" : "")} key={turns} aria-hidden="true">
+              <NameMark of={up} state={state} /><span className="text">{up.name}</span>
+            </span>
           </span>
         ) : HOUSE}{" "}
         <button type="button" className="radio" data-turn-over title="Turn over to the original design"
@@ -76,9 +83,9 @@ function Sign({ server, channel, onTurn, onNearTurn }: {
       {names.length > 0 && (
         <div className="whole" role="tooltip">
           <dl>
-            {server?.trim() && (<><dt>Server</dt><dd>{server.trim()}</dd></>)}
+            {server && (<><dt>Server</dt><dd>{server}</dd></>)}
             <dt>Voice channel</dt>
-            <dd>{channel?.trim() || "Not connected"}</dd>
+            <dd>{channel || "Not connected"}</dd>
           </dl>
         </div>
       )}
@@ -311,7 +318,7 @@ export function Jukebox({ serverId, sessionCode, state, people, selfId, resettin
       <Link to="/" className="logo" aria-label="Jacky Music home page" title="Jacky Music home page">
         <img src="/favicon.svg" alt="" width={36} height={36} />
       </Link>
-      <Sign server={state.serverName} channel={state.voiceChannelName} onNearTurn={onNearTurn}
+      <Sign state={state} onNearTurn={onNearTurn}
         onTurn={() => void onTurn().catch(() => jb.say("The next design could not be loaded. Refresh the page and try again."))} />
       <Crowd people={people} selfId={selfId} max={faces} />
     </header>

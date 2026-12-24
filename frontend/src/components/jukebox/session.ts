@@ -38,7 +38,10 @@ export interface Item {
   ref?: string;
 }
 
-export type Where = "end" | "next" | "now";
+/** A place in the queue: before this song of it (none at its end). Should that
+ *  be gone by then, the number has to do. */
+export interface Slot { to: number; before: string | undefined }
+export type Where = "end" | "next" | "now" | Slot;
 export type Place = "songs" | "playlists" | "map" | "room";
 export type RoomTab = "here" | "taste" | "happened" | "catalog";
 
@@ -314,6 +317,10 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
     updateDoc(ref, { queue: reordered(before, await liveQueue()) });
   const queue = state.queue ?? [];
   const at = (key: string) => keys.indexOf(key);
+  const slotIn = (current: Track[], { to, before }: Slot) => {
+    const place = before === undefined ? current.length : queueKeys(current).indexOf(before);
+    return place < 0 ? Math.min(to, current.length) : place;
+  };
 
   const addTracks: Jukebox["addTracks"] = (list, where, label) => {
     const stamped: Track[] = list
@@ -324,6 +331,7 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
       }));
     if (!stamped.length) return;
     const urls = stamped.map((t) => t.url);
+    let first = -1;
     attempt(async () => {
       if (where === "end") {
         await addTracksToQueue(serverId, stamped);
@@ -331,13 +339,14 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
         // Read at press time: what this goes in front of must be the queue
         // as it is now, not as it was when the page was last drawn.
         const current = await liveQueue();
+        first = typeof where === "string" ? 0 : slotIn(current, where);
         await updateDoc(ref, {
-          queue: [...stamped, ...current],
+          queue: [...current.slice(0, first), ...stamped, ...current.slice(first)],
           ...(where === "now" ? { currentTrack: null, isPlaying: true } : {}),
         });
         bumpMemberStat(serverId, "queueAdds", stamped.length);
       }
-      const text = where === "now" ? `Playing ${label}` : where === "next" ? `${label} plays next` : `Added ${label} to the queue`;
+      const text = where === "now" ? `Playing ${label}` : first === 0 ? `${label} plays next` : `Added ${label} to the queue`;
       // A song that plays cannot be unplayed, so "now" has no Undo.
       say(text, where === "now" ? undefined : async () => {
         await updateDoc(ref, { queue: without(await liveQueue(), urls) });

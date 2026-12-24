@@ -3,6 +3,7 @@ import { TAIL } from "../../lib/jukebox";
 import { useElapsed, useJukebox, type Song } from "../jukebox/session";
 import { handNow, watchHand } from "./carry";
 import { useSide, type DiscFace } from "./context";
+import { armNow, dialNow, share, unshare, watchGuests } from "./live";
 
 // ── the arm and the record, in numbers ─────────────────────────────────
 
@@ -58,6 +59,8 @@ export interface Hand {
   pos: number;
   done: number;
   hold: Hold | null;
+  /** It is somebody else who holds it: it glides after what is heard of them. */
+  led: boolean;
   put: (hold: Hold) => void;
   drop: (how: Drop) => void;
   toggle: () => void;
@@ -81,7 +84,12 @@ export function usePlayer(): Hand {
   const seekable = !!track && can && length > 0;
   const gone = useElapsed(track, !playing);
 
-  const [hold, setHold] = useState<Hold | null>(null);
+  const [own, setHold] = useState<Hold | null>(null);
+  const arm = useSyncExternalStore(watchGuests, armNow);
+  const led = !own && !!arm && !!track;
+  const hold: Hold | null = own ?? (led
+    ? { done: arm.value, ...(arm.arm >= 0 ? { arm: arm.arm, off: arm.arm < ARM_OFF } : {}) }
+    : null);
   const held = useRef<Hold | null>(null);
   // Where the reader just sent the song, shown until the bot confirms it.
   const [sent, setSent] = useState<{ at: number; sign: string } | null>(null);
@@ -102,15 +110,19 @@ export function usePlayer(): Hand {
 
   // The dial is turned here and sent once the hand rests: the room hears one
   // change of volume, not one for every degree.
+  // Everyone else sees it turn all the while.
   const [volume, setVolume] = useState<number | null>(null);
+  const heard = useSyncExternalStore(watchGuests, dialNow);
   const resting = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(resting.current), []);
   const turnVolume = (value: number) => {
     const v = Math.max(0, Math.min(100, Math.round(value)));
     setVolume(v);
+    share({ kind: "dial", value: v });
     clearTimeout(resting.current);
     resting.current = setTimeout(() => {
       jb.setVolume(v);
+      share({ kind: "dial", value: v }, true);
       // Let the bot's answer arrive before the dial follows the room again.
       resting.current = setTimeout(() => setVolume(null), 1500);
     }, 350);
@@ -127,17 +139,20 @@ export function usePlayer(): Hand {
     down: playing && !changing,
     landed: !!now && landed === now.song.url,
     done: length > 0 ? pos / length : 0,
-    hold,
+    hold, led,
     put: (h) => {
       held.current = h;
       setHold(h);
+      share({ kind: "arm", value: h.done, arm: h.arm ?? -1 });
     },
     drop: (how) => {
       const h = held.current;
       held.current = null;
       setHold(null);
       if (how === "press") return toggle();
-      if (!h || how === "cancel") return;
+      if (!h) return;
+      if (how === "cancel") return unshare();
+      share({ kind: "arm", value: h.done, arm: h.arm ?? -1 }, true);
       if (h.off) {
         if (playing) jb.toggle();
         return;
@@ -146,12 +161,19 @@ export function usePlayer(): Hand {
       if (how === "arm" && !playing) toggle();
     },
     toggle,
-    slide: (seconds) => setSlide(seconds === null ? null : { at: seconds, sign }),
+    slide: (seconds) => {
+      setSlide(seconds === null ? null : { at: seconds, sign });
+      if (seconds === null) unshare();
+      else if (length > 0) share({ kind: "arm", value: seconds / length, arm: -1 });
+    },
     slid: () => {
-      if (sliding !== null) seekTo(sliding);
+      if (sliding !== null) {
+        if (length > 0) share({ kind: "arm", value: sliding / length, arm: -1 }, true);
+        seekTo(sliding);
+      }
       setSlide(null);
     },
-    volume: volume ?? state.volume ?? 0,
+    volume: volume ?? heard ?? state.volume ?? 0,
     setVolume: turnVolume,
   };
 }

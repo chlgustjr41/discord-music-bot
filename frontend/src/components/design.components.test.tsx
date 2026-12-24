@@ -2,9 +2,9 @@
  * The dashboard's three designs: the title turns from each to the next and
  * round again, and the session is not touched by it.
  */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fake = vi.hoisted(() => ({ state: {} as Record<string, unknown>, updateDoc: vi.fn(async () => {}) }));
 
@@ -66,6 +66,36 @@ describe("the title", () => {
   it("says both names to a screen reader, whichever is up", () => {
     open();
     expect(screen.getByRole("heading", { level: 1 })).toHaveAccessibleName(/^Rooftop Radio, voice channel Lounge/);
+  });
+
+  describe.each(["side", "jukebox"])("in the %s design", (design) => {
+    const mark = () => document.querySelector("h1 .name-mark");
+    const ICON = "https://cdn.discordapp.com/icons/1/abc.png?size=1024";
+    beforeEach(() => localStorage.setItem("jacky:design", design));
+    afterEach(() => void vi.useRealTimers());
+
+    it("marks the server with its icon and the channel with Discord's sign, as they turn", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      fake.state = { ...fake.state, serverIcon: ICON };
+      open();
+      await waitFor(() => expect(mark()).toHaveClass("server"));
+      expect(mark()?.parentElement).toHaveTextContent("Rooftop");
+      expect(mark()?.querySelector("img")).toHaveAttribute("src", "https://cdn.discordapp.com/icons/1/abc.png?size=128");
+      await act(async () => {}); // the clock starts once the design is up
+      act(() => void vi.advanceTimersByTime(7100));
+      expect(mark()).toHaveClass("channel");
+      expect(mark()?.parentElement).toHaveTextContent("Lounge");
+      expect(mark()?.querySelector("svg")).toBeInTheDocument();
+    });
+
+    it("has the server's first letter when there is no icon, or it does not load", async () => {
+      fake.state = { ...fake.state, serverIcon: ICON };
+      open();
+      await waitFor(() => expect(mark()?.querySelector("img")).toBeInTheDocument());
+      fireEvent.error(mark()!.querySelector("img")!);
+      expect(mark()?.querySelector("img")).toBeNull();
+      expect(mark()).toHaveTextContent(/^R$/);
+    });
   });
 
   it("is Jacky Radio while no name is known", () => {

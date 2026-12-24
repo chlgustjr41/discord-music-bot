@@ -130,7 +130,8 @@ export function Tips() {
       pressed = tipped(e);
     };
     const over = (e: PointerEvent) => {
-      if (e.pointerType !== "mouse") return;
+      // Nor is there a word on anything while something is dragged across it.
+      if (e.pointerType !== "mouse" || e.buttons) return;
       const el = tipped(e);
       if (el && el === pressed) return;
       pressed = null;

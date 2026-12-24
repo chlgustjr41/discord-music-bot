@@ -9,7 +9,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { isAllowedArtworkUrl, safeArtworkUrl } from "./artwork";
+import { isAllowedArtworkUrl, safeArtworkUrl, serverIconUrl } from "./artwork";
 
 describe("safeArtworkUrl — what real artwork looks like", () => {
   it.each([
@@ -163,4 +163,18 @@ describe("safeArtworkUrl — junk out of the database", () => {
       "https://i.ytimg.com/vi/x/mqdefault.jpg",
     );
   });
+});
+
+describe("serverIconUrl — the icon beside the server's name", () => {
+  it("asks Discord for a small one", () => {
+    expect(serverIconUrl("https://cdn.discordapp.com/icons/1/0123abcd.png?size=1024"))
+      .toBe("https://cdn.discordapp.com/icons/1/0123abcd.png?size=128");
+  });
+  it("asks for one that stands still when the server's own moves", () => {
+    expect(serverIconUrl("https://cdn.discordapp.com/icons/1/a_0123abcd.gif?size=1024"))
+      .toBe("https://cdn.discordapp.com/icons/1/a_0123abcd.png?size=128");
+  });
+  it.each(["https://evil.example/icon.png", "https://cdn.discordapp.com.evil.test/icons/1/a.png", "", undefined])(
+    "has none for %s", (icon) => expect(serverIconUrl(icon)).toBeNull(),
+  );
 });

@@ -74,6 +74,22 @@ export function safeArtworkUrl(url: unknown): string | null {
   return parsed.href;
 }
 
+/**
+ * The Discord server's icon at the size of a letter, or `null` without one.
+ * The bot stores it large, and moving when the server has an animated one;
+ * beside a name it is small and stands still.
+ */
+export function serverIconUrl(icon: unknown): string | null {
+  const safe = safeArtworkUrl(icon);
+  if (!safe) return null;
+  const url = new URL(safe);
+  if (url.hostname === "cdn.discordapp.com") {
+    url.pathname = url.pathname.replace(/\.gif$/, ".png");
+    url.searchParams.set("size", "128");
+  }
+  return url.href;
+}
+
 export function isAllowedArtworkUrl(url: unknown): boolean {
   return safeArtworkUrl(url) !== null;
 }

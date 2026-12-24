@@ -62,7 +62,7 @@ const middleOf = (el: Element | null) => {
  * the bar: see `morph` in tools.ts, and side.css.
  */
 export function RecordPlayer({ hand }: { hand: Hand }) {
-  const { song, seekable, spins, down, done, hold, face, landed } = hand;
+  const { song, seekable, spins, down, done, hold, led, face, landed } = hand;
   const disc = useRef<HTMLDivElement>(null);
   const arm = useRef<SVGSVGElement>(null);
   const turning = useRef<{ last: number; from: number; sum: number } | null>(null);
@@ -136,7 +136,7 @@ export function RecordPlayer({ hand }: { hand: Hand }) {
           <path d="M150 150L44 45A149 149 0 0 1 90 14ZM150 150L256 255A149 149 0 0 1 210 286Z" fill="#fff" opacity=".075" />
         </svg>
       </div>
-      <svg className={cx("arm", hold && "held")} ref={arm} viewBox="0 0 420 340" aria-hidden="true">
+      <svg className={cx("arm", led ? "led" : hold && "held")} ref={arm} viewBox="0 0 420 340" aria-hidden="true">
         <g className="lever" style={{ transform: `rotate(${turn}deg)`, transformOrigin: "362px 52px" }}
           onPointerDown={takeArm} onPointerMove={moveArm} onPointerUp={dropArm} onPointerCancel={dropArm}>
           <title>{turn <= ARM_OFF ? "Press to play" : "Drag to another moment, or press to pause"}</title>

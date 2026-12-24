@@ -135,8 +135,9 @@ describe("every Firestore image goes through the allowlist", () => {
     );
     expect(rendersArtwork.length).toBeGreaterThanOrEqual(10);
     for (const [path, source] of rendersArtwork) {
-      // `pictureOf` checks for a whole design at once; it has its own test below.
-      expect(source, path).toMatch(/safeArtworkUrl|\bpictureOf\(/);
+      // Both of the others check through it: `pictureOf` for a whole design at
+      // once (tested below), `serverIconUrl` for the icon (lib/artwork.test.ts).
+      expect(source, path).toMatch(/safeArtworkUrl|\bpictureOf\(|\bserverIconUrl\(/);
     }
   });
 

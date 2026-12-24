@@ -453,7 +453,12 @@ html.jb-open, html.jb-open body { height: 100%; overflow: hidden; }
     @media (max-width: 1240px) { .sign h1 { --most: 32px; --least: 24px; } }
     .sign h1 { display: flex; align-items: baseline; gap: .28em; white-space: nowrap; }
     .sign h1 .name { min-width: 0; display: flex; }
-    .sign h1 .turn { min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0 .1em 0 2px; margin-right: -.1em; }
+    .sign h1 .turn { min-width: 0; display: flex; align-items: baseline; gap: .22em; }
+    .sign h1 .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0 .1em 0 2px; margin-right: -.1em; }
+    .name-mark { flex: none; align-self: center; display: grid; place-items: center; width: .86em; height: .86em; border-radius: 50%; overflow: hidden; }
+    .name-mark.server { background: var(--card-up); color: var(--paper); font: 700 .5em/1 var(--strip); width: 1.72em; height: 1.72em; }
+    .name-mark.channel { color: var(--lavender); }
+    .name-mark img, .name-mark svg { display: block; width: 100%; height: 100%; object-fit: cover; }
     .sign h1 .turn.in { animation: jb-name .5s ease both; }
     /* "Radio" tips a little under the pointer: pressed, the whole page turns over. */
     .sign h1 .radio { flex: none; font: inherit; padding: 3px 0; margin: -3px 0; border-radius: 6px; transition: transform .25s ease, color .25s ease; }
