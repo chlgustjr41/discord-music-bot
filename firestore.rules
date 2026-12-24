@@ -535,6 +535,64 @@ service cloud.firestore {
             && request.resource.data.get('photoURL', null) == null);
     }
 
+    // ── Hands on the record player ───────────────────────────────────────
+    // What one person is doing there right now, for the others to see it move:
+    // a record held over the player, the volume dial or the arm being turned.
+    // One small document per person, gone a moment after the hand lets go. It
+    // changes nothing by itself — what comes of it is written to the session.
+    //
+    // The id says whose it is, exactly as in `participants` above (and must
+    // stay so: ANON_ID in frontend/src/lib/presence.ts). The shape and bounds
+    // are those of frontend/src/lib/hands.ts. The song's texts are free text
+    // from a stranger, like a queue item's; the dashboard checks the picture's
+    // host before it loads one.
+    match /presence/{sessionCode}/hands/{pid} {
+      function isOwnHand() {
+        return (request.auth != null && request.auth.uid == pid)
+          || pid.matches('anon_[A-Za-z0-9_-]{8,64}');
+      }
+      function isText(v, most) {
+        return v is string && v.size() <= most;
+      }
+      function isWithin(v, low, high) {
+        return v is number && v >= low && v <= high;
+      }
+      function validHand() {
+        let d = request.resource.data;
+        return d.keys().hasAll(['kind', 'tab', 'turn', 'done', 'at'])
+          && isText(d.tab, 16) && d.tab.size() >= 1
+          && d.turn is int && d.turn >= 0
+          && d.done is bool
+          && d.at == request.time
+          && (validDisc(d) || validDial(d) || validArm(d));
+      }
+      function validDisc(d) {
+        return d.kind == 'disc'
+          && d.keys().hasOnly(['kind', 'tab', 'turn', 'done', 'at', 'zone',
+               'x', 'y', 'to', 'from', 'title', 'artist', 'url', 'thumbnail'])
+          && d.zone in ['record', 'crate']
+          && isWithin(d.x, -1, 1) && isWithin(d.y, -1, 1)
+          && d.to is int && isWithin(d.to, 0, 5000)
+          && d.from is int && isWithin(d.from, -1, 5000)
+          && isText(d.title, 300) && isText(d.artist, 300)
+          && isText(d.url, 2048) && isText(d.thumbnail, 2048);
+      }
+      function validDial(d) {
+        return d.kind == 'dial'
+          && d.keys().hasOnly(['kind', 'tab', 'turn', 'done', 'at', 'value'])
+          && isWithin(d.value, 0, 100);
+      }
+      function validArm(d) {
+        return d.kind == 'arm'
+          && d.keys().hasOnly(['kind', 'tab', 'turn', 'done', 'at', 'value', 'arm'])
+          && isWithin(d.value, 0, 1) && isWithin(d.arm, -1, 90);
+      }
+
+      allow read: if true;
+      allow create, update: if isOwnHand() && validHand();
+      allow delete: if isOwnHand();
+    }
+
 
     // Default deny
     match /{document=**} {
