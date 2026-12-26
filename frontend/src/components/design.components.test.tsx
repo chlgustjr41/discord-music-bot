@@ -1,10 +1,10 @@
 /**
- * The dashboard's two sides: "Radio" in the title turns to the original
- * design, "New design" turns back, and the session is not touched by either.
+ * The dashboard's three designs: the title turns from each to the next and
+ * round again, and the session is not touched by it.
  */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fake = vi.hoisted(() => ({ state: {} as Record<string, unknown>, updateDoc: vi.fn(async () => {}) }));
 
@@ -33,13 +33,16 @@ const open = () =>
       </Routes>
     </MemoryRouter>,
   );
-const radio = () => screen.findByRole("button", { name: "Radio" });
-const back = () => screen.findByRole("button", { name: "New design" });
+// The button in the title of each design; a press goes to the next one.
+const side = () => screen.findByRole("button", { name: /Change the design$/ });
+const jukebox = () => screen.findByRole("button", { name: "Radio" });
+const original = () => screen.findByRole("button", { name: "New design" });
+const html = document.documentElement;
 
 // Loaded ahead: on a busy machine, preparing its many files for the first
 // time can take longer than a test waits for a button.
 beforeAll(async () => {
-  await import("./OriginalDashboard");
+  await Promise.all([import("./jukebox/Jukebox"), import("./OriginalDashboard")]);
 }, 30_000);
 
 beforeEach(() => {
@@ -62,57 +65,102 @@ describe("the title", () => {
 
   it("says both names to a screen reader, whichever is up", () => {
     open();
-    expect(screen.getByRole("heading", { level: 1 })).toHaveAccessibleName(/^Rooftop, Lounge\s*Radio$/);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveAccessibleName(/^Rooftop Radio, voice channel Lounge/);
+  });
+
+  describe.each(["side", "jukebox"])("in the %s design", (design) => {
+    const mark = () => document.querySelector("h1 .name-mark");
+    const ICON = "https://cdn.discordapp.com/icons/1/abc.png?size=1024";
+    beforeEach(() => localStorage.setItem("jacky:design", design));
+    afterEach(() => void vi.useRealTimers());
+
+    it("marks the server with its icon and the channel with Discord's sign, as they turn", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      fake.state = { ...fake.state, serverIcon: ICON };
+      open();
+      await waitFor(() => expect(mark()).toHaveClass("server"));
+      expect(mark()?.parentElement).toHaveTextContent("Rooftop");
+      expect(mark()?.querySelector("img")).toHaveAttribute("src", "https://cdn.discordapp.com/icons/1/abc.png?size=128");
+      await act(async () => {}); // the clock starts once the design is up
+      act(() => void vi.advanceTimersByTime(7100));
+      expect(mark()).toHaveClass("channel");
+      expect(mark()?.parentElement).toHaveTextContent("Lounge");
+      expect(mark()?.querySelector("svg")).toBeInTheDocument();
+    });
+
+    it("has the server's first letter when there is no icon, or it does not load", async () => {
+      fake.state = { ...fake.state, serverIcon: ICON };
+      open();
+      await waitFor(() => expect(mark()?.querySelector("img")).toBeInTheDocument());
+      fireEvent.error(mark()!.querySelector("img")!);
+      expect(mark()?.querySelector("img")).toBeNull();
+      expect(mark()).toHaveTextContent(/^R$/);
+    });
   });
 
   it("is Jacky Radio while no name is known", () => {
     fake.state = { ...fake.state, serverName: "", voiceChannelName: "" };
     open();
-    expect(screen.getByRole("heading", { level: 1 })).toHaveAccessibleName("Jacky Radio");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveAccessibleName(/^Jacky Radio/);
   });
 });
 
-describe("turning over", () => {
-  it("goes to the original design and back, leaving the session alone", async () => {
+describe("turning to the next design", () => {
+  it("goes round all three, leaving the session alone and nothing of a design behind", async () => {
     open();
-    fireEvent.click(await radio());
-    expect(await back()).toHaveFocus();
+    expect(html).toHaveClass("sd-open");
+    fireEvent.click(await side());
+    expect(await jukebox()).toHaveFocus();
+    expect(html).not.toHaveClass("sd-open");
+    expect(html.style.fontSize).toBe("");
+    expect(html.dataset.look).toBeUndefined();
+
+    fireEvent.click(await jukebox());
+    expect(await original()).toHaveFocus();
     expect(screen.queryByRole("button", { name: "Radio" })).toBeNull();
     expect(screen.getByRole("heading", { level: 1, name: "Rooftop" })).toBeInTheDocument();
-    expect(document.documentElement).toHaveClass("original");
+    expect(html).toHaveClass("original");
 
-    fireEvent.click(await back());
-    expect(await radio()).toHaveFocus();
-    expect(document.documentElement).not.toHaveClass("original");
+    fireEvent.click(await original());
+    expect(await side()).toHaveFocus();
+    expect(html).not.toHaveClass("original");
+    expect(html).toHaveClass("sd-open");
     expect(fake.updateDoc).not.toHaveBeenCalled();
   });
 
   it("is remembered for the next visit", async () => {
     const first = open();
-    fireEvent.click(await radio());
-    await back();
+    fireEvent.click(await side());
+    fireEvent.click(await jukebox());
+    await original();
     first.unmount();
     const second = open();
-    fireEvent.click(await back());
-    await radio();
+    fireEvent.click(await original());
+    await side();
     second.unmount();
     open();
-    expect(await radio()).toBeInTheDocument();
+    expect(await side()).toBeInTheDocument();
+  });
+
+  it("starts with the first design when the one kept is not known", async () => {
+    localStorage.setItem("jacky:design", "marble");
+    open();
+    expect(await side()).toBeInTheDocument();
   });
 
   it("uses the browser's own turning where there is one", async () => {
     const start = vi.fn((change: () => void) => {
-      expect(document.documentElement.dataset.turn).toBe("original");
+      expect(html.dataset.turn).toBe("jukebox");
       change();
       return { ready: Promise.reject(new Error("skipped")), finished: Promise.resolve() };
     });
     Object.assign(document, { startViewTransition: start });
     try {
       open();
-      fireEvent.click(await radio());
-      await back();
+      fireEvent.click(await side());
+      await jukebox();
       expect(start).toHaveBeenCalledOnce();
-      await waitFor(() => expect(document.documentElement.dataset.turn).toBeUndefined());
+      await waitFor(() => expect(html.dataset.turn).toBeUndefined());
     } finally {
       delete (document as { startViewTransition?: unknown }).startViewTransition;
     }

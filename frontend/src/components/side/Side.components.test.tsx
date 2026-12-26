@@ -1,0 +1,633 @@
+/**
+ * The dashboard's third design, whole: what each press writes to the document
+ * that the bot reads, what is asked before something is lost, and what a
+ * reader is told. Driven against a small stand-in for the database.
+ */
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ServerState, Track } from "../../types";
+
+type Data = Record<string, unknown>;
+const fake = vi.hoisted(() => ({
+  /** Documents by path. */
+  docs: new Map<string, Record<string, unknown>>(),
+  watchers: new Set<() => void>(),
+  online: { status: "idle", results: [] as unknown[] } as Record<string, unknown>,
+  /** What the bot was asked to look for. */
+  asked: "",
+  people: [] as Record<string, unknown>[],
+}));
+const SERVER = "servers/s1";
+const change = (path: string, data: Data | null) => {
+  if (data) fake.docs.set(path, data);
+  else fake.docs.delete(path);
+  fake.watchers.forEach((tell) => tell());
+};
+
+vi.mock("../../firebase", () => ({ db: {}, auth: {}, app: {} }));
+vi.mock("firebase/firestore", () => {
+  const snapOf = (path: string) => ({
+    id: path.split("/").pop(), exists: () => fake.docs.has(path), data: () => fake.docs.get(path), metadata: { hasPendingWrites: false },
+  });
+  const inside = (path: string) => [...fake.docs.keys()].filter((k) => k.startsWith(`${path}/`) && !k.slice(path.length + 1).includes("/"));
+  const tell = () => fake.watchers.forEach((f) => f());
+  const put = async (ref: { path: string }, data: Data) => {
+    fake.docs.set(ref.path, { ...fake.docs.get(ref.path), ...data });
+    tell();
+  };
+  const at = (_db: unknown, ...path: string[]) => ({ path: path.join("/") });
+  return {
+    collection: at, doc: at, query: (ref: unknown) => ref, orderBy: vi.fn(), limit: vi.fn(), where: vi.fn(),
+    onSnapshot: (ref: { path: string }, next: (snap: unknown) => void) => {
+      const send = () =>
+        next(ref.path.split("/").length % 2 ? { docs: inside(ref.path).map(snapOf), forEach: (f: (d: unknown) => void) => inside(ref.path).map(snapOf).forEach(f) } : snapOf(ref.path));
+      fake.watchers.add(send);
+      send();
+      return () => fake.watchers.delete(send);
+    },
+    getDoc: async (ref: { path: string }) => snapOf(ref.path),
+    getDocs: async (ref: { path: string }) => ({ docs: inside(ref.path).map(snapOf) }),
+    setDoc: put, updateDoc: put, addDoc: async (ref: { path: string }, data: Data) => put({ path: `${ref.path}/new` }, data),
+    deleteDoc: async (ref: { path: string }) => {
+      fake.docs.delete(ref.path);
+      tell();
+    },
+    writeBatch: () => {
+      const jobs: (() => void)[] = [];
+      return {
+        set: (ref: { path: string }, data: Data) => jobs.push(() => fake.docs.set(ref.path, data)),
+        delete: (ref: { path: string }) => jobs.push(() => fake.docs.delete(ref.path)),
+        commit: async () => {
+          jobs.forEach((job) => job());
+          tell();
+        },
+      };
+    },
+    increment: (n: number) => n, serverTimestamp: () => new Date(), runTransaction: vi.fn(), arrayUnion: vi.fn(),
+  };
+});
+vi.mock("firebase/auth", () => ({ onAuthStateChanged: () => () => {}, getAuth: vi.fn(), GoogleAuthProvider: vi.fn() }));
+vi.mock("../../hooks/useAuth", () => ({
+  useAuth: () => ({ user: null, loading: false, error: null, signInWithGoogle: vi.fn(), logout: vi.fn() }),
+}));
+vi.mock("../../lib/identity", async (real) => ({
+  ...(await real<typeof import("../../lib/identity")>()),
+  getIdentityName: () => "Ada", useIdentity: () => ({ name: "Ada", nickname: "Ada", named: true, accountName: "" }),
+}));
+vi.mock("../../lib/social", () => ({
+  bumpMemberStat: vi.fn(),
+  addTracksToQueue: async (_id: string, tracks: Track[]) => {
+    const server = fake.docs.get("servers/s1")!;
+    fake.docs.set("servers/s1", { ...server, queue: [...(server.queue as Track[]), ...tracks] });
+    fake.watchers.forEach((f) => f());
+  },
+}));
+vi.mock("../jukebox/useOnline", () => ({
+  useOnline: (q: string) => {
+    fake.asked = q;
+    return q ? fake.online : { status: "idle", results: [] };
+  },
+}));
+
+import { Side } from "./Side";
+import { keepFor } from "./tools";
+
+const track = (title: string, requestedBy = "Milo"): Track =>
+  ({ title, artist: `${title} band`, url: `https://www.youtube.com/watch?v=${title.padEnd(11, "0")}`, thumbnail: "", duration: 200, requestedBy });
+const queue = () => (fake.docs.get(SERVER)!.queue as Track[]).map((t) => t.title).join(" ");
+const server = () => fake.docs.get(SERVER) as unknown as ServerState;
+const onEnd = vi.fn();
+const onTurn = vi.fn(async () => {});
+
+const person = (uid: string, name: string, focused: boolean) => ({ uid, name, photoURL: null, focused, updatedAt: 0, color: "" });
+
+/** The page with the document behind it, as the dashboard holds it. */
+function Page() {
+  const [, again] = useState(0);
+  useState(() => fake.watchers.add(() => again((n) => n + 1)));
+  return (
+    <MemoryRouter>
+      <Side serverId="s1" sessionCode="ABC123" state={{ ...server() }} selfId="u1" resetting={false} exiting={false} log={[]}
+        people={fake.people as never}
+        onReset={vi.fn()} onEnd={onEnd} onTurn={onTurn} onNearTurn={vi.fn()} />
+    </MemoryRouter>
+  );
+}
+function open(songs = ["one", "two", "six"], over: Partial<ServerState> = {}) {
+  change(SERVER, {
+    sessionCode: "ABC123", serverName: "Rooftop", voiceChannelName: "Lounge", voiceChannelId: "1", isPaused: false,
+    loopMode: "off", volume: 50, currentTrack: { ...track("now"), startedAt: "t0" },
+    queue: songs.map((t, i) => track(t, i ? "Milo" : "Ada")), ...over,
+  });
+  return render(<Page />);
+}
+const press = async (what: HTMLElement) => {
+  await act(async () => void fireEvent.click(what));
+};
+const button = (name: string | RegExp, where: ReturnType<typeof within> | typeof screen = screen) => where.getByRole("button", { name });
+const tab = (name: string) => press(within(screen.getByRole("navigation", { name: "Pages" })).getByRole("button", { name }));
+const row = (name: RegExp) => screen.getByRole("listitem", { name });
+const menuFor = async (el: HTMLElement) => {
+  await act(async () => void fireEvent.contextMenu(el));
+};
+const choose = (name: string | RegExp) => press(screen.getByRole("menuitem", { name }));
+const song = () => within(screen.getByRole("region", { name: "Now playing" })).getByRole("heading", { level: 2 });
+
+beforeEach(() => {
+  // A tab stays as one left it, for as long as the session lasts.
+  keepFor("");
+  fake.docs.clear();
+  fake.watchers.clear();
+  fake.online = { status: "idle", results: [] };
+  fake.people = [person("u1", "Ada", true), person("u2", "Milo", false)];
+  localStorage.clear();
+  onEnd.mockClear();
+  onTurn.mockClear();
+  window.scrollTo = vi.fn() as unknown as typeof window.scrollTo;
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+describe("up next", () => {
+  it("lists the songs with who added them, and says Me to that person", () => {
+    open();
+    expect(row(/^one, one band, added by Me/)).toHaveTextContent("Added by Me");
+    expect(row(/^two/)).toHaveTextContent("Added by Milo");
+    expect(document.body.textContent).not.toMatch(/asked for|\d:\d\d [AP]M/);
+  });
+  it("removes a song, and Undo brings it back", async () => {
+    open();
+    await press(button("Remove two"));
+    await waitFor(() => expect(queue()).toBe("one six"));
+    await press(button("Undo"));
+    expect(queue()).toBe("one two six");
+  });
+  it("offers the rest with a right-click", async () => {
+    open();
+    await menuFor(row(/^six/));
+    await choose("Play next");
+    expect(queue()).toBe("six one two");
+    await menuFor(row(/^six/));
+    await choose("Move to the end");
+    expect(queue()).toBe("one two six");
+  });
+  it("can be put in order and shortened with the keyboard", async () => {
+    open();
+    await act(async () => void fireEvent.keyDown(row(/^one/), { key: "ArrowDown", altKey: true }));
+    expect(queue()).toBe("two one six");
+    await act(async () => void fireEvent.keyDown(row(/^two/), { key: "Delete" }));
+    expect(queue()).toBe("one six");
+  });
+  it("does something with several songs at once", async () => {
+    open();
+    await press(button("More for the queue"));
+    await choose("Choose several");
+    await press(row(/^Not chosen: one/));
+    await press(row(/^Not chosen: six/));
+    // The focus is on the row, so the row says it.
+    expect(row(/^Chosen: one/)).toBeInTheDocument();
+    expect(screen.getByText("2 songs chosen")).toBeInTheDocument();
+    await press(button("Remove these"));
+    expect(queue()).toBe("two");
+  });
+});
+
+describe("the record", () => {
+  it("shows a song at once when it is asked for, and the bot's own as soon as that begins", async () => {
+    open();
+    await press(button("Play six now"));
+    expect(song()).toHaveTextContent("six");
+    expect(server().currentTrack).toBeNull();
+    await act(async () => change(SERVER, { ...fake.docs.get(SERVER), currentTrack: { ...track("live"), startedAt: "t1" } }));
+    expect(song()).toHaveTextContent("live");
+  });
+  it("stops waiting for a bot that does not answer", async () => {
+    vi.useFakeTimers();
+    open();
+    fireEvent.click(button("Play six now"));
+    await act(async () => void vi.advanceTimersByTime(1000));
+    expect(song()).toHaveTextContent("six");
+    await act(async () => void vi.advanceTimersByTime(9000));
+    expect(song()).toHaveTextContent("Nothing is playing");
+  });
+  it("shows the song asked for from a menu that was open since the song before", async () => {
+    open();
+    await menuFor(row(/^six/));
+    await act(async () => change(SERVER, { ...fake.docs.get(SERVER), currentTrack: { ...track("live"), startedAt: "t1" } }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Play now" }));
+    expect(song()).toHaveTextContent("six");
+  });
+  it("forgets a slide that the browser took for a scroll", async () => {
+    open();
+    const slider = screen.getByRole("slider", { name: "Place in the song" });
+    fireEvent.change(slider, { target: { value: "90" } });
+    expect(slider).toHaveValue("90");
+    fireEvent.pointerCancel(slider);
+    await act(async () => void fireEvent.blur(slider));
+    expect(slider).not.toHaveValue("90");
+    expect(server()).not.toHaveProperty("seekPosition");
+  });
+  it("does not take a slide over to the next song", async () => {
+    open();
+    const slider = screen.getByRole("slider", { name: "Place in the song" });
+    fireEvent.change(slider, { target: { value: "90" } });
+    await act(async () => change(SERVER, { ...fake.docs.get(SERVER), currentTrack: { ...track("live"), startedAt: "t1" } }));
+    await act(async () => void fireEvent.blur(slider));
+    expect(server()).not.toHaveProperty("seekPosition");
+  });
+  it("goes to the place where a slide ends", async () => {
+    open();
+    const slider = screen.getByRole("slider", { name: "Place in the song" });
+    fireEvent.change(slider, { target: { value: "90" } });
+    await act(async () => void fireEvent.pointerUp(slider));
+    expect(server()).toHaveProperty("seekPosition", 90);
+  });
+  it("folds into a bar, which is remembered", async () => {
+    const page = open();
+    await press(button(/^Hide the player/));
+    expect(button("Show the player")).toBeInTheDocument();
+    page.unmount();
+    open();
+    expect(button("Show the player")).toBeInTheDocument();
+  });
+  it("says so when the bot has left, and plays nothing", () => {
+    open(["one"], { voiceChannelId: null as never });
+    expect(screen.getByRole("alert")).toHaveTextContent("The bot has left the voice channel.");
+    expect(button("Play one now")).toBeDisabled();
+    expect(within(screen.getByRole("region", { name: "Now playing" })).queryByText(/Added by/)).toBeNull();
+  });
+});
+
+describe("add songs", () => {
+  const search = async (count: number) => {
+    change(`${SERVER}/musicHistory/h1`, { ...track("found1"), playCount: 3, addedAt: new Date() });
+    open();
+    await tab("Add songs");
+    fake.online = { status: "done", results: Array.from({ length: count }, (_, i) => track(`found${i}`)) };
+    await act(async () => void fireEvent.change(screen.getByRole("searchbox"), { target: { value: "found" } }));
+    return within(screen.getByRole("list", { name: "Songs found online" }));
+  };
+  it("keeps what is found online in one list, a page at a time", async () => {
+    const list = await search(20);
+    expect(list.getAllByRole("listitem")).toHaveLength(8);
+    await press(button("Show more results"));
+    expect(list.getAllByRole("listitem")).toHaveLength(16);
+    await press(button("Show more results"));
+    expect(list.getAllByRole("listitem")).toHaveLength(20);
+    expect(screen.queryByRole("button", { name: "Show more results" })).toBeNull();
+  });
+  it("marks the songs that the server has already", async () => {
+    const list = await search(3);
+    expect(list.getByRole("listitem", { name: /^found1.*already here/ })).toHaveTextContent("Already here");
+    expect(list.getByRole("listitem", { name: /^found2/ })).not.toHaveTextContent("Already here");
+  });
+  it("adds with the plus, which then says that it is in the queue", async () => {
+    const list = await search(3);
+    await press(button("Add found2 to the queue"));
+    expect(queue()).toBe("one two six found2");
+    expect(list.getByRole("listitem", { name: /^found2.*in the queue/ })).toBeInTheDocument();
+  });
+  it("does not ask the bot again for what it still has", async () => {
+    await search(3);
+    await tab("Up next");
+    fake.asked = "";
+    await tab("Add songs");
+    expect(within(screen.getByRole("list", { name: "Songs found online" })).getAllByRole("listitem")).toHaveLength(3);
+    expect(fake.asked).toBe("");
+    await act(async () => void fireEvent.change(screen.getByRole("searchbox"), { target: { value: "other" } }));
+    expect(fake.asked).toBe("other");
+  });
+  it("opens with /", async () => {
+    open();
+    await act(async () => void fireEvent.keyDown(document.body, { key: "/" }));
+    expect(await screen.findByRole("searchbox", { name: /Find songs/ })).toBeInTheDocument();
+  });
+});
+
+describe("playlists", () => {
+  beforeEach(() => {
+    change(`${SERVER}/playlists/Trip`, { name: "Trip", tracks: [track("a1"), track("a2")], createdBy: "Ada" });
+    change(`${SERVER}/aiPlaylists/Calm`, {
+      name: "Calm", tracks: [track("c1")], createdBy: "Milo", prompt: "something calm", topic: "calm", source: "web", log: [],
+    });
+  });
+  const card = (name: string) => screen.getByText(name, { selector: "b" }).closest("button")!;
+
+  it("keeps those made by people apart from those made by the AI", async () => {
+    open();
+    await tab("Playlists");
+    const [ours, made] = [screen.getByText("Our playlists"), screen.getByText("Made by AI")].map((h) => h.closest("section")!);
+    expect(ours).toHaveTextContent("Trip2 songs, by Me");
+    expect(made).toHaveTextContent("Calm“something calm”");
+  });
+  it("adds all of one, and takes one song out of it", async () => {
+    open();
+    await tab("Playlists");
+    await press(button("Add all of Trip to the queue"));
+    expect(queue()).toBe("one two six a1 a2");
+    await press(card("Trip"));
+    await menuFor(row(/^a1/));
+    await choose("Remove from this playlist");
+    expect((fake.docs.get(`${SERVER}/playlists/Trip`)!.tracks as Track[]).map((t) => t.title)).toEqual(["a2"]);
+  });
+  describe("while others change it", () => {
+    const trip = () => (fake.docs.get(`${SERVER}/playlists/Trip`)?.tracks as Track[] | undefined)?.map((t) => t.title).join(" ");
+    const hold = async (...songs: string[]) =>
+      act(async () => change(`${SERVER}/playlists/Trip`, { name: "Trip", tracks: songs.map((t) => track(t)), createdBy: "Ada" }));
+
+    it("takes out the song of the menu, and nothing that came or went since", async () => {
+      open();
+      await tab("Playlists");
+      await press(card("Trip"));
+      await menuFor(row(/^a2/));
+      await hold("b0", "a1", "a2", "b3");
+      await choose("Remove from this playlist");
+      expect(trip()).toBe("b0 a1 b3");
+      await hold("b0", "a1", "b3", "b4");
+      await press(button("Undo"));
+      expect(trip()).toBe("b0 a1 a2 b3 b4");
+    });
+    it("does not bring back a playlist that was deleted", async () => {
+      open();
+      await tab("Playlists");
+      await press(card("Trip"));
+      await menuFor(row(/^a1/));
+      await act(async () => change(`${SERVER}/playlists/Trip`, null));
+      await choose("Remove from this playlist");
+      expect(trip()).toBeUndefined();
+      expect(screen.getByText("That playlist is gone")).toBeInTheDocument();
+    });
+    it("adds the songs it has when its menu is used", async () => {
+      open();
+      await tab("Playlists");
+      await menuFor(card("Trip"));
+      await hold("a1", "a2", "b3");
+      await choose("Add all to the queue");
+      expect(queue()).toBe("one two six a1 a2 b3");
+    });
+  });
+  it("asks before an AI playlist goes, since it cannot come back", async () => {
+    open();
+    await tab("Playlists");
+    await press(card("Calm"));
+    await press(button("Delete the playlist"));
+    expect(screen.getByRole("alert")).toHaveTextContent("Delete it for everyone?");
+    expect(fake.docs.has(`${SERVER}/aiPlaylists/Calm`)).toBe(true);
+    await press(button("Delete"));
+    await waitFor(() => expect(fake.docs.has(`${SERVER}/aiPlaylists/Calm`)).toBe(false));
+  });
+  it("does not throw away an edit without asking", async () => {
+    open();
+    await tab("Playlists");
+    await press(card("Trip"));
+    await press(button("Edit"));
+    await act(async () => void fireEvent.change(screen.getByLabelText("Name of the playlist"), { target: { value: "Trip 2" } }));
+    await press(button("Close"));
+    expect(screen.getByText("Discard your changes?")).toBeInTheDocument();
+    await press(button("Keep editing"));
+    expect(screen.getByLabelText("Name of the playlist")).toHaveValue("Trip 2");
+  });
+});
+
+describe("a playlist being made", () => {
+  const build = (over: Data) => ({
+    id: "b1", status: "picking", label: "calm playlist", topic: "calm", title: "Calm", source: "web", requestedCount: 5, searched: true,
+    basis: [], found: 9, candidates: [], considering: [], picked: [{ title: "a1", artist: "x", thumbnail: "" }], skipped: 0,
+    name: "", queued: false, error: "", updatedAt: new Date(), ...over,
+  });
+  const panel = () => screen.queryByRole("region", { name: "Playlist being made" });
+  it("shows itself, stays when it is done, and goes when it is closed", async () => {
+    change(`${SERVER}/aiBuilds/current`, build({}));
+    open();
+    expect(panel()).toHaveTextContent("Making “Calm”");
+    expect(panel()).toHaveTextContent("1 of 5");
+    await act(async () => change(`${SERVER}/aiBuilds/current`, build({ status: "done", name: "Calm" })));
+    expect(panel()).toHaveTextContent("Calm is ready");
+    await press(button("Close"));
+    expect(panel()).toBeNull();
+  });
+  it("says why one could not be made", async () => {
+    change(`${SERVER}/aiBuilds/current`, build({}));
+    open();
+    await act(async () => change(`${SERVER}/aiBuilds/current`, build({ status: "failed", error: "The search came back empty." })));
+    expect(panel()).toHaveTextContent("The search came back empty.");
+  });
+});
+
+describe("the banner", () => {
+  it("has the code, the people and the end of the session in sight", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.assign(navigator, { clipboard: { writeText } });
+    open();
+    expect(button("Who is here: Ada (you); Milo, away")).toBeInTheDocument();
+    await press(button("Copy the session code ABC123"));
+    expect(writeText).toHaveBeenCalledWith("ABC123");
+    await press(button("End session"));
+    expect(onEnd).not.toHaveBeenCalled();
+    await press(button("Keep playing"));
+    expect(onEnd).not.toHaveBeenCalled();
+    await press(button("End session"));
+    await press(within(screen.getByRole("dialog", { name: "End the session" })).getByRole("button", { name: "End session" }));
+    expect(onEnd).toHaveBeenCalledOnce();
+  });
+  it("shows who comes and goes while the list of people is open", async () => {
+    open();
+    await press(button(/^Who is here/));
+    const box = within(screen.getByRole("dialog", { name: "Who is here" }));
+    expect(box.queryByText("June")).toBeNull();
+    fake.people = [...fake.people, person("u3", "June", true)];
+    await act(async () => change(SERVER, { ...fake.docs.get(SERVER) }));
+    expect(box.getByText("June")).toBeInTheDocument();
+  });
+  it("goes to the next design from the title, and home from the logo", async () => {
+    open();
+    await press(button(/^Rooftop Radio.*Change the design$/));
+    expect(onTurn).toHaveBeenCalledOnce();
+    expect(screen.getByRole("link", { name: "Jacky Music home page" })).toHaveAttribute("href", "/");
+  });
+});
+
+describe("more", () => {
+  const settings = async () => {
+    await tab("More");
+    await press(button(/^Settings/));
+  };
+  it("keeps the text size and the colours, and leaves nothing behind for other pages", async () => {
+    const page = open();
+    const html = document.documentElement;
+    await settings();
+    await press(button("Largest"));
+    await press(button("Light"));
+    expect(html.style.fontSize).toBe("125%");
+    expect(html.dataset.look).toBe("light");
+    page.unmount();
+    expect(html.style.fontSize).toBe("");
+    expect(html.dataset.look).toBeUndefined();
+    open();
+    expect(html.style.fontSize).toBe("125%");
+  });
+  it("switches the announcements for the bot", async () => {
+    open();
+    await settings();
+    await press(within(screen.getByRole("group", { name: /^Announce songs/ })).getByRole("button", { name: "Off" }));
+    expect(server().discordNotify).toBe(false);
+  });
+  it("shows what only members may see to nobody else", async () => {
+    open([], { membersUrl: "https://bot.example/control/members" } as never);
+    await tab("Song map");
+    expect(screen.getByText("The song map is for members of the server")).toBeInTheDocument();
+    await tab("More");
+    await press(button(/^What happened/));
+    await press(button("Commands"));
+    expect(screen.getByText("The list of commands is for members of the server")).toBeInTheDocument();
+  });
+});
+
+describe("together", () => {
+  const HANDS = "presence/ABC123/hands";
+  let turn = 0;
+  /** What Milo's page says of their hand. */
+  const milo = (move: Data | null, done = false) =>
+    act(async () => change(`${HANDS}/u2`, move && { tab: "milos", turn, done, at: { toMillis: () => ++clock }, ...move }));
+  let clock = 0;
+  const held = (over: Data = {}) => ({
+    kind: "disc", zone: "record", x: 0, y: 0, to: 0, from: -1, title: "new", artist: "new band", url: "https://youtu.be/new", thumbnail: "", ...over,
+  });
+  const says = () => document.querySelector(".crate-says")?.textContent ?? "";
+  const spines = () => document.querySelectorAll(".records .sleeve").length;
+
+  // The page has no layout here: the player on the left, the record in it, and the crate below that.
+  const boxes: [string, number, number, number, number][] = [
+    [".records", 20, 520, 460, 150], [".crate", 0, 500, 500, 400], [".player .disc", 50, 50, 300, 300], [".left", 0, 0, 500, 900], [".song, .song *", 600, 300, 600, 80],
+  ];
+  /** The test environment knows no pointers, and no element that scrolls the page. */
+  class Pointer extends MouseEvent {
+    pointerId = 1;
+    pointerType = "mouse";
+  }
+  beforeEach(() => {
+    turn++;
+    vi.stubGlobal("PointerEvent", Pointer);
+    Object.defineProperty(document, "scrollingElement", { value: document.documentElement, configurable: true });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const [, x, y, w, h] = boxes.find(([q]) => this.matches(q)) ?? ["", 0, 0, 0, 0];
+      return new DOMRect(x, y, w, h);
+    });
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(460);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const lift = async (what: Element) => {
+    await act(async () => {
+      fireEvent.pointerDown(what, { button: 0, clientX: 650, clientY: 340 });
+      fireEvent.pointerMove(window, { buttons: 1, clientX: 630, clientY: 340 });
+      fireEvent.pointerMove(window, { buttons: 1, clientX: 600, clientY: 340 });
+    });
+  };
+  const over = (x: number, y: number) => act(async () => void fireEvent.pointerMove(window, { buttons: 1, clientX: x, clientY: y }));
+  const letGo = (x: number, y: number) => act(async () => void fireEvent.pointerUp(window, { clientX: x, clientY: y }));
+
+  it("turns the dial along with somebody else's hand, and saves nothing", async () => {
+    open();
+    const dial = screen.getByRole("slider", { name: "Volume" });
+    await milo({ kind: "dial", value: 80 });
+    expect(dial).toHaveAttribute("aria-valuenow", "80");
+    expect(server().volume).toBe(50);
+    await milo(null);
+    expect(dial).toHaveAttribute("aria-valuenow", "50");
+  });
+  it("rolls the queue out for a record in somebody else's hand, with the place it is held over", async () => {
+    open();
+    expect(document.querySelector(".crate")).toBeNull();
+    await milo(held());
+    expect(document.querySelector(".carried.guest")).toBeInTheDocument();
+    expect(says()).toBe("3 songs up nextMilo has a record in hand.");
+    expect(spines()).toBe(3);
+    await milo(held({ zone: "crate", to: 1 }));
+    expect(says()).toBe("Milo: 2nd in lineAfterone" + "one bandBeforetwotwo band");
+    // One that comes from the queue itself is out of the line meanwhile.
+    await milo(held({ zone: "crate", to: 2, from: 0 }));
+    expect(spines()).toBe(2);
+    expect(says()).toContain("Milo: last in line");
+    expect(queue()).toBe("one two six");
+  });
+  it("takes no notice of what a closed page left behind", async () => {
+    await milo(held());
+    open();
+    expect(document.querySelector(".crate, .carried")).toBeNull();
+    // Unless it is still at it.
+    await milo(held());
+    expect(document.querySelector(".crate")).toBeInTheDocument();
+  });
+  it("shows what somebody else let play before the bot has taken it", async () => {
+    open();
+    const { queue: list } = server();
+    await act(async () => change(SERVER, { ...fake.docs.get(SERVER), currentTrack: null, isPlaying: true, queue: [track("new"), ...list!] }));
+    expect(song()).toHaveTextContent("new");
+    await act(async () => change(SERVER, { ...fake.docs.get(SERVER), currentTrack: { ...track("new"), startedAt: "t1" }, queue: list }));
+    expect(song()).toHaveTextContent("new");
+  });
+  it("cheers for a like, whoever it is from", async () => {
+    const likes = (up: number) => ({ url: track("now").url, up, down: 0, rejected: false, canUnfit: false, label: "" });
+    open(undefined, { trackFeedback: likes(1), membersUrl: "https://bot.example/control/members" } as never);
+    expect(document.querySelector(".cheer")).toBeNull();
+    await act(async () => change(SERVER, { ...fake.docs.get(SERVER), trackFeedback: likes(2) }));
+    expect(document.querySelector(".cheer")).toBeInTheDocument();
+  });
+
+  it("rolls the queue out as soon as a song is over the player, and tells the others", async () => {
+    open();
+    await lift(row(/^six/));
+    expect(document.querySelector(".crate")).toBeNull();
+    expect(fake.docs.get(`${HANDS}/u1`)).toBeUndefined();
+    await over(490, 340);
+    expect(document.querySelector(".crate")).toBeInTheDocument();
+    // Its own record is in the hand, not in the line.
+    expect(spines()).toBe(2);
+    await waitFor(() => expect(fake.docs.get(`${HANDS}/u1`)).toMatchObject({ kind: "disc", zone: "record", title: "six", from: 2, done: false }));
+    await over(600, 340);
+    await waitFor(() => expect(fake.docs.get(`${HANDS}/u1`)).toBeUndefined());
+    await letGo(600, 340);
+    expect(queue()).toBe("one two six");
+  });
+  it("stores a song of the queue at another place", async () => {
+    open();
+    await lift(row(/^six/));
+    await over(300, 200);
+    await over(24, 600);
+    expect(says()).toMatch(/^Plays next/);
+    await letGo(24, 600);
+    await waitFor(() => expect(queue()).toBe("six one two"));
+    expect(server().currentTrack).toMatchObject({ title: "now" });
+  });
+  it("stores a song from elsewhere between two others, and plays it when it is put on the record", async () => {
+    fake.online = { status: "done", results: [{ ...track("fresh"), duration: 100 }, { ...track("other"), duration: 100 }] };
+    open();
+    await tab("Add songs");
+    await act(async () => void fireEvent.change(screen.getByRole("searchbox"), { target: { value: "fresh" } }));
+    await lift(await screen.findByRole("listitem", { name: /^fresh/ }));
+    await over(300, 200);
+    await over(20 + 38 + 2, 600);
+    expect(says()).toMatch(/^2nd in line/);
+    // Somebody takes the first song away in the meantime: it still goes in front of the same one.
+    await act(async () => change(SERVER, { ...fake.docs.get(SERVER), queue: server().queue!.slice(1) }));
+    await over(20 + 10, 600);
+    expect(says()).toMatch(/^Plays next/);
+    await letGo(20 + 10, 600);
+    await waitFor(() => expect(queue()).toBe("fresh two six"));
+
+    await lift(await screen.findByRole("listitem", { name: /^other/ }));
+    await over(200, 200);
+    await letGo(200, 200);
+    await waitFor(() => expect(queue()).toBe("other fresh two six"));
+    expect(server()).toMatchObject({ currentTrack: null, isPlaying: true });
+    expect(song()).toHaveTextContent("other");
+  });
+});

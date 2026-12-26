@@ -26,6 +26,7 @@ vi.mock("../lib/social", () => ({ bumpMemberStat: vi.fn() }));
 import { NowPlaying } from "./NowPlaying";
 import { Queue } from "./Queue";
 import { PlaylistDraftList } from "./playlist/PlaylistDraftList";
+import { pictureOf } from "./side/tools";
 
 const GOOD = "https://i.ytimg.com/vi/abc/mqdefault.jpg";
 const EVIL = "https://evil.test/pixel.gif";
@@ -134,7 +135,16 @@ describe("every Firestore image goes through the allowlist", () => {
     );
     expect(rendersArtwork.length).toBeGreaterThanOrEqual(10);
     for (const [path, source] of rendersArtwork) {
-      expect(source, path).toMatch(/safeArtworkUrl/);
+      // Both of the others check through it: `pictureOf` for a whole design at
+      // once (tested below), `serverIconUrl` for the icon (lib/artwork.test.ts).
+      expect(source, path).toMatch(/safeArtworkUrl|\bpictureOf\(|\bserverIconUrl\(/);
     }
+  });
+
+  it("pictureOf hands out only addresses that the allowlist lets through", () => {
+    expect(pictureOf({ url: "", thumbnail: "https://evil.example/pixel.gif" })).toBeNull();
+    expect(pictureOf({ url: "https://evil.example/song", thumbnail: "javascript:alert(1)" })).toBeNull();
+    expect(pictureOf({ url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", thumbnail: "https://evil.example/a.gif" }))
+      .toBe("https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg");
   });
 });

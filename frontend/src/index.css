@@ -1,6 +1,6 @@
 /* First, or it is dropped: once Tailwind's import is expanded into rules, no
    @import may follow it. */
-@import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600&family=Barlow:wght@400;500;600;700&family=Yellowtail&family=Noto+Sans+KR:wght@400;600&family=Noto+Sans+JP:wght@400;600&family=JetBrains+Mono:wght@400;500&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400..700&family=Barlow+Condensed:wght@500;600&family=Barlow:wght@400;500;600;700&family=Yellowtail&family=Noto+Sans+KR:wght@400;600&family=Noto+Sans+JP:wght@400;600&family=JetBrains+Mono:wght@400;500&display=swap');
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";

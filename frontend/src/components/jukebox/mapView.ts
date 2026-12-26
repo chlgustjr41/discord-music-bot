@@ -32,6 +32,8 @@ export interface Scene {
   now: number;
   live: boolean;
   phone: boolean;
+  /** How it looks; the Jukebox's own look when there is none. */
+  style?: MapStyle;
 }
 
 /** How far one is zoomed in (1 = the whole map) and where the map's corner lies. */
@@ -41,7 +43,45 @@ export interface View {
   y: number;
 }
 
-type Box = [left: number, top: number, right: number, bottom: number];
+export type Box = [left: number, top: number, right: number, bottom: number];
+
+/** The look of the map, for one size of screen. */
+export interface MapStyle {
+  /** The songs of each area colour, and those of none. */
+  dots: string[];
+  noDot: string;
+  /** The same for the areas' names. */
+  signs: string[];
+  noSign: string;
+  /** Area names while something else is looked at. */
+  quietSign: string;
+  dim: string;
+  words: string;
+  /** Around words, so that they stand clear of what lies under them. */
+  halo: string;
+  /** Around the songs that were found, and the one looked at. */
+  mark: string;
+  line: string;
+  /** The playing song's name, the ring around it, and its glow ("" for none). */
+  now: string;
+  ring: string;
+  glow: string;
+  /** Songs look like little records. */
+  hole: boolean;
+  /** A new answer passes over the map as a light. */
+  light: boolean;
+  dot: number;
+  nameFont: string;
+  /** Half a name's height, and its baseline from the top. */
+  nameHalf: number;
+  nameBase: number;
+  signFont: string;
+  signHalf: number;
+  /** Room left free of songs at the sides, the top and the bottom; and of names at the bottom. */
+  edge: { side: number; top: number; low: number; foot: number };
+  /** Where buttons lie over the map: no names there. */
+  corners: (W: number, H: number, k: number) => Box[];
+}
 
 interface Laid {
   pos: [number, number][];
@@ -52,31 +92,37 @@ interface Laid {
 }
 
 const WHOLE = 1000;
-const DIM = "#45475f";
-const PAPER = "#e2e0f0";
-const INK = "#13151c";
-const TEAL = "#1df5c0";
-/** Area names: magenta and purple are a little lighter than their dots, to be read. */
-const SIGNS = ["#b6b4dc", "#ee5fd6", "#9a94ff", "#ffd93d", "#ff6b6b"];
-const NO_SIGN = "#a9abc9";
 const HANDS = '"Barlow Condensed", "Noto Sans KR", "Noto Sans JP", sans-serif';
 export const MAP_FONT = '600 20px "Barlow Condensed"';
+
+const jukebox = (phone: boolean): MapStyle => ({
+  dots: AREA_COLOURS, noDot: NO_AREA,
+  // Magenta and purple are a little lighter than their dots, to be read.
+  signs: ["#b6b4dc", "#ee5fd6", "#9a94ff", "#ffd93d", "#ff6b6b"], noSign: "#a9abc9", quietSign: "#8c8cb0",
+  dim: "#45475f", words: "#e2e0f0", halo: "#13151c", mark: "#1df5c0", line: "#7f7fae",
+  now: "#1df5c0", ring: "#e2e0f0", glow: "rgba(108,99,255,.42)",
+  hole: true, light: true, dot: 4.6,
+  nameFont: `600 ${phone ? 15 : 17}px ${HANDS}`, nameHalf: 9, nameBase: 15,
+  signFont: `600 ${phone ? 17 : 24}px ${HANDS}`, signHalf: phone ? 11 : 15,
+  edge: phone ? { side: 34, top: 26, low: 78, foot: 62 } : { side: 34, top: 74, low: 34, foot: 4 },
+  corners: phone
+    ? (W, H) => [[W - 160, H - 70, W, H]]
+    : (W, H) => [[W - 62, H - 150, W, H], [0, 0, 172, 59]],
+});
+const JUKEBOX = { wide: jukebox(false), phone: jukebox(true) };
+export const styleOf = (scene: Pick<Scene, "style" | "phone">): MapStyle =>
+  scene.style ?? (scene.phone ? JUKEBOX.phone : JUKEBOX.wide);
+
 /** The light takes this long to cross the map and draw its lines. */
 export const SHINE_MS = 1350;
 /** More song names than this are never looked at: there is no room for them. */
 const NAMES_TRIED = 300;
 
-const nameFont = (phone: boolean) => `600 ${phone ? 15 : 17}px ${HANDS}`;
-const signFont = (phone: boolean) => `600 ${phone ? 17 : 24}px ${HANDS}`;
-
 /** The closest zoom: closer the more songs there are. */
 export const mostZoom = (songs: number) => Math.max(5, Math.min(14, Math.sqrt(songs / 12)));
 
 /** From the map's own units to the canvas. */
-export function placer(view: View, W: number, H: number, phone: boolean) {
-  const side = 34;
-  const top = phone ? 26 : 74;
-  const low = phone ? 78 : 34;
+export function placer(view: View, W: number, H: number, { edge: { side, top, low } }: MapStyle) {
   return (x: number, y: number): [number, number] => [
     (side + (x / WHOLE) * (W - side * 2)) * view.k + view.x,
     (top + (y / WHOLE) * (H - top - low)) * view.k + view.y,
@@ -110,12 +156,14 @@ function counter(points: [number, number][], W: number, H: number) {
 
 export function layOut(g: CanvasRenderingContext2D, scene: Scene, view: View, W: number, H: number): Laid {
   const { songs, regions, areas, land, plays, shine, chosen, point, now, live, phone } = scene;
-  const place = placer(view, W, H, phone);
+  const style = styleOf(scene);
+  const corners = style.corners(W, H, view.k);
+  const place = placer(view, W, H, style);
   const pos = songs.map((s) => place(s.x, s.y));
   const focus = chosen >= 0 ? chosen : point;
   const near = new Set(focus >= 0 ? songs[focus].closest.slice(0, 6).map((c) => c.index) : []);
   // Many songs are drawn smaller, or they would run into one another.
-  const small = 4.6 * Math.max(0.6, Math.min(1, Math.sqrt(260 / songs.length)));
+  const small = style.dot * Math.max(0.6, Math.min(1, Math.sqrt(260 / songs.length)));
   const swell = Math.min(2, Math.sqrt(view.k));
   const radius = songs.map((_, i) => (small + Math.min(9, Math.sqrt(plays.get(i) ?? 0) * 1.5)) * swell);
   const apart = !!shine || focus >= 0;
@@ -132,7 +180,8 @@ export function layOut(g: CanvasRenderingContext2D, scene: Scene, view: View, W:
   ranked.sort((a, b) => a[0] - b[0] || (plays.get(b[1]) ?? 0) - (plays.get(a[1]) ?? 0));
   const block = ranked.filter(([rank]) => !apart || rank < 9).map(([, i]) => i);
   const names: Laid["names"] = [];
-  g.font = nameFont(phone);
+  const half = style.nameHalf;
+  g.font = style.nameFont;
   for (const [rank, i] of ranked.slice(0, NAMES_TRIED)) {
     if (rank > 8 || (phone && names.length >= 6)) break;
     const [X, Y] = pos[i];
@@ -141,12 +190,11 @@ export function layOut(g: CanvasRenderingContext2D, scene: Scene, view: View, W:
     const text = title.length > 24 ? `${title.slice(0, 23)}…` : title;
     const w = g.measureText(text).width;
     const off = i === now ? (live ? 18 : 13) : 8;
-    const up = r + off + 8;
+    const up = r + off + half - 1;
     const spots = ([[X + r + off, Y], [X - r - off - w, Y], [X - w / 2, Y - up], [X - w / 2, Y + up]] as const)
-      .map(([x, y]): Box => [x, y - 9, x + w, y + 9])
-      .filter((b) => b[0] > 4 && b[2] < W - 4 && b[1] > 2 && b[3] < H - (phone ? 62 : 2) &&
-        // Clear of the buttons that lie over the map.
-        (phone || !((b[2] > W - 62 && b[3] > H - 150) || (b[0] < 170 && b[1] < 58))));
+      .map(([x, y]): Box => [x, y - half, x + w, y + half])
+      .filter((b) => b[0] > 4 && b[2] < W - 4 && b[1] > 2 && b[3] < H - Math.max(2, style.edge.foot - 2) &&
+        !corners.some((c) => cross(b, c)));
     const box = spots.find((b) =>
       !names.some((n) => cross(b, n.box)) &&
       !block.some((o) => {
@@ -187,9 +235,9 @@ export function layOut(g: CanvasRenderingContext2D, scene: Scene, view: View, W:
   const dots = counter(pos, W, H);
   const avoid = !!shine || chosen >= 0;
   const [farY, farX] = avoid ? [60, 60] : [150, 120];
-  const tall = phone ? 11 : 15;
+  const tall = style.signHalf;
   const signs: Laid["signs"] = [];
-  g.font = signFont(phone);
+  g.font = style.signFont;
   for (const [area, x, y] of homes) {
     if (!areas[area]) continue;
     const half = g.measureText(areas[area]).width / 2 + 6;
@@ -198,7 +246,7 @@ export function layOut(g: CanvasRenderingContext2D, scene: Scene, view: View, W:
     for (let dy = -farY; dy <= farY; dy += 10) {
       for (let dx = -farX; dx <= farX; dx += 20) {
         const X = Math.max(half + 4, Math.min(W - half - 4, x + dx));
-        const Y = Math.max(tall + 4, Math.min(H - tall - (phone ? 62 : 4), y + dy));
+        const Y = Math.max(tall + 4, Math.min(H - tall - style.edge.foot, y + dy));
         let cost = Math.hypot(dx * 0.7, dy) / (phone ? 4 : 8);
         for (const q of [-1, -0.5, 0, 0.5, 1]) {
           if (owner(X + q * half, Y - tall) !== area) cost += 14;
@@ -208,8 +256,7 @@ export function layOut(g: CanvasRenderingContext2D, scene: Scene, view: View, W:
         for (const s of signs) {
           if (Math.abs(s.x - X) < s.half + half && Math.abs(s.y - Y) < tall * 2 + 2) cost += 60;
         }
-        if (!phone && X - half < 175 && Y - tall < 60) cost += 60;
-        if (X + half > W - (phone ? 160 : 64) && Y > H - (phone ? 70 : 150)) cost += 60;
+        for (const c of corners) if (cross([X - half, Y - tall, X + half, Y + tall], c)) cost += 60;
         // What comes now only adds to it, and takes longer to work out.
         if (cost >= low) continue;
         const box: Box = [X - half, Y - tall - 5, X + half, Y + tall + 5];
@@ -237,9 +284,10 @@ const TURN = Math.PI * 2;
 export function paint(
   g: CanvasRenderingContext2D, scene: Scene, laid: Laid, view: View, W: number, H: number, t: number,
 ): void {
-  const { songs, areas, tones, land, shine, chosen, point, now, live, phone } = scene;
+  const { songs, areas, tones, land, shine, chosen, point, now, live } = scene;
+  const style = styleOf(scene);
   const { pos, radius, near, names, signs } = laid;
-  const place = placer(view, W, H, phone);
+  const place = placer(view, W, H, style);
   const focus = chosen >= 0 ? chosen : point;
   const calm = !shine && chosen < 0;
   const grow = Math.max(0, Math.min(1, (t - 750) / 550));
@@ -260,7 +308,7 @@ export function paint(
   g.textAlign = "center";
 
   g.globalAlpha = shine || focus >= 0 ? 0.45 : 0.85;
-  g.strokeStyle = "#7f7fae";
+  g.strokeStyle = style.line;
   g.lineWidth = 2;
   g.beginPath();
   for (const [x1, y1, x2, y2] of land.lines) {
@@ -269,15 +317,15 @@ export function paint(
   }
   g.stroke();
 
-  g.font = signFont(phone);
+  g.font = style.signFont;
   if (!calm || focus >= 0) {
     // Behind the songs, and quiet: the songs are the answer.
     g.globalAlpha = focus >= 0 ? 0.4 : 0.8;
-    g.fillStyle = "#8c8cb0";
+    g.fillStyle = style.quietSign;
     for (const s of signs) g.fillText(areas[s.area], s.x, s.y + s.tall / 2);
   }
 
-  g.strokeStyle = PAPER;
+  g.strokeStyle = style.words;
   if (shine && grow > 0) {
     g.globalAlpha = focus >= 0 ? 0.12 : 0.5;
     g.lineWidth = 1.5;
@@ -307,51 +355,53 @@ export function paint(
     const [X, Y] = pos[i];
     const r = radius[i];
     if (i === now) {
-      if (live) {
-        g.fillStyle = "rgba(108,99,255,.42)";
+      if (live && style.glow) {
+        g.fillStyle = style.glow;
         disc(X, Y, r + 13);
         g.fill();
       }
-      g.strokeStyle = PAPER;
+      g.strokeStyle = style.ring;
       g.lineWidth = 3;
       disc(X, Y, r + 6);
       g.stroke();
     }
-    g.fillStyle = dim && !order ? DIM : AREA_COLOURS[tones[songs[i].region]] ?? NO_AREA;
+    g.fillStyle = dim && !order ? style.dim : style.dots[tones[songs[i].region]] ?? style.noDot;
     disc(X, Y, r);
     g.fill();
-    g.fillStyle = INK;
-    disc(X, Y, r * 0.3);
-    g.fill();
+    if (style.hole) {
+      g.fillStyle = style.halo;
+      disc(X, Y, r * 0.3);
+      g.fill();
+    }
     if (i === focus || hot(i)) {
-      g.strokeStyle = TEAL;
+      g.strokeStyle = style.mark;
       g.lineWidth = 3;
       disc(X, Y, r + 3.5);
       g.stroke();
     } else if (order === 1) {
-      g.strokeStyle = PAPER;
+      g.strokeStyle = style.words;
       g.lineWidth = 1.5;
       disc(X, Y, r + 3);
       g.stroke();
     }
   }
 
-  g.strokeStyle = INK;
+  g.strokeStyle = style.halo;
   if (calm && focus < 0) {
     g.lineWidth = 6;
     for (const s of signs) {
       g.strokeText(areas[s.area], s.x, s.y + s.tall / 2);
-      g.fillStyle = SIGNS[tones[s.area]] ?? NO_SIGN;
+      g.fillStyle = style.signs[tones[s.area]] ?? style.noSign;
       g.fillText(areas[s.area], s.x, s.y + s.tall / 2);
     }
   }
   g.textAlign = "left";
-  g.font = nameFont(phone);
+  g.font = style.nameFont;
   g.lineWidth = 4;
   for (const { index, rank, text, box } of names) {
     if ((rank === 3 && !hot(index)) || (rank === 5 && grow < 1)) continue;
-    g.strokeText(text, box[0], box[1] + 15);
-    g.fillStyle = rank === 1 ? TEAL : PAPER;
-    g.fillText(text, box[0], box[1] + 15);
+    g.strokeText(text, box[0], box[1] + style.nameBase);
+    g.fillStyle = rank === 1 ? style.now : style.words;
+    g.fillText(text, box[0], box[1] + style.nameBase);
   }
 }

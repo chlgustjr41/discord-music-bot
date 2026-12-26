@@ -1,8 +1,7 @@
-/* Turning the dashboard over to its other design (hooks/useDesign.ts). The
-   browser has a picture of each side; one turns edge-on, then the other turns
-   to face you. The two curves meet at the same speed, so it reads as one turn. */
+/* Turning the dashboard to its next design (hooks/useDesign.ts). The browser
+   has a picture of each; one turns edge-on, then the other turns to face you.
+   There are three, so it always turns the same way. The two curves meet at the same speed, so it reads as one turn. */
 html[data-turn] { --turn: -90deg; }
-html[data-turn="new"] { --turn: 90deg; }
 html[data-turn]::view-transition { background: #07080b; }
 html[data-turn]::view-transition-old(root),
 html[data-turn]::view-transition-new(root) { mix-blend-mode: normal; transform-origin: 50% 50%; }

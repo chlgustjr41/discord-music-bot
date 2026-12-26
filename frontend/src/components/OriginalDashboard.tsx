@@ -1,8 +1,5 @@
 import { useLayoutEffect } from "react";
 import { useNavigate } from "react-router-dom";
-import type { LogEntry } from "../hooks/useActivityToasts";
-import type { Participant } from "../lib/presence";
-import type { ServerState } from "../types";
 import { NowPlaying } from "./NowPlaying";
 import { Queue } from "./Queue";
 import { PlaybackControls } from "./PlaybackControls";
@@ -27,32 +24,16 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Disc3, Loader2, LogOut, Music, RotateCcw, WifiOff } from "lucide-react";
+import type { DesignProps } from "./design";
 import "./original.css";
 
-export interface OriginalDashboardProps {
-  serverId: string;
-  sessionCode: string;
-  state: ServerState;
-  people: Participant[];
-  selfId: string | null;
-  resetting: boolean;
-  exiting: boolean;
-  log: LogEntry[];
-  onReset: () => void;
-  onEnd: () => void;
-  /** Turn over to the new design. */
-  onTurn: () => void;
-}
-
 /**
- * The dashboard as it was before the Jukebox design, kept as its other side:
- * a press on "Radio" there turns to this one (see useDesign). It is loaded
- * only when asked for. The session itself is held by Dashboard, so that
- * turning over changes nothing but the looks.
+ * The dashboard as it was at first, kept as one of the designs its title turns
+ * through (see useDesign). It is loaded only when asked for.
  */
 export function OriginalDashboard({
   serverId, sessionCode, state, people, selfId, resetting, exiting, log, onReset, onEnd, onTurn,
-}: OriginalDashboardProps) {
+}: DesignProps) {
   const navigate = useNavigate();
   const botConnected = !!state.voiceChannelId;
   const voiceUrl = safeVoiceUrl(state.webVoiceUrl);
@@ -85,7 +66,7 @@ export function OriginalDashboard({
             variant="ghost"
             size="sm"
             className="ml-auto text-muted-foreground hover:text-foreground"
-            onClick={onTurn}
+            onClick={() => void onTurn()}
             data-turn-over
           >
             <Disc3 className="mr-1 h-4 w-4" />

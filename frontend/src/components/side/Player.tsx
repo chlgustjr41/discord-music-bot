@@ -1,0 +1,282 @@
+import { useEffect, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type FocusEvent, type MouseEvent } from "react";
+import {
+  Ban, Disc3, Ellipsis, Image, PanelLeftClose, Pause, Play, Repeat, Repeat1, Shuffle, SkipForward, ThumbsDown, ThumbsUp,
+  VideoOff, Volume2, VolumeX, type LucideIcon,
+} from "lucide-react";
+import { useVotes } from "../../hooks/useVotes";
+import { time } from "../../lib/jukebox";
+import type { TrackFeedback, TrackVerdict } from "../../types";
+import { useJukebox } from "../jukebox/session";
+import { useSide } from "./context";
+import { Crate } from "./Crate";
+import { IconButton } from "./kit";
+import { RatingSignIn } from "./Members";
+import { menuNow, openMenu, watchMenu } from "./menus";
+import { nowMenu } from "./songMenus";
+import { cx, useDismiss } from "./tools";
+import { Face, RecordPlayer } from "./Turntable";
+import { usePlayer, type Hand } from "./usePlayer";
+import { Who } from "./Who";
+
+/** The player: large with a record beside the lists, or folded into a bar. */
+export function Player({ folded, fold }: { folded: boolean; fold: () => void }) {
+  const hand = usePlayer();
+  return folded ? <Bar hand={hand} fold={fold} /> : <Panel hand={hand} fold={fold} />;
+}
+
+const LOOP: Record<string, [LucideIcon, string, string]> = {
+  off: [Repeat, "Repeat", "Repeat is off. Press to repeat this song"],
+  track: [Repeat1, "Repeat song", "Repeating this song. Press to repeat all songs"],
+  queue: [Repeat, "Repeat all", "Repeating all songs. Press to turn it off"],
+};
+
+function useKeys(hand: Hand) {
+  const jb = useJukebox();
+  const { now } = useSide();
+  const waiting = jb.state.queue?.length ?? 0;
+  const [LoopIcon, loopWord, loopTip] = LOOP[jb.state.loopMode] ?? LOOP.off;
+  return {
+    LoopIcon, loopWord, loopTip,
+    looping: jb.state.loopMode !== "off",
+    cannotPlay: !hand.can || (!now && !waiting),
+    cannotSkip: !hand.can || !now || now.waiting,
+    cannotShuffle: !hand.can || waiting < 2,
+  };
+}
+
+/** What is so when no song sounds. */
+function useNotice(): [string, string] | null {
+  const { connected, resetting, state } = useJukebox();
+  const { now } = useSide();
+  if (!connected) return ["The bot is away", "Type j!play in Discord to call it back."];
+  if (resetting) return ["Restarting the bot's voice", "It leaves and comes back. The queue stays."];
+  if (now) return null;
+  return ["Nothing is playing", state.queue?.length ? "Press play to start the queue." : "Add a song and it starts right away."];
+}
+
+function Names() {
+  const { now } = useSide();
+  const notice = useNotice();
+  if (notice || !now) {
+    const [title, text] = notice ?? ["", ""];
+    return <><h2>{title}</h2><p>{text}</p></>;
+  }
+  return <><h2 key={now.song.url}>{now.song.title}</h2><p>{now.song.artist}</p></>;
+}
+
+function AddedBy() {
+  const { state, connected } = useJukebox();
+  const { now } = useSide();
+  const feedback = state.trackFeedback;
+  const from = now && feedback?.url === now.song.url && feedback.canUnfit && feedback.label;
+  if (!now || !connected) return null;
+  return (
+    <p className="by" data-tip={from ? `From the playlist “${from}”` : undefined}>
+      {now.waiting ? "Starting now. " : ""}Added by <Who name={now.by} />
+    </p>
+  );
+}
+
+function Progress({ hand }: { hand: Hand }) {
+  const { length, pos, seekable } = hand;
+  const at = Math.round(pos);
+  return (
+    <div className="progress">
+      <input type="range" min={0} max={Math.max(1, length)} value={Math.min(at, Math.max(1, length))} step={1} disabled={!seekable}
+        aria-label="Place in the song" aria-valuetext={`${time(at)} of ${time(length)}`}
+        style={{ "--done": `${hand.done * 100}%` } as React.CSSProperties}
+        onChange={(e) => hand.slide(Number(e.target.value))}
+        onPointerUp={hand.slid} onKeyUp={hand.slid} onBlur={hand.slid}
+        // The browser took the finger's movement for a scroll.
+        onPointerCancel={() => hand.slide(null)} />
+      <span>{time(at)}</span>
+      <span>{length ? time(length) : ""}</span>
+    </div>
+  );
+}
+
+function Control({ icon: Icon, word, tail = "", main, on, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & {
+  icon: LucideIcon;
+  word: string;
+  /** The end of its label, left out where there is little room. */
+  tail?: string;
+  main?: boolean;
+  on?: boolean;
+}) {
+  return (
+    <button type="button" className={cx("control", main && "main", on && "on")} aria-label={tail && word + tail || undefined} {...rest}>
+      <span className="round"><Icon aria-hidden="true" size={main ? 38 : 28} fill={main ? "currentColor" : "none"} /></span>
+      <span className="word">{word}{tail && <em>{tail}</em>}</span>
+    </button>
+  );
+}
+
+/** Opens the menu of the playing song where one right-clicks the player. */
+function useNowMenu() {
+  const jb = useJukebox();
+  const side = useSide();
+  return (at: Element | MouseEvent) => {
+    const menu = nowMenu(side, jb);
+    if (menu) openMenu(at, menu);
+  };
+}
+
+/** The panel at the side. */
+function Panel({ hand, fold }: { hand: Hand; fold: () => void }) {
+  const jb = useJukebox();
+  const { now, next, choices, choose } = useSide();
+  const keys = useKeys(hand);
+  const menu = useNowMenu();
+  const whole = choices.disc === "whole";
+  return (
+    <section className="left" aria-label="Now playing" onContextMenu={menu}>
+      <div className="deck-top">
+        <button type="button" className="btn quiet fold" data-fold onClick={fold}>
+          <PanelLeftClose aria-hidden="true" size={24} /><span>Hide the player</span>
+        </button>
+        <IconButton icon={Image} tip={whole ? "Picture on the label only" : "Picture on the whole record"} on={whole}
+          aria-pressed={whole} onClick={() => choose({ disc: whole ? "label" : "whole" })} />
+      </div>
+      <div className="fit"><RecordPlayer hand={hand} /></div>
+      <div className="title">
+        <Rate way="up" />
+        <div aria-live="polite"><Names /><AddedBy /></div>
+        {now ? <IconButton icon={Ellipsis} tip="More for this song" onClick={(e) => menu(e.currentTarget)} /> : <span />}
+      </div>
+      <Progress hand={hand} />
+      <div className="controls">
+        <Control icon={Shuffle} word="Shuffle" disabled={keys.cannotShuffle} onClick={jb.shuffle} />
+        <Control main icon={hand.live ? Pause : Play} word={hand.live ? "Pause" : "Play"} disabled={keys.cannotPlay} onClick={hand.toggle} />
+        <Control icon={SkipForward} word="Next" tail=" song" disabled={keys.cannotSkip} onClick={next} />
+        <Control icon={keys.LoopIcon} word={keys.loopWord} data-tip={keys.loopTip} on={keys.looping} disabled={!hand.can} onClick={jb.loop} />
+      </div>
+      <Crate place="panel" />
+    </section>
+  );
+}
+
+/** The same player folded into one line at the top. */
+function Bar({ hand, fold }: { hand: Hand; fold: () => void }) {
+  const jb = useJukebox();
+  const { next } = useSide();
+  const keys = useKeys(hand);
+  const menu = useNowMenu();
+  const word = hand.live ? "Pause" : "Play";
+  const VolumeIcon = hand.volume ? Volume2 : VolumeX;
+  return (
+    <section className="bar" aria-label="Now playing" onContextMenu={menu}>
+      <button type="button" className="disc small" aria-label="Show the record player" data-tip="Show the record player" onClick={fold}>
+        <div className={cx("spin", !hand.spins && "still")} key={hand.song?.url}>
+          <Face song={hand.song} face={hand.face} calm={hand.landed} />
+        </div>
+      </button>
+      <div className="title"><div><Names /></div><AddedBy /></div>
+      <div className="keys">
+        <IconButton kind="shuffle" icon={Shuffle} tip="Shuffle" disabled={keys.cannotShuffle} onClick={jb.shuffle} />
+        <button type="button" className="go" aria-label={word} data-tip={word} disabled={keys.cannotPlay} onClick={hand.toggle}>
+          {hand.live
+            ? <Pause aria-hidden="true" size={30} fill="currentColor" />
+            : <Play aria-hidden="true" size={30} fill="currentColor" />}
+        </button>
+        <IconButton icon={SkipForward} tip="Next song" disabled={keys.cannotSkip} onClick={next} />
+        <IconButton kind="loop" icon={keys.LoopIcon} tip={keys.loopTip} on={keys.looping} disabled={!hand.can} onClick={jb.loop} />
+      </div>
+      <Progress hand={hand} />
+      <div className="loud">
+        <Rate way="down" />
+        <VolumeIcon aria-hidden="true" size={26} />
+        <input type="range" min={0} max={100} value={hand.volume} aria-label="Volume"
+          style={{ "--done": `${hand.volume}%` } as React.CSSProperties} onChange={(e) => hand.setVolume(Number(e.target.value))} />
+        <b>{hand.volume}</b>
+      </div>
+      <button type="button" className="btn unfold" data-fold data-tip="Show the record player" aria-label="Show the player" onClick={fold}>
+        <Disc3 aria-hidden="true" size={24} /><span>Show player</span>
+      </button>
+      <Crate place="bar" />
+    </section>
+  );
+}
+
+// ── what do you think of it? ───────────────────────────────────────────
+
+function Rate({ way }: { way: "up" | "down" }) {
+  const { state, membersUrl } = useJukebox();
+  const track = state.currentTrack;
+  const feedback = track && state.trackFeedback?.url === track.url ? state.trackFeedback : null;
+  // The bot tells whether the song can be rated; an older one does not.
+  if (!track || !feedback || !membersUrl) return <span className="rate-none" />;
+  return <Answers key={track.url} way={way} url={track.url} feedback={feedback} membersUrl={membersUrl} />;
+}
+
+/** Somebody likes the song: thumbs rise from the button, for all to see. */
+function Cheer({ likes }: { likes: number }) {
+  const [was, setWas] = useState({ likes, times: 0 });
+  // Taken back, there is nothing to cheer.
+  if (was.likes !== likes) setWas({ likes, times: was.times + (likes > was.likes ? 1 : 0) });
+  if (!was.times) return null;
+  return (
+    <span className="cheer" key={was.times} aria-hidden="true">
+      {[34, 24, 20].map((size, i) => <ThumbsUp key={i} size={size} fill="currentColor" />)}
+    </span>
+  );
+}
+
+/**
+ * The like button. Pointed at, it rolls out the other answers, and each of
+ * them says what it is. A finger opens it with the first press.
+ */
+function Answers({ way, url, feedback, membersUrl }: {
+  way: "up" | "down";
+  url: string;
+  feedback: TrackFeedback;
+  membersUrl: string;
+}) {
+  const { serverId, say } = useJukebox();
+  const { rating, mine, give } = useVotes(membersUrl, serverId, url, say);
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const finger = useRef(false);
+  const menu = useSyncExternalStore(watchMenu, menuNow);
+  useDismiss(box, open, () => setOpen(false));
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const soon = (to: boolean, wait: number) => {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setOpen(to), wait);
+  };
+  const count = (n: number) => (n ? ` (${n})` : "");
+  const all: [TrackVerdict, LucideIcon, string, boolean][] = [
+    ["like", ThumbsUp, `I like it${count(feedback.up)}`, mine.value === 1],
+    ["dislike", ThumbsDown, `Not for me${count(feedback.down)}`, mine.value === -1],
+    ["wrong", VideoOff, feedback.rejected ? "Wrong version. It won't be picked again" : "Wrong version of the song", mine.wrong],
+  ];
+  if (feedback.canUnfit) {
+    all.push(["unfit", Ban, feedback.label ? `Doesn't fit “${feedback.label}”` : "Doesn't fit the playlist", mine.unfit]);
+  }
+  // Closed, it shows the answer that was given.
+  const first = (!open && all.find(([, , , given]) => given)) || all[0];
+  const one = ([verdict, Icon, words, given]: (typeof all)[number], i: number) => (
+    <button type="button" key={i} className={cx("icon", given && "on")} style={{ "--i": i } as React.CSSProperties}
+      tabIndex={i && !open ? -1 : 0} aria-label={words} aria-pressed={given}
+      onClick={() => {
+        if (!i && finger.current && !open) return setOpen(true);
+        give(verdict, !given);
+      }}>
+      <Icon aria-hidden="true" size={26} /><span className="say" aria-hidden="true">{words}</span>
+    </button>
+  );
+  const shown = open && !menu;
+  return (
+    <div className={cx("rate", way, shown && "open")} ref={box} role="group" aria-label="What do you think of this song?"
+      onPointerDown={(e) => { finger.current = e.pointerType !== "mouse"; }}
+      onPointerEnter={(e) => { if (e.pointerType === "mouse") soon(true, 70); }}
+      onPointerLeave={(e) => { if (e.pointerType === "mouse") soon(false, 260); }}
+      onFocus={(e: FocusEvent) => { if (e.target.matches(":focus-visible")) setOpen(true); }}
+      onBlur={(e: FocusEvent) => { if (e.relatedTarget && !box.current?.contains(e.relatedTarget)) setOpen(false); }}>
+      {one(first, 0)}
+      <div className="roll">{all.slice(1).map((answer, i) => one(answer, i + 1))}</div>
+      <Cheer likes={feedback.up} />
+      <RatingSignIn rating={rating} />
+    </div>
+  );
+}

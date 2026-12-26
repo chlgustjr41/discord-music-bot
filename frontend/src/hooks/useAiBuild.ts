@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { doc, onSnapshot } from "firebase/firestore";
 import { db } from "../firebase";
 import type { AiBuild } from "../types";
-import { updatedAtMs, visibleUntil } from "../lib/aiBuild";
+import { still } from "../components/jukebox/feel";
+import { REVEAL_STEP_MS, updatedAtMs, visibleUntil } from "../lib/aiBuild";
 
 interface Seen {
   build: AiBuild;
@@ -63,4 +64,15 @@ export function useAiBuild(serverId: string, keep = false): AiBuild | null {
   if (!seen) return null;
   if (!keep && (until === null || now >= until)) return null;
   return seen.build;
+}
+
+/** The bot may bring many songs at once; they are shown one by one. */
+export function useRevealed(count: number): number {
+  const [shown, setShown] = useState(count);
+  useEffect(() => {
+    if (shown >= count) return;
+    const timer = setTimeout(() => setShown((n) => (still() ? count : n + 1)), still() ? 0 : REVEAL_STEP_MS);
+    return () => clearTimeout(timer);
+  }, [shown, count]);
+  return Math.min(shown, count);
 }

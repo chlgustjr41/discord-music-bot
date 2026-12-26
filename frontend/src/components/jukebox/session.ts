@@ -38,7 +38,10 @@ export interface Item {
   ref?: string;
 }
 
-export type Where = "end" | "next" | "now";
+/** A place in the queue: before this song of it (none at its end). Should that
+ *  be gone by then, the number has to do. */
+export interface Slot { to: number; before: string | undefined }
+export type Where = "end" | "next" | "now" | Slot;
 export type Place = "songs" | "playlists" | "map" | "room";
 export type RoomTab = "here" | "taste" | "happened" | "catalog";
 
@@ -130,7 +133,9 @@ export interface Jukebox {
   shuffle: () => void;
   clear: () => void;
   playNow: (key: string) => void;
-  playNext: (key: string) => void;
+  /** One song of the queue, or several in the order they are in. */
+  playNext: (keys: string | string[]) => void;
+  playLast: (key: string) => void;
   toggle: () => void;
   skip: () => void;
   loop: () => void;
@@ -312,6 +317,10 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
     updateDoc(ref, { queue: reordered(before, await liveQueue()) });
   const queue = state.queue ?? [];
   const at = (key: string) => keys.indexOf(key);
+  const slotIn = (current: Track[], { to, before }: Slot) => {
+    const place = before === undefined ? current.length : queueKeys(current).indexOf(before);
+    return place < 0 ? Math.min(to, current.length) : place;
+  };
 
   const addTracks: Jukebox["addTracks"] = (list, where, label) => {
     const stamped: Track[] = list
@@ -322,6 +331,7 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
       }));
     if (!stamped.length) return;
     const urls = stamped.map((t) => t.url);
+    let first = -1;
     attempt(async () => {
       if (where === "end") {
         await addTracksToQueue(serverId, stamped);
@@ -329,13 +339,14 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
         // Read at press time: what this goes in front of must be the queue
         // as it is now, not as it was when the page was last drawn.
         const current = await liveQueue();
+        first = typeof where === "string" ? 0 : slotIn(current, where);
         await updateDoc(ref, {
-          queue: [...stamped, ...current],
+          queue: [...current.slice(0, first), ...stamped, ...current.slice(first)],
           ...(where === "now" ? { currentTrack: null, isPlaying: true } : {}),
         });
         bumpMemberStat(serverId, "queueAdds", stamped.length);
       }
-      const text = where === "now" ? `Playing ${label}` : where === "next" ? `${label} plays next` : `Added ${label} to the queue`;
+      const text = where === "now" ? `Playing ${label}` : first === 0 ? `${label} plays next` : `Added ${label} to the queue`;
       // A song that plays cannot be unplayed, so "now" has no Undo.
       say(text, where === "now" ? undefined : async () => {
         await updateDoc(ref, { queue: without(await liveQueue(), urls) });
@@ -428,14 +439,30 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
     });
   };
 
-  const playNext: Jukebox["playNext"] = (key) => {
-    const i = at(key);
-    if (i <= 0) return;
+  /** A new order of the queue, with what it was as the way back. */
+  const reorder = (next: Track[], text: string) => {
     const before = queue;
     attempt(async () => {
-      await updateDoc(ref, { queue: moved(queue, i, 0) });
-      say(`${queue[i].title} plays next`, () => putBack(before));
+      await updateDoc(ref, { queue: next });
+      say(text, () => putBack(before));
     });
+  };
+
+  const playNext: Jukebox["playNext"] = (given) => {
+    const places = [given].flat().map(at).filter((i) => i >= 0).sort((a, b) => a - b);
+    // In front already, in this order.
+    if (places.every((place, i) => place === i)) return;
+    const picked = places.map((i) => queue[i]);
+    reorder(
+      [...picked, ...queue.filter((_, i) => !places.includes(i))],
+      picked.length === 1 ? `${picked[0].title} plays next` : `${many(picked.length, "song")} play next`,
+    );
+  };
+
+  const playLast: Jukebox["playLast"] = (key) => {
+    const i = at(key);
+    if (i < 0 || i === queue.length - 1) return;
+    reorder(moved(queue, i, queue.length - 1), `${queue[i].title} plays last`);
   };
 
   const toggle = () =>
@@ -482,7 +509,7 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
     songs, placed, regions, areas, toneOf, land, mapReady: !access || !!problem || !!mapProblem || (map !== undefined && tracks !== undefined),
     mapProblem, total: fetched.total, playsReady: played !== undefined,
     find, songOf, songAt, top, recent, plays, likely, keys, toast, say, hideToast,
-    add, addTracks, replace, remove, move, shuffle, clear, playNow, playNext,
+    add, addTracks, replace, remove, move, shuffle, clear, playNow, playNext, playLast,
     toggle, skip, loop, seek, setVolume, announce, go, edit,
   };
 }

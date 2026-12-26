@@ -1,14 +1,14 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Plus } from "lucide-react";
 import { cap, many } from "../../lib/jukebox";
 import { PROBLEMS } from "../../lib/memberAccess";
-import { favourites, playsText, reasonsFor, topArtists } from "../../lib/songMap";
+import { playsText, reasonsFor } from "../../lib/songMap";
 import { Disc } from "./Disc";
 import { drop } from "./feel";
 import { Members } from "./Members";
 import { colourOf } from "./parts";
-import { useMost, type DragStat, type MemberStat } from "./RoomStats";
 import { useJukebox, type Song } from "./session";
+import { saying, useTaste } from "./taste";
 
 const MOST = 5;
 
@@ -55,37 +55,12 @@ function Add({ song }: { song: Song }) {
   );
 }
 
-/** "Mostly k-pop, mostly energetic, and a lot of IU." of whatever is known. */
-function saying(genre?: string, mood?: string, artist?: string): string {
-  const parts = [
-    genre && `mostly ${genre}`,
-    mood && `mostly ${mood}`,
-    // Kept on one line: a name broken in two reads as two.
-    artist && `a lot of ${artist.length < 24 ? artist.replace(/ /g, "\u00a0") : artist}`,
-  ].filter((part): part is string => !!part);
-  const last = parts.pop();
-  if (!last) return "";
-  return cap(parts.length ? `${parts.join(", ")}${parts.length > 1 ? "," : ""} and ${last}.` : `${last}.`);
-}
-
 /** What this server plays, from its play counts and what the catalog knows of the songs. */
 export function RoomTaste() {
   const jb = useJukebox();
-  const { serverId, top, songs, plays } = jb;
-  const drags = useMost<DragStat>(serverId, "dragStats", "count", MOST);
-  const members = useMost<MemberStat>(serverId, "memberStats", "total", MOST);
+  const { top } = jb;
+  const { artists, genres, moods, people, drags, members } = useTaste(MOST);
   const [who, setWho] = useState<"played" | "active">("played");
-  const artists = useMemo(() => topArtists(top), [top]);
-  const genres = useMemo(() => favourites(songs, plays, "genres", MOST), [songs, plays]);
-  const moods = useMemo(() => favourites(songs, plays, "moods", MOST), [songs, plays]);
-  const people = useMemo(() => {
-    const totals = new Map<string, number>();
-    for (const { requestedBy, playCount } of top) {
-      const name = requestedBy?.trim() || "Unknown";
-      totals.set(name, (totals.get(name) ?? 0) + (playCount || 1));
-    }
-    return [...totals].sort((a, b) => b[1] - a[1]);
-  }, [top]);
 
   if (!jb.playsReady) return <p className="soft" role="status">Loading what we play…</p>;
   if (!top.length) {

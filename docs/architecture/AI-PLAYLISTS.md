@@ -174,7 +174,9 @@ most every four seconds — not every second as before.
 
 ## 4. The panel on the dashboard
 
-`frontend/src/components/AiPlaylistDream.tsx`. One build, three sizes:
+Each design of the dashboard draws the same build its own way:
+`side/MakerPanel.tsx` (a strip under the page), `jukebox/BuildView.tsx`, and
+the original's `AiPlaylistDream.tsx`, described here. One build, three sizes:
 
 - **Card** (how it appears, bottom right). Title, status line, then the
   steps: earlier ones ticked, the current one with a turning spinner, and the

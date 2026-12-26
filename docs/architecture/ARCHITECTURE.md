@@ -149,6 +149,34 @@ module each:
 - `guardian` restarts → Docker `restart: unless-stopped`; it is stateless
 - `token-minter` fails → previous token remains valid (token validity windows overlap)
 
+## Web app: three designs of one dashboard
+
+The session dashboard has three designs, and a press on its title turns to the next one (`hooks/useDesign.ts`; the choice is kept in the browser). The logo leads to the home page.
+
+| Design | Where | For |
+|---|---|---|
+| **Side by side** (shown first) | `components/side/` | Easy reading: the record player on the left, one page at a time on the right, large text, a picture for every song |
+| **Jukebox** | `components/jukebox/` | Everything at a glance, with song codes for a keypad |
+| **Original** | `components/OriginalDashboard.tsx` | The panels from before the Jukebox |
+
+- **The session lives outside of them.** `Dashboard.tsx` holds the live document, presence and the log, and gives every design the same `DesignProps`, so a turn changes only the looks.
+- **One place changes the queue.** The first two designs share `jukebox/session.ts` (every write, and its Undo) and the other `.ts` modules beside it (voting, saved servers, what happened, the catalog's jobs, server taste, the map's drawing). A fix there reaches both; a component file holds looks only. The original has its own older hooks.
+- **Nothing leaks from one to another.** The side-by-side styles sit under `.sd`, the Jukebox's under `.jb`. What the first one sets on `<html>` (text size, light or dark) is taken back when it leaves the page.
+- **A song asked for is shown at once.** The record changes on the press and waits up to eight seconds for the bot to confirm with a new `currentTrack`; then the page shows what the document says. When somebody else asked for it, the first song of the queue is shown in the same way, so no page passes through "Nothing is playing".
+
+## Web app: one record player for everybody (Side by side)
+
+Everyone on the dashboard sees the record player being used while it happens: a record held over it, the volume dial and the arm being turned, a like, a new order of the queue.
+
+**Two sources, and no third.** What *came of* an action is in the session document, as always, and each page animates the change itself: the rows glide to their new order, thumbs rise when `trackFeedback.up` grows, the coming record is put on. Only what is still *under way* needs a message of its own: `presence/{sessionCode}/hands/{pid}`, one small document per person, in three kinds (`disc`, `dial`, `arm`).
+
+- **Not a shared cursor.** A record is sent only while it is over the player, and its position is counted from the middle of the record there, not in pixels, since every player has another size. Dragging within a list is not sent at all.
+- **At most one write under way, and at most one every 180 ms** (`side/live.ts`). Only the latest position counts; the receiving page glides between two of them with a CSS transition. A resting hand repeats itself every 2 s, a hand not heard of for 6 s is dropped, and the document is deleted a moment after the hand lets go.
+- **Nothing in it is believed.** Anyone with the code can write one, as with an anonymous avatar row. `firestore.rules` bounds every field, `lib/hands.ts` cuts it to size again on arrival, pictures pass the usual allowlist, and a page listens only to the twelve that moved last. It changes no state: at worst, a visitor makes a record float over the player.
+- **It can fail alone.** Without the rule, or without a connection, one warning goes to the console and the page works as if one were alone.
+
+**The queue as stored records** (`side/Crate.tsx`). As soon as a song is held over the player, the queue rolls out below the record, seen from the side. Dropped on the record, the song plays; dropped between two others, it is stored there. The place is written as "before *this* song" (`Slot` in `jukebox/session.ts`), so it stays right when the queue changes during the drag. The colours are read from the song's smallest picture in the browser (`lib/sleeve.ts`), once per song. A reader who is just using the controls it would cover keeps them.
+
 ## Web app: members-only sections
 
 A session code opens the dashboard; no account is needed. Three sections ask for more, when they are opened: the **songs of the catalog** (their list, their map, and what is suggested from them), the **Command History** and the **Log**. The visitor signs in with Discord and must be a member of the server.
@@ -162,7 +190,7 @@ A session code opens the dashboard; no account is needed. Three sections ask for
 
 The session dashboard (`/dashboard/:sessionCode`) is multi-user by construction — everyone with the code reads one Firestore document, so queue and playback are shared whether or not anyone signs in. On top of that sits one small collaborative feature: **an avatar row showing who is looking at this dashboard right now.**
 
-Live cursors and shared view state (synced panel expand/collapse and text inputs) were built and then **deliberately removed** — on a screen whose job is controlling music they were noise, and the shared/solo toggle existed only to switch that noise off. Presence alone is what earned its keep. Their removal also took a whole write surface with it, including the impersonation and force-collapse holes that surface had needed rules to close.
+Live cursors and shared view state (synced panel expand/collapse and text inputs) were built and then **deliberately removed** — on a screen whose job is controlling music they were noise, and the shared/solo toggle existed only to switch that noise off. Presence alone is what earned its keep. (What the Side by side design shares of the record player, above, is neither: it shows an action on the shared player, never a pointer.) Their removal also took a whole write surface with it, including the impersonation and force-collapse holes that surface had needed rules to close.
 
 **Where it lives.** `presence/{sessionCode}/participants/{uid}` — a **top-level collection**, deliberately not under `servers/`. It was placed there when `servers/{id}` had a wildcard subcollection rule that allowed everything: Firestore rules are OR'd across matches, so nothing under `servers/` could have been restricted then. That wildcard is gone (each subcollection is now named, with its own rule), but presence keeps its own top-level home.
 
