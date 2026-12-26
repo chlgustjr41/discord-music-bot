@@ -1,14 +1,14 @@
 import { useState, type ReactNode } from "react";
 import { Plus } from "lucide-react";
 import { cap, many } from "../../lib/jukebox";
-import { PROBLEMS } from "../../lib/memberAccess";
-import { playsText, reasonsFor } from "../../lib/songMap";
+import { playsText } from "../../lib/songMap";
+import { useSeen } from "../../hooks/useSuggestions";
 import { Disc } from "./Disc";
 import { drop } from "./feel";
 import { Members } from "./Members";
 import { colourOf } from "./parts";
-import { useJukebox, type Song } from "./session";
-import { saying, useTaste } from "./taste";
+import { useJukebox, useNow, type Song } from "./session";
+import { saying, useTaste, whyLikely } from "./taste";
 
 const MOST = 5;
 
@@ -140,32 +140,23 @@ export function RoomTaste() {
   );
 }
 
-/** Songs not played here yet, each with the played one it is like and why. */
+/** Songs this server might like, each with the played one it is like and why. */
 function Likely() {
   const jb = useJukebox();
-  const { likely, songs, plays, mapReady, problem } = jb;
-  if (!likely.length) {
-    return (
-      <p className="soft" role="status">
-        {problem ? PROBLEMS[problem]
-          : mapReady ? "Nothing yet. A few more plays, and songs like them show up here." : "Looking for songs like yours."}
-      </p>
-    );
-  }
+  const now = useNow();
+  const likely = jb.likely.slice(0, 9);
+  const seen = useSeen(likely.map((s) => s.index), jb.saw);
+  if (!likely.length) return <p className="soft" role="status">{jb.noLikely.title}. {jb.noLikely.text}</p>;
   return (
-    <ol className="likely">
-      {likely.slice(0, 9).map(({ index, because }) => {
-        const song = jb.songAt(index);
-        // The two that weigh most: all of them would fill four lines.
-        const why = reasonsFor(songs, because, index).slice(0, 2).join(", ");
+    <ol className="likely" ref={seen}>
+      {likely.map((one) => {
+        const song = jb.songAt(one.index);
         return (
-          <li key={song.url || index}>
+          <li key={song.url || one.index}>
             <Disc song={song} size={36} />
             <div>
               <p className="song cut">{song.title}</p>
-              <p className="why">
-                Like {jb.songAt(because).title}, {playsText(plays.get(because) ?? 0)} here{why && `. ${cap(why)}`}
-              </p>
+              <p className="why">{whyLikely(jb, one, now)}</p>
             </div>
             <Add song={song} />
           </li>

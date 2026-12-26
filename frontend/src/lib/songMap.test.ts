@@ -63,9 +63,11 @@ describe("what a server might like", () => {
   });
 
   it("suggests what is closest to what is played most, never what was played", () => {
-    expect(predictSongs(songs, new Map([[0, 1], [3, 50]]))).toEqual([
+    expect(predictSongs(songs, new Map([[0, 1], [3, 50]]))).toMatchObject([
       { index: 4, because: 3 }, { index: 1, because: 0 }, { index: 2, because: 0 },
     ]);
+    // Played too, only not among the most played.
+    expect(predictSongs(songs, new Map([[0, 1]]), new Map([[1, 1]])).map((s) => s.index)).toEqual([2]);
     expect(predictSongs(songs, new Map([[0, 5], [1, 5]])).map((s) => s.index)).toEqual([2]);
     expect(predictSongs(songs, new Map())).toEqual([]);
   });

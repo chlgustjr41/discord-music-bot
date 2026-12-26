@@ -158,8 +158,9 @@ request that went wrong on the real bot is the best thing to add to it.
    range (worked out from today's date), languages — and genres, moods and
    a phrase for the sound.
 2. **Filter** the catalog exactly on the first group.
-3. **Rank** what is left: tag overlap + embedding similarity (the mean of the two), raised by
-   👍, lowered for what this server was served in the last three weeks, and
+3. **Rank** what is left: tag overlap + embedding similarity (the mean of the two),
+   lowered for what was in front of this server in the last three weeks (in
+   an AI playlist, played, or [suggested](#songs-you-might-like)), and
    nudged (at most 0.03) toward songs close to what this server plays most
    (`catalog/taste.py`): enough to choose between songs that fit about
    equally, not to bring in one that does not.
@@ -257,11 +258,44 @@ It is worked out when embeddings changed, at most every 30 minutes, in a
 thread, and again after a restart. The embeddings themselves never leave the
 bot.
 
-Searching, "What we play" and "You might like" are the browser's own work,
-from the map and this server's `musicHistory`: no model call, and
-they change the moment a song is played. A song is suggested when it is among
-the closest songs of what the server plays, more so the more often that was
-played (`frontend/src/lib/songMap.ts`).
+Searching and "What we play" are the browser's own work, from the map and
+this server's `musicHistory`: no model call, and they change the moment a
+song is played (`frontend/src/lib/songMap.ts`).
+
+#### Songs you might like
+
+`jacky/catalog/suggest.py` chooses them, `jacky/state/suggestions.py` keeps
+a server's list. **For members only**: `GET /control/members/suggestions`.
+
+A song's place is **how well it fits × how rested it is**:
+
+- **Fit**: the five songs it is closest to, of the 100 this server plays
+  most, each speak for it, louder the closer and the more often played. All
+  songs of the catalog are compared, by their full embeddings. Only the
+  better half is ever suggested.
+- **Rest**: in the first half of it a song is not suggested at all, in the
+  second half its chances climb back, so that songs return one by one.
+
+| What happened to the song here | It rests |
+| --- | --- |
+| Suggested and seen, and nobody took it | 7 days, doubled each time running, up to 90 |
+| Put into an AI playlist | 7 days |
+| Played | 30 days |
+| Skipped in its first 30 seconds, the last time it played | 90 days |
+
+At most two songs of one performer are on a list, four that were played here
+before, and three from one area of the map as long as others fit nearly as
+well. When all that fits is resting, the list is shorter, not worse.
+
+The list is **one for the whole server**, kept for 16 hours (so one evening
+has one list and the next another, in any time zone) and through a restart.
+When fewer than six are left, more join it at the end. A song's rest begins
+when it was on somebody's screen for two seconds: the page says so
+(`POST /control/members/suggestions/seen`). The table `suggestions` holds
+what was suggested when, for half a year.
+
+With a bot that has no such list, the page works suggestions out from the
+map alone, and nothing rests (`frontend/src/hooks/useSuggestions.ts`).
 
 #### Run now
 
@@ -302,7 +336,9 @@ Every vote, and every track that ran to its end or was skipped (with the
 position it was skipped at), is kept in the `signals` table with the
 features the link was chosen on (music or video result, rank, whether title
 and performer matched, kinds of video found, length) and, for votes, the
-request it was served for. Nothing is trained today. The data is shaped for:
+request it was served for. One thing acts on them: what was played or skipped
+rests before it is [suggested again](#songs-you-might-like). A 👍 or 👎 changes
+nothing the bot picks. Nothing is trained today. The data is shaped for:
 
 - **A link-quality model** — features → probability a link is the right
   recording — to replace the hand-set weights in `match.score`.

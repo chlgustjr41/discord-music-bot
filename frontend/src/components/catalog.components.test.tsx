@@ -368,17 +368,21 @@ const fetchMock = vi.fn<(url: string) => Promise<Response>>();
 function answer(tracks: unknown[], total = tracks.length) {
   const list = { tag: `t${tracks.length}`, total, tracks };
   fetchMock.mockImplementation(async (url) =>
-    new Response(JSON.stringify(url.includes("/map?") ? published.map : list)),
+    url.includes("/suggestions")
+      // Without a list of its own: a bot from before there was one.
+      ? new Response(JSON.stringify(published.suggested ?? {}), { status: published.suggested ? 200 : 404 })
+      : new Response(JSON.stringify(url.includes("/map?") ? published.map : list)),
   );
 }
 
 const NO_MAP = { tag: "", regions: [], places: [] };
-const published = { map: NO_MAP as unknown };
+const published = { map: NO_MAP as unknown, suggested: null as unknown };
 
 /** Signed in, with a bot that answers. */
 function asMember() {
   store.status = status();
   published.map = NO_MAP;
+  published.suggested = null;
   fetchMock.mockReset();
   vi.stubGlobal("fetch", fetchMock);
   setMemberLogin({ token: "a".repeat(64), name: "ada" });
@@ -521,6 +525,24 @@ describe("ChannelTaste", () => {
     );
     fireEvent.click(within(list).getByRole("button", { name: "Add Super Shy to the queue" }));
     expect(add.mock.calls[0][1]).toMatchObject({ url: "https://www.youtube.com/watch?v=2" });
+  });
+
+  it("shows the bot's own suggestions, and when a song was here last", async () => {
+    publishMap();
+    const longAgo = Date.now() / 1000 - 40 * 86_400;
+    published.suggested = { made: 5, songs: [{ id: 3, because: 1, heard: longAgo }, { id: 2, because: 1, heard: 0 }] };
+    render(<ChannelTaste serverId="42" membersUrl={MEMBERS} history={history} busy={false} onAdd={() => {}} />);
+    const rows = within(await screen.findByRole("list", { name: "You might like" })).getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent("Spring Day — BTSLike Ditto, 6 plays here: last played 40 days ago");
+    expect(rows[1]).toHaveTextContent("Like Ditto, 6 plays here: same artist, both k-pop");
+  });
+
+  it("says that songs come back when all of them are resting", async () => {
+    publishMap();
+    published.suggested = { made: 5, songs: [] };
+    render(<ChannelTaste serverId="42" membersUrl={MEMBERS} history={history} busy={false} onAdd={() => {}} />);
+    expect(await screen.findByText(/That was all for now/)).toBeInTheDocument();
   });
 
   it("shows what is played to anyone, and asks for a sign-in for the rest", () => {

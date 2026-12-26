@@ -19,7 +19,8 @@ export function Queue() {
   const count = many(queue.length, "song");
 
   if (!queue.length) {
-    const some = jb.likely.slice(0, FEW).map(({ index }) => jb.songAt(index));
+    const some = jb.likely.map(({ index }) => jb.songAt(index))
+      .filter((s) => s.url !== jb.state.currentTrack?.url).slice(0, FEW);
     return (
       <Nothing title="No songs are waiting">
         <p>Everyone here can add songs.</p>

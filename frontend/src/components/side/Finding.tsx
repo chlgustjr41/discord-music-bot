@@ -11,7 +11,7 @@ import type { CatalogJob, CatalogJobName, CatalogStatus, CatalogTrack } from "..
 import { JOBS, count, lower, plain, useJob, useWords } from "../jukebox/catalogWork";
 import { useJukebox, useNow } from "../jukebox/session";
 import { useSide } from "./context";
-import { Button, Chips, IconButton, Picture } from "./kit";
+import { Button, Chips, IconButton, Picture, Seek } from "./kit";
 import { Members } from "./Members";
 import { openMenu } from "./menus";
 import { AddOne } from "./SongList";
@@ -167,15 +167,17 @@ function Songs({ now }: { now: number }) {
   const listed = sorted[filter];
   return (
     <>
-      <label className="field">
-        <Search aria-hidden="true" size={26} />
-        <input type="search" value={search} autoComplete="off" placeholder="Title, singer, genre, mood or year"
-          aria-label="Search the songs the bot knows"
-          onChange={(e) => {
-            setSearch(e.target.value);
-            setShown(PAGE);
-          }} />
-      </label>
+      <Seek words={search.trim()}>
+        <label className="field">
+          <Search aria-hidden="true" size={26} />
+          <input type="search" value={search} autoComplete="off" placeholder="Title, singer, genre, mood or year"
+            aria-label="Search the songs the bot knows"
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setShown(PAGE);
+            }} />
+        </label>
+      </Seek>
       <Chips label="Which songs" value={filter} options={TRACK_FILTERS.map(({ id, label }) => ({ id, text: label, count: sorted[id].length }))}
         set={(id) => {
           setFilter(id);

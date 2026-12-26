@@ -1,6 +1,6 @@
 /**
  * The map of songs (SongMap.tsx) and what follows from it: reading the bot's
- * answer, searching, why two songs are close, and what a server might like.
+ * answers, searching, why two songs are close, and what a server might like.
  * Pure — asking the bot is memberAccess.ts. The closest songs of each song come from the bot
  * (services/bot/src/jacky/catalog/songmap.py); everything here is worked out
  * in the browser, so it follows every keystroke and every play.
@@ -90,7 +90,7 @@ export function joinSongs(places: SongPlace[], tracks: CatalogTrack[]): MapSong[
  *  from the first to the second. `related` has the best first. */
 export interface Lit {
   matches: number[];
-  related: { index: number; because: number }[];
+  related: { index: number; because: number; heard?: number }[];
 }
 
 const RELATED_PER_SONG = 3;
@@ -118,6 +118,37 @@ function ranked<T extends { because: number }>(best: Map<number, T>, score: (val
     .map(([index, { because }]) => ({ index, because }));
 }
 
+/** A song this server might like. */
+export interface LikelySong {
+  index: number;
+  /** The song played here that it is most like. */
+  because: number;
+  /** When it was last played here, in ms; 0 for never. */
+  heard: number;
+}
+
+/** The bot's rows, `heard` in seconds. */
+export function parseSuggested(rows: unknown): { id: number; because: number; heard: number }[] {
+  return rowsOf(rows).flatMap((row) => {
+    const { id, because, heard } = (row ?? {}) as Record<string, unknown>;
+    return isNumber(id) && isNumber(because) ? [{ id, because, heard: isNumber(heard) ? heard : 0 }] : [];
+  });
+}
+
+/** The bot's suggestions as places in the list of songs, without those in
+ *  `gone` (played since the list was made). */
+export function placeSuggested(
+  songs: MapSong[], rows: ReturnType<typeof parseSuggested>, gone: ReadonlyMap<number, unknown>,
+): LikelySong[] {
+  const places = new Map(songs.map(({ track }, i) => [track.id, i]));
+  return rows.flatMap(({ id, because, heard }) => {
+    const index = places.get(id);
+    const from = places.get(because);
+    if (index === undefined || from === undefined || gone.has(index) || !songs[index].track.url) return [];
+    return [{ index, because: from, heard: heard * 1000 }];
+  });
+}
+
 const nameKey = (title: string, artist: string | undefined) =>
   `${title.trim().toLowerCase()}|${(artist ?? "").trim().toLowerCase()}`;
 
@@ -138,16 +169,22 @@ export function playsOf(songs: MapSong[], history: MusicHistoryEntry[]): Map<num
 }
 
 /**
- * Songs this server has not played that lie closest to what it plays. Each
+ * For a bot that has no suggestions of its own (hooks/useSuggestions.ts):
+ * songs this server has not played that lie closest to what it plays. Each
  * song played speaks for its closest songs, louder the closer they are and
  * the more often it was played (by its logarithm: the hundredth play says
  * less than the second). `because` is the one that spoke loudest.
+ *
+ * `plays` has only the most played songs, so what else was played has to be
+ * said apart (`also`), or a song played once is suggested as if it were new.
  */
-export function predictSongs(songs: MapSong[], plays: Map<number, number>): Lit["related"] {
+export function predictSongs(
+  songs: MapSong[], plays: Map<number, number>, also?: ReadonlyMap<number, unknown>,
+): LikelySong[] {
   const best = new Map<number, { because: number; loudest: number; total: number }>();
   for (const [from, count] of plays) {
     for (const { index, similarity } of songs[from].closest) {
-      if (plays.has(index)) continue;
+      if (plays.has(index) || also?.has(index) || !songs[index].track.url) continue;
       const voice = Math.log1p(count) * (similarity / 100) ** 2;
       const so = best.get(index) ?? { because: from, loudest: 0, total: 0 };
       so.total += voice;
@@ -155,7 +192,7 @@ export function predictSongs(songs: MapSong[], plays: Map<number, number>): Lit[
       best.set(index, so);
     }
   }
-  return ranked(best, ({ total }) => total);
+  return ranked(best, ({ total }) => total).map((song) => ({ ...song, heard: 0 }));
 }
 
 export const playsText = (count: number) => `${count.toLocaleString("en-US")} ${count === 1 ? "play" : "plays"}`;
@@ -165,6 +202,9 @@ const lower = (value: string | undefined) => (value ?? "").trim().toLowerCase();
 function shared(a: string[] | undefined, b: string[] | undefined): string[] {
   return (a ?? []).filter((tag) => (b ?? []).includes(tag));
 }
+
+/** Said when there is no reason to name. */
+export const ALIKE = "alike overall";
 
 /** Why two songs are close, in words, the most telling first. */
 export function reasons(a: CatalogTrack, b: CatalogTrack, sound: boolean): string[] {
@@ -176,7 +216,7 @@ export function reasons(a: CatalogTrack, b: CatalogTrack, sound: boolean): strin
   const moods = shared(a.moods, b.moods);
   if (moods.length) out.push(`both feel ${moods.slice(0, 2).join(", ")}`);
   if (a.year && b.year && Math.abs(a.year - b.year) <= 2) out.push("from the same years");
-  return out.length ? out.slice(0, 3) : ["alike overall"];
+  return out.length ? out.slice(0, 3) : [ALIKE];
 }
 
 /** The reasons of a song and one of the songs it is lit up with. */

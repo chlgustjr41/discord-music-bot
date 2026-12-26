@@ -49,6 +49,8 @@ export interface Side {
   playKey: (key: string) => void;
   next: () => void;
 
+  /** What the right side shows now. */
+  page: Page;
   go: (to: Page, more?: { song?: Song }) => void;
   /** Shows how an AI playlist was made. */
   how: (id: string) => void;

@@ -12,7 +12,7 @@
 import { useSyncExternalStore } from "react";
 import type { CatalogTrack, CommandHistoryEntry, TrackOpinion, TrackVerdict } from "../types";
 import { parseTracks } from "./catalogTracks";
-import { parsePlaces, parseRegions, type MapRegion, type SongPlace } from "./songMap";
+import { parsePlaces, parseRegions, parseSuggested, type MapRegion, type SongPlace } from "./songMap";
 
 export interface MemberLogin {
   token: string;
@@ -201,6 +201,29 @@ export async function fetchSongMap(
     tag: String(body.tag ?? ""),
     map: { regions: parseRegions(body.regions), places: parsePlaces(body.places) },
   };
+}
+
+export interface SuggestedList {
+  /** When the list was made, in seconds: which list it is. 0 for none. */
+  made: number;
+  songs: ReturnType<typeof parseSuggested>;
+}
+
+/** The songs suggested to this server: the same ones to everybody. */
+export async function fetchSuggestions(
+  access: MemberAccess, signal: AbortSignal,
+): Promise<{ list: SuggestedList } | { problem: MemberProblem }> {
+  const answer = await ask(access, "suggestions", { signal });
+  if ("problem" in answer) return answer;
+  const { made, songs } = answer.body;
+  if (typeof made !== "number" || !Array.isArray(songs)) return { problem: "unreachable" };
+  return { list: { made, songs: parseSuggested(songs) } };
+}
+
+/** Somebody looked at these songs of the list `made` then. Whether that
+ *  arrived. */
+export async function sawSuggestions(access: MemberAccess, made: number, songs: number[]): Promise<boolean> {
+  return !("problem" in (await ask(access, "suggestions/seen", { send: { made, songs } })));
 }
 
 /** The newest commands of this server. */

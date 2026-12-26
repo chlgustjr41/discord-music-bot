@@ -30,8 +30,9 @@ vi.mock("../../lib/social", () => ({
     fake.server.queue = [...(fake.server.queue as Track[]), ...tracks];
   },
 }));
-vi.mock("../../lib/memberAccess", () => ({ safeMembersUrl: () => null, useMemberLogin: () => ({ login: null }) }));
+vi.mock("../../lib/memberAccess", () => ({ PROBLEMS: {}, safeMembersUrl: () => null, useMemberLogin: () => ({ login: null }) }));
 vi.mock("../../hooks/useCatalog", () => ({ useCatalogStatus: () => null, useCatalogTracks: () => ({ tracks: undefined, problem: null }) }));
+vi.mock("../../hooks/useSuggestions", () => ({ useSuggestions: () => ({ songs: [], ready: true, resting: false, saw: vi.fn() }) }));
 vi.mock("../../hooks/useSongMap", () => ({ useSongMap: () => ({ map: undefined, problem: null }), useTopPlays: () => [] }));
 
 import { useSession } from "./session";

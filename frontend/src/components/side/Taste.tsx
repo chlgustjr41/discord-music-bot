@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
 import { cap, many } from "../../lib/jukebox";
 import { PROBLEMS } from "../../lib/memberAccess";
-import { playsText, reasonsFor } from "../../lib/songMap";
-import { useJukebox, type Song } from "../jukebox/session";
-import { saying, useTaste } from "../jukebox/taste";
+import { playsText } from "../../lib/songMap";
+import { useSeen } from "../../hooks/useSuggestions";
+import { useJukebox, useNow, type Song } from "../jukebox/session";
+import { saying, useTaste, whyLikely } from "../jukebox/taste";
 import { useSide } from "./context";
 import { Chips, Nothing, Picture } from "./kit";
 import { Members } from "./Members";
@@ -13,7 +14,7 @@ import { songMenu } from "./songMenus";
 import { useKept, whose } from "./tools";
 
 const MOST = 8;
-const LIKELY = 12;
+const LIKELY = 14;
 
 type Kind = "sound" | "songs" | "artists" | "people" | "moved" | "likely";
 const KINDS: { id: Kind; text: string }[] = [
@@ -118,31 +119,24 @@ export function Taste() {
   );
 }
 
-/** Songs not played here yet, each with the played one it is like and why. */
+/** Songs this server might like, each with the played one it is like and why. */
 function Likely() {
   const jb = useJukebox();
   const side = useSide();
-  const { likely, songs, plays, mapReady, problem } = jb;
-  if (!likely.length) {
-    return (
-      <p className="hint" role="status">
-        {problem ? PROBLEMS[problem]
-          : mapReady ? "Nothing yet. A few more plays, and songs like them show up here." : "Looking for songs like yours…"}
-      </p>
-    );
-  }
+  const now = useNow();
+  const likely = jb.likely.slice(0, LIKELY);
+  const seen = useSeen(likely.map((s) => s.index), jb.saw);
+  if (!likely.length) return <p className="hint" role="status">{jb.noLikely.title}. {jb.noLikely.text}</p>;
   return (
-    <ul className="rows events">
-      {likely.slice(0, LIKELY).map(({ index, because }) => {
-        const song = jb.songAt(index);
-        // The two that weigh most: all of them would fill four lines.
-        const why = reasonsFor(songs, because, index).slice(0, 2).join(", ");
+    <ul className="rows events" ref={seen}>
+      {likely.map((one) => {
+        const song = jb.songAt(one.index);
         return (
-          <li key={song.url || index} onContextMenu={(e) => openMenu(e, songMenu(side, jb, song))}>
+          <li key={song.url || one.index} onContextMenu={(e) => openMenu(e, songMenu(side, jb, song))}>
             <Picture song={song} />
             <span>
               <b>{song.title}</b>
-              <span>Like {jb.songAt(because).title}, {playsText(plays.get(because) ?? 0)} here{why && `. ${cap(why)}`}</span>
+              <span>{whyLikely(jb, one, now)}</span>
             </span>
             <AddOne song={song} />
           </li>
