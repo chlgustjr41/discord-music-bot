@@ -47,6 +47,7 @@ PER_IP = (120, 60.0)        # requests, seconds — per client address
 # panel asks every few seconds.
 MEMBER_TTL_S = 120.0
 COMMANDS_SHOWN = 30
+SUGGESTED_MAX = 50          # more than a list ever has
 _ROW_ID = re.compile(r"[A-Za-z0-9]{1,64}")      # Firestore's own ids
 
 
@@ -87,7 +88,7 @@ def command_row(row: dict) -> dict:
 def register_member_routes(
     app: web.Application, *, repo: Any, token_store: Any, guild_for_member: Any,
     allowed_origins: frozenset[str], catalog_listing: Any = None,
-    catalog_map: Any = None, feedback: Any = None,
+    catalog_map: Any = None, suggestions: Any = None, feedback: Any = None,
 ) -> None:
     """guild_for_member: async (user_id, raw_guild_id) -> (guild, member,
     error_response), as in control.py."""
@@ -180,6 +181,24 @@ def register_member_routes(
             return {"tag": "", "regions": [], "places": []}, 200
         return unless_known(request, rendered)
 
+    async def suggested(_request: web.Request, server_id: str):
+        listed = await suggestions.read(server_id) if suggestions else None
+        if listed is None:
+            return {"error": "no-catalog"}, 503
+        return listed, 200
+
+    async def saw_suggested(request: web.Request, server_id: str):
+        """{"made": of the list, "songs": [the ids somebody just looked at]}."""
+        body = await sent(request)
+        made, songs = body.get("made"), body.get("songs")
+        if not isinstance(songs, list) or not 0 < len(songs) <= SUGGESTED_MAX or not all(
+            type(number) is int and 0 < number < 2**53 for number in [made, *songs]
+        ):
+            return {"error": "bad-request"}, 400
+        if suggestions:
+            await suggestions.saw(server_id, made, songs)
+        return {"ok": True}, 200
+
     async def command_history(_request: web.Request, server_id: str):
         # Read before the rows: a command logged meanwhile is read next time.
         version = repo.commands_version(server_id)
@@ -265,6 +284,8 @@ def register_member_routes(
         web.get(f"{base}/check", member(check)),
         web.get(f"{base}/catalog", member(catalog)),
         web.get(f"{base}/map", member(song_map)),
+        web.get(f"{base}/suggestions", member(suggested)),
+        web.post(f"{base}/suggestions/seen", member(saw_suggested)),
         web.get(f"{base}/commands", member(command_history)),
         web.post(f"{base}/commands/delete", member(delete_commands)),
         web.get(f"{base}/ratings", member(ratings)),

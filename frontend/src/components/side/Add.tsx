@@ -6,6 +6,7 @@ import { inFilter } from "../../lib/catalogTracks";
 import { ago, cap, many } from "../../lib/jukebox";
 import { SEARCH_QUERY_MAX } from "../../lib/limits";
 import { PROBLEMS } from "../../lib/memberAccess";
+import { useSeen } from "../../hooks/useSuggestions";
 import { searchSongs } from "../../lib/songMap";
 import type { MusicHistoryEntry } from "../../types";
 import { millisOf, useJukebox, useNow, type Song } from "../jukebox/session";
@@ -21,6 +22,7 @@ import { isTouch, still, useKept } from "./tools";
 const PAGE = 8;
 const LONG = 60;
 const SIMILAR = 10;
+const MIGHT = 14;
 
 /** Add songs: a search, and without one some songs to pick from. */
 export function Add() {
@@ -163,7 +165,9 @@ function Shelves() {
 
   // Held still while one reads: only what was added since goes from it.
   const waiting = new Set((jb.state.queue ?? []).map((t) => t.url));
-  const might = jb.likely.map(({ index }) => jb.songAt(index)).filter((s) => !waiting.has(s.url)).slice(0, 14);
+  const might = jb.likely.map((one) => ({ ...one, song: jb.songAt(one.index) }))
+    .filter(({ song }) => !waiting.has(song.url)).slice(0, MIGHT);
+  const seen = useSeen(might.map((s) => s.index), jb.saw);
 
   const forget = async (row: Row) => {
     if (!row.ref) return;
@@ -187,13 +191,15 @@ function Shelves() {
   let view;
   if (shelf === "all") view = <Members what="The list of all songs">{() => <Everything />}</Members>;
   else if (shelf === "might") {
-    view = might.length ? <SongList key={shelf} label="You might like" rows={might.map((song) => ({ key: song.url, song }))} />
-      : !jb.access ? <Members what="What you might like">{() => null}</Members>
-      : (
-        <Nothing title={jb.problem ? "The songs did not come" : jb.mapReady && jb.playsReady ? "Nothing to suggest yet" : "Looking for songs like yours"}>
-          <p>{jb.problem ? PROBLEMS[jb.problem] : "Play a few songs, and songs like them show up here."}</p>
-        </Nothing>
-      );
+    view = might.length ? (
+      <div ref={seen}>
+        <SongList key={shelf} label="You might like" rows={might.map(({ song, heard }) => ({
+          key: song.url, song,
+          note: heard ? [song.artist, `played ${ago(heard, now)}`].filter(Boolean).join(", ") : undefined,
+        }))} />
+      </div>
+    ) : !jb.access ? <Members what="What you might like">{() => null}</Members>
+      : <Nothing title={jb.noLikely.title}><p>{jb.noLikely.text}</p></Nothing>;
   } else {
     const rows = shelf === "top"
       ? played(jb.top, (row) => `played ${many(row.playCount || 1, "time")}`)

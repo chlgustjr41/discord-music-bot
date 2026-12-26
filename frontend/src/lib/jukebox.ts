@@ -30,6 +30,12 @@ export function long(seconds: number): string {
 export const clock = (ms: number) =>
   new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
+/** The moment a Firestore timestamp stands for, in milliseconds; 0 when it is not one yet. */
+export function millisOf(stamp: unknown): number {
+  const at = stamp as { toMillis?: () => number } | null | undefined;
+  return typeof at?.toMillis === "function" ? at.toMillis() : 0;
+}
+
 /** "just now", "12 min ago", "3 h ago", "yesterday", "5 days ago". */
 export function ago(ms: number, now: number): string {
   const minutes = Math.round((now - ms) / 60_000);
