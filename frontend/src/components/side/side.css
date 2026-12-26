@@ -88,11 +88,21 @@
   .app { display: grid; height: 100dvh; grid-template: "banner banner" auto "left right" minmax(0, 1fr) / minmax(0, 5fr) minmax(0, 8fr); }
   .app.folded { grid-template: "banner" auto "left" auto "right" minmax(0, 1fr) / minmax(0, 1fr); }
   .left { grid-area: left; position: relative; background: var(--panel); padding: .8rem 2rem 1.4rem; display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto auto; gap: .6rem; }
-  .deck-top { display: flex; align-items: center; justify-content: space-between; }
+  .deck-top { container-type: inline-size; display: flex; align-items: center; gap: .5rem; }
   .fold { margin-left: -.7rem; min-height: 2.75rem; }
-  .deck-top .icon { margin-right: -.5rem; }
+  .fold em { font-style: normal; }
+  @container (max-width: 27rem) { .fold em { display: none; } }
+  @container (max-width: 19.5rem) { .fold span { display: none; } }
+  @container (max-width: 15.6rem) { .to-queue span { display: none; } }
+  .deck-top .icon { margin-left: auto; }
   .deck-top .icon.on { background: none; color: var(--accent); }
   .deck-top .icon.on:hover { background: var(--line) !important; color: var(--accent) !important; }
+  .to-queue { min-height: 2.75rem; }
+  .to-queue b { color: var(--soft); font-variant-numeric: tabular-nums; }
+  /* One is there: it says so, and is no longer what to press. */
+  .to-queue[aria-current] { background: none; }
+  .to-queue[aria-current] svg { color: var(--accent); }
+  .to-queue[aria-current]:hover { background: var(--lift); }
   .fit { container-type: size; display: grid; place-items: center; }
   .player { width: min(100cqw, 123.5cqh); }
   .right { container: side / size; grid-area: right; display: flex; flex-direction: column; padding: 0 2rem; }
@@ -105,7 +115,8 @@
   .tabs svg, .tabs .short { display: none; }
   .line { position: absolute; left: 0; bottom: -1px; height: 4px; border-radius: 2px; background: var(--accent); transition: transform .32s cubic-bezier(.3, .8, .3, 1), width .32s cubic-bezier(.3, .8, .3, 1); }
   .stage { position: relative; flex: 1; min-height: 0; container-type: inline-size; }
-  .pane { height: 100%; overflow: auto; margin: 0 -.8rem; padding: 1rem .8rem 6rem; scrollbar-gutter: stable; }
+  /* `--over`: how much of its top is covered already. `--pad`: its own padding there. */
+  .pane { --over: 0rem; --pad: 1rem; height: 100%; overflow: auto; margin: 0 -.8rem; padding: 1rem .8rem 6rem; scrollbar-gutter: stable; }
   .pane.for-map { overflow: hidden auto; padding-bottom: 1.25rem; }
   .for-map .inner { height: calc(100cqh - var(--head, 5rem) - 2.25rem); min-height: 26rem; }
   .folded .right { padding-inline: max(2rem, (100vw - 88rem) / 2); }
@@ -265,7 +276,7 @@
   @media (hover: hover) { .crate.guest { pointer-events: none; } }
   .left:has(:is(.title, .progress, .controls):is(:hover, :focus-within)) .crate.guest .sheet { translate: 0 102%; }
   /* the player folded into a bar */
-  .bar { position: relative; grid-area: left; display: grid; grid-template-columns: auto minmax(16.5rem, 1.2fr) auto minmax(10rem, 2fr) auto auto; align-items: center; gap: 1.25rem; padding: .6rem 2rem; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .bar { position: relative; grid-area: left; display: grid; grid-auto-flow: column; grid-template-columns: auto minmax(16.5rem, 1.2fr) auto minmax(10rem, 2fr) auto auto; align-items: center; gap: 1.25rem; padding: .6rem 2rem; background: var(--panel); border-bottom: 1px solid var(--line); }
   .bar .title h2 { font-size: 1.4375rem; line-height: 1.2; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   .bar .title p { font-size: 1.0625rem; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .bar .title { display: grid; grid-template-columns: minmax(0, max-content) max-content; align-items: center; gap: 0 1rem; }
@@ -313,7 +324,7 @@
   .song.picked { background: var(--lift); }
   .tick:is(span) { flex: none; display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 8px; border: 2.5px solid var(--metal-low); }
   .tick.on:is(span) { background: var(--fill); border-color: var(--fill); color: var(--on-fill); }
-  .picking { position: sticky; top: -1rem; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-bottom: .5rem; padding: .6rem .7rem .6rem 1.1rem; border-radius: 14px; background: var(--lift); box-shadow: var(--shade); animation: sd-drop .22s cubic-bezier(.2, .8, .2, 1); }
+  .picking { position: sticky; top: calc(var(--over) - var(--pad) + var(--seek, 0rem)); z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-bottom: .5rem; padding: .6rem .7rem .6rem 1.1rem; border-radius: 14px; background: var(--lift); box-shadow: var(--shade); animation: sd-drop .22s cubic-bezier(.2, .8, .2, 1); }
   .picking .btn:not(.strong) { background: var(--panel); }
   .songs.small .song { min-height: 4rem; }
   .songs.small .song > .pic { width: 5.4rem; }
@@ -350,6 +361,14 @@
   .field input { flex: 1; width: 100%; height: 3.25rem; border: 0; background: none; outline: none; font-size: 1.25rem; text-overflow: ellipsis; }
   .field input::placeholder { color: var(--soft); opacity: 1; }
   .find { display: flex; gap: .6rem; }
+  /* A search stays in sight above what it finds. Whatever scrolls keeps 5rem
+     free for it, so that nothing one goes to ends up behind it. */
+  .pane:has(.seek) { scroll-padding-top: 5rem; }
+  .seek { flex: none; position: sticky; top: calc(var(--over, 0rem) - var(--pad, 0rem)); z-index: 6; margin: -.5rem -.8rem 0; padding: .5rem .8rem; background: var(--ground); }
+  .seek-start { display: block; scroll-margin-top: -4rem; }
+  .seek ~ * { --seek: 4.5rem; }
+  .seek + .chips { margin-top: 0; }
+  .map .seek { margin-bottom: -.5rem; }
   .find .btn { min-height: 3.5rem; }
   .chips { position: relative; display: flex; gap: .2rem; margin: .5rem 0 .7rem; border-bottom: 1px solid var(--line); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
   .others { display: none; }
@@ -631,8 +650,25 @@
   .over .logo { width: 5rem; height: 5rem; }
   /* ── movement from one view to the next (see `morph` in ui.js) ─────── */
   /* ── smaller screens ───────────────────────────────────────────────── */
+  /* The bar's way to the queue gives way before the line of the song gets
+     short: the tab of the queue is right below. */
+  @media (max-width: 1919px) {
+    [data-big="true"] & :is(.unfold, .bar .to-queue) { padding: 0 .8rem; }
+    [data-big="true"] & :is(.unfold, .bar .to-queue) span { display: none; }
+  }
   @media (max-width: 1700px) {
-    [data-big="true"] & .bar .by { display: none; }
+    [data-big="true"] & .bar :is(.by, .to-queue) { display: none; }
+  }
+  @media (max-width: 1560px) {
+    .unfold { padding: 0 .8rem; }
+    .unfold span { display: none; }
+  }
+  @media (max-width: 1439px) {
+    .bar .to-queue { padding: 0 .8rem; }
+    .bar .to-queue span { display: none; }
+  }
+  @media (max-width: 1365px) {
+    .bar .to-queue { display: none; }
   }
   @media (max-width: 1240px) {
     .banner > .gap { display: none; }
@@ -655,8 +691,6 @@
     .folded .right { padding-inline: 1.25rem; }
     .bar { gap: .9rem; grid-template-columns: auto minmax(9rem, 1.1fr) auto minmax(10rem, 2fr) auto auto; }
     .bar .title .by { display: none; }
-    .unfold span { display: none; }
-    .unfold { padding: 0 .8rem; }
     .facts .hint { flex-basis: 100%; order: 1; text-align: left; }
     .facts > span { margin-left: auto; }
     .control { min-width: 4.6rem; }
@@ -723,11 +757,13 @@
     .title p { font-size: 1.25rem; }
     .controls { justify-content: space-between; margin-top: .4rem; }
     .control { min-width: 0; font-size: min(1.0625rem, 5vw); }
-    .bar { position: sticky; top: 0; z-index: 15; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: .2rem .8rem; padding: .5rem 1rem 0; }
+    .bar { position: sticky; top: 0; z-index: 15; grid-auto-flow: row; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: .2rem .8rem; padding: .5rem 1rem 0; }
     .disc.small { width: 3.6rem; }
     .bar .title h2 { font-size: 1.1875rem; }
     .bar .progress { grid-column: 1 / -1; grid-row: 2; }
     .keys .shuffle, .keys .loop, .bar .loud { display: none; }
+    /* The player stands above the lists here: also with the queue open, it leads down to it. */
+    .to-queue[aria-current] { background: var(--lift); }
     .go { width: 3.25rem; height: 3.25rem; }
     .bar .unfold { min-height: 3.25rem; }
     /* As tall as the screen, so that a short page can scroll up to its top, too. */
@@ -735,10 +771,12 @@
     .tabs .long { display: none; }
     .tabs .short { display: inline; }
     .folded .right { scroll-margin-top: 7rem; }
+    .app .right:has(.pane .seek) { scroll-margin-top: -5rem; }
     .top { padding-top: .8rem; border: 0; }
     .phone-name { display: block; flex: 1; font-size: 1.625rem; }
     .stage { container-type: normal; }
-    .pane, .pane.for-map { height: auto; overflow: visible; padding-block: .3rem 2rem; }
+    .pane, .pane.for-map { --pad: 0rem; height: auto; overflow: visible; padding-block: .3rem 2rem; }
+    .folded .pane { --over: 7rem; }
     .for-map .inner { height: auto; min-height: 0; }
     .ours { padding: 0 .35rem; }
     .song .ours em { display: none; }
@@ -757,8 +795,7 @@
     .song .icon { width: 2.75rem; }
     .facts .hint { font-size: 1rem; }
     .cards { grid-template-columns: 1fr 1fr; gap: 1.1rem .8rem; }
-    .picking { top: 6.5rem; }
-    .app:not(.folded) .picking { top: .5rem; }
+    .picking { top: calc(var(--over) + var(--seek, .5rem)); }
     .choice { flex-wrap: wrap; }
     .choice legend { flex-basis: 100%; }
     .bars li { grid-template-columns: 7rem minmax(0, 1fr) 5rem; gap: .7rem; }
@@ -800,7 +837,10 @@
     .pairs > div { grid-template-columns: 1fr; gap: 0; }
     .halves { grid-template-columns: 1fr; gap: 1rem; align-content: start; }
     .editing { overflow: auto; }
+    .editing { scroll-padding-top: 5rem; }
     .editing .songs { overflow: visible; flex: none; }
+    /* As tall as its songs, so that the search stays for all of them. */
+    .editing section { min-height: auto; }
   }
   @media (max-width: 380px) {
     .banner { padding-inline: .7rem; gap: .35rem; }
@@ -854,6 +894,11 @@ html[data-move]::view-transition-group(*) { animation-duration: .46s; animation-
 html[data-move]::view-transition-old(*), html[data-move]::view-transition-new(*) { animation-duration: .3s; }
 html:is([data-move="forward"], [data-move="back"], [data-move="fold"], [data-move="about"], [data-move="beside"])::view-transition-old(root) { display: none; }
 html:is([data-move="forward"], [data-move="back"], [data-move="fold"], [data-move="about"], [data-move="beside"])::view-transition-new(root) { animation: none; }
+/* On a phone the page itself scrolls: see `.pane:has(.seek)`. */
+@media (max-width: 760px) {
+  html:has(.sd .pane .seek) { scroll-padding-top: 5rem; }
+  html:has(.sd .folded .pane .seek) { scroll-padding-top: 12rem; }
+}
 html:is([data-move="forward"], [data-move="back"]) .pane { view-transition-name: pane; }
 html[data-move] { --way: 1; }
 html[data-move="back"] { --way: -1; }

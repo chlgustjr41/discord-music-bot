@@ -12,7 +12,7 @@ import type { MusicHistoryEntry } from "../../types";
 import { millisOf, useJukebox, useNow, type Song } from "../jukebox/session";
 import { useOnline, type Online } from "../jukebox/useOnline";
 import { useSide } from "./context";
-import { Button, Chips, Nothing } from "./kit";
+import { Button, Chips, Nothing, Seek } from "./kit";
 import { Members } from "./Members";
 import { openMenu, type Line } from "./menus";
 import { Ours, SongList, type Row } from "./SongList";
@@ -35,12 +35,14 @@ export function Add() {
   }, []);
   return (
     <>
-      <label className="field">
-        <Search aria-hidden="true" size={28} />
-        <input ref={box} type="search" enterKeyHint="search" autoComplete="off" value={text} maxLength={SEARCH_QUERY_MAX} data-find
-          placeholder="Song, singer, mood or a YouTube link" aria-label="Find songs, or paste a link" aria-keyshortcuts="/"
-          onChange={(e) => setText(e.target.value)} />
-      </label>
+      <Seek words={q}>
+        <label className="field">
+          <Search aria-hidden="true" size={28} />
+          <input ref={box} type="search" enterKeyHint="search" autoComplete="off" value={text} maxLength={SEARCH_QUERY_MAX} data-find
+            placeholder="Song, singer, mood or a YouTube link" aria-label="Find songs, or paste a link" aria-keyshortcuts="/"
+            onChange={(e) => setText(e.target.value)} />
+        </label>
+      </Seek>
       {q ? (
         <Found q={q} clear={() => {
           setText("");
