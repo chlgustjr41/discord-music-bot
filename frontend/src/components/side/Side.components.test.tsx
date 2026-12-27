@@ -254,21 +254,51 @@ describe("the record", () => {
     open();
     expect(button("Show the player")).toBeInTheDocument();
   });
-  it("leads to the queue from wherever one is, large or folded", async () => {
-    open();
+  describe("with the queue in its place", () => {
     const player = () => within(screen.getByRole("region", { name: "Now playing" }));
-    expect(button("Up next, 3 songs", player())).toHaveAttribute("aria-current", "page");
-    await tab("Add songs");
-    expect(button("Up next, 3 songs", player())).not.toHaveAttribute("aria-current");
-    await press(button("Up next, 3 songs", player()));
-    expect(screen.getByRole("region", { name: "Up next" })).toBeInTheDocument();
-    await tab("More");
-    await press(button(/^Hide the player/));
-    await press(button("Up next, 3 songs", player()));
-    expect(row(/^one, one band/)).toBeInTheDocument();
-    // With nothing in it, there is no number.
-    await act(async () => change(SERVER, { ...fake.docs.get(SERVER), queue: [] }));
-    expect(button("Up next", player())).toHaveTextContent(/^Up next$/);
+    const stack = () => screen.queryByRole("region", { name: "The queue in the player" });
+    const record = () => document.querySelector(".player");
+
+    it("keeps its controls, whatever the lists beside it show", async () => {
+      open();
+      await tab("Add songs");
+      expect(button("Up next, 3 songs", player())).toHaveAttribute("aria-expanded", "false");
+      await press(button("Up next, 3 songs", player()));
+      expect(button("Up next, 3 songs", player())).toHaveAttribute("aria-expanded", "true");
+      expect(within(stack()!).getAllByRole("listitem")).toHaveLength(3);
+      expect(record()).toBeNull();
+      expect(screen.getByRole("region", { name: "Add songs" })).toBeInTheDocument();
+      for (const name of ["Pause", "Next song", "Shuffle", "Repeat"]) expect(button(name, player())).toBeInTheDocument();
+      expect(player().getByRole("slider", { name: "Volume" })).toHaveValue("50");
+      expect(player().getByRole("slider", { name: "Place in the song" })).toBeInTheDocument();
+      await tab("Playlists");
+      expect(stack()).toBeInTheDocument();
+      await press(within(stack()!).getByRole("button", { name: "Remove two" }));
+      await waitFor(() => expect(queue()).toBe("one six"));
+      await press(button("Up next, 2 songs", player()));
+      expect(stack()).toBeNull();
+      expect(record()).toBeInTheDocument();
+    });
+    it("opens from the bar as well, and goes back to the record from the small one", async () => {
+      open();
+      await press(button(/^Hide the player/));
+      await press(button("Up next, 3 songs", player()));
+      expect(stack()).toBeInTheDocument();
+      // Folded and unfolded, it is as one left it.
+      await press(button(/^Hide the player/));
+      expect(stack()).toBeNull();
+      await press(button("Show the player"));
+      expect(stack()).toBeInTheDocument();
+      await press(button("Show the record player"));
+      expect(stack()).toBeNull();
+      expect(record()).toBeInTheDocument();
+    });
+    it("says when nothing waits, and has no number then", async () => {
+      open([]);
+      await press(button("Up next", player()));
+      expect(button("Up next", player())).toHaveTextContent(/^Up next$/);
+      expect(stack()).toHaveTextContent("No songs are waiting");
+    });
   });
   it("says so when the bot has left, and plays nothing", () => {
     open(["one"], { voiceChannelId: null as never });
@@ -317,26 +347,69 @@ describe("add songs", () => {
     await act(async () => void fireEvent.change(screen.getByRole("searchbox"), { target: { value: "other" } }));
     expect(fake.asked).toBe("other");
   });
-  it("shows other words from the start of what they find, also when one had scrolled down", async () => {
-    await search(20);
-    const start = document.querySelector<HTMLElement>(".seek-start")!;
-    const [bar, glide] = [document.querySelector<HTMLElement>(".seek")!, vi.fn()];
-    const type = (value: string) => act(async () => void fireEvent.change(within(bar).getByRole("searchbox"), { target: { value } }));
-    start.scrollIntoView = glide;
-    // At the top already: nothing moves.
-    await type("other");
-    expect(glide).not.toHaveBeenCalled();
-    // Held at the top while its own place is far above.
-    start.getBoundingClientRect = () => ({ top: -900 }) as DOMRect;
-    await type("other ");
-    expect(glide).not.toHaveBeenCalled();
-    await type("other song");
-    expect(glide).toHaveBeenCalledOnce();
-  });
-  it("opens with /", async () => {
-    open();
-    await act(async () => void fireEvent.keyDown(document.body, { key: "/" }));
-    expect(await screen.findByRole("searchbox", { name: /Find songs/ })).toBeInTheDocument();
+  describe("with the search above the tabs", () => {
+    const field = () => screen.getByRole("searchbox", { name: /Find songs/ });
+    const type = (value: string) => act(async () => void fireEvent.change(field(), { target: { value } }));
+    const found = () => screen.queryByRole("list", { name: "Songs found online" });
+    const here = (name: string) => screen.queryByRole("region", { name });
+    beforeEach(() => {
+      fake.online = { status: "done", results: [track("found1"), track("found2")] };
+    });
+
+    it("goes to what is found from any tab, as soon as one types", async () => {
+      open();
+      for (const name of ["Up next", "Playlists", "Song map", "Our taste", "More"]) {
+        await tab(name);
+        await type("");
+        expect(here(name)).toBeInTheDocument();
+        await type("f");
+        expect(here("Add songs")).toBeInTheDocument();
+        expect(found()).toBeInTheDocument();
+        expect(field()).toHaveValue("f");
+      }
+    });
+    it("keeps what was found on its tab until it is cleared", async () => {
+      open();
+      await type("found");
+      await tab("Playlists");
+      expect(here("Playlists")).toBeInTheDocument();
+      expect(field()).toHaveValue("found");
+      await tab("Add songs");
+      expect(found()).toBeInTheDocument();
+      await press(button("Clear the search"));
+      expect(field()).toHaveValue("");
+      expect(field()).toHaveFocus();
+      expect(found()).toBeNull();
+      expect(here("Add songs")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Clear the search" })).toBeNull();
+    });
+    it("stays on the tab one is on when it is cleared there, and Enter leads back", async () => {
+      open();
+      await type("found");
+      await tab("Playlists");
+      await act(async () => void fireEvent.keyDown(field(), { key: "Enter" }));
+      expect(here("Add songs")).toBeInTheDocument();
+      await tab("Playlists");
+      await press(button("Clear the search"));
+      expect(here("Playlists")).toBeInTheDocument();
+    });
+    it("shows other words from the start of what they find", async () => {
+      open();
+      await type("found");
+      const pane = here("Add songs")!;
+      pane.scrollTop = 900;
+      await type("found ");
+      expect(pane.scrollTop).toBe(900);
+      await type("found 2");
+      expect(pane.scrollTop).toBe(0);
+    });
+    it("takes the focus with /", async () => {
+      open();
+      await tab("Playlists");
+      await act(async () => void fireEvent.keyDown(document.body, { key: "/" }));
+      expect(field()).toHaveFocus();
+      expect(here("Playlists")).toBeInTheDocument();
+    });
   });
 });
 
@@ -534,6 +607,7 @@ describe("together", () => {
 
   // The page has no layout here: the player on the left, the record in it, and the crate below that.
   const boxes: [string, number, number, number, number][] = [
+    [".stack", 20, 60, 460, 540], [".stack ol", 20, 100, 460, 300], [".play-here", 20, 620, 460, 260], [".left .disc.small", 80, 640, 60, 60],
     [".records", 20, 520, 460, 150], [".crate", 0, 500, 500, 400], [".player .disc", 50, 50, 300, 300], [".left", 0, 0, 500, 900], [".song, .song *", 600, 300, 600, 80],
   ];
   /** The test environment knows no pointers, and no element that scrolls the page. */
@@ -638,6 +712,71 @@ describe("together", () => {
     await letGo(24, 600);
     await waitFor(() => expect(queue()).toBe("six one two"));
     expect(server().currentTrack).toMatchObject({ title: "now" });
+  });
+  describe("with the queue open in the player", () => {
+    const place = () => document.querySelector(".gap-row > b")?.textContent;
+    const inStack = () => within(document.querySelector<HTMLElement>(".stack")!).getAllByRole("listitem").map((li) => li.querySelector("b")?.textContent);
+    beforeEach(async () => {
+      // Rows of 80 pixels, one below the other.
+      vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(80);
+      vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+        return this.parentElement ? [...this.parentElement.children].indexOf(this) * 80 : 0;
+      });
+      open();
+      await press(button(/^Up next, 3/, within(screen.getByRole("region", { name: "Now playing" }))));
+    });
+    const lifted = async () => {
+      fake.online = { status: "done", results: [track("fresh")] };
+      await act(async () => void fireEvent.change(screen.getByRole("searchbox"), { target: { value: "fresh" } }));
+      await lift(await screen.findByRole("listitem", { name: /^fresh/ }));
+      // Out of its list, and not over the player yet.
+      await over(550, 340);
+    };
+
+    it("takes a song between two others, and rolls no records out", async () => {
+      await lifted();
+      expect(document.querySelector(".stack.ready")).toBeInTheDocument();
+      expect(document.querySelector(".play-here.ready")).toHaveTextContent("Drop it here to play it now");
+      expect(place()).toBeUndefined();
+      await over(300, 200);
+      expect(place()).toBe("2nd in line");
+      expect(document.querySelector(".stack.hot")).toBeInTheDocument();
+      expect(document.querySelector(".crate")).toBeNull();
+      await over(300, 110);
+      expect(place()).toBe("Plays next");
+      await over(300, 590);
+      expect(place()).toBe("Last in line");
+      await over(300, 200);
+      await letGo(300, 200);
+      await waitFor(() => expect(queue()).toBe("one fresh two six"));
+      expect(server().currentTrack).toMatchObject({ title: "now" });
+    });
+    it("plays a song that is put on the controls", async () => {
+      await lifted();
+      await over(300, 700);
+      expect(document.querySelector(".play-here.hot")).toBeInTheDocument();
+      expect(document.querySelector(".stack.hot, .crate")).toBeNull();
+      await letGo(300, 700);
+      await waitFor(() => expect(queue()).toBe("fresh one two six"));
+      expect(server()).toMatchObject({ currentTrack: null, isPlaying: true });
+    });
+    it("moves a song that comes from the queue itself, which is not there twice", async () => {
+      const tabs = within(screen.getByRole("region", { name: "Up next" }));
+      await lift(tabs.getByRole("listitem", { name: /^six/ }));
+      await over(300, 110);
+      expect(inStack()).toEqual(["one", "two"]);
+      expect(place()).toBe("Plays next");
+      await letGo(300, 110);
+      await waitFor(() => expect(queue()).toBe("six one two"));
+    });
+    it("shows where somebody else holds one", async () => {
+      await milo(held({ zone: "crate", to: 1 }));
+      // One's own song, put in the queue just before, is shown there first.
+      await waitFor(() => expect(place()).toBe("Milo: 2nd in line"));
+      expect(document.querySelector(".crate")).toBeNull();
+      await milo(null);
+      expect(place()).toBeUndefined();
+    });
   });
   it("stores a song from elsewhere between two others, and plays it when it is put on the record", async () => {
     fake.online = { status: "done", results: [{ ...track("fresh"), duration: 100 }, { ...track("other"), duration: 100 }] };

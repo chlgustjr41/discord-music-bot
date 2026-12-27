@@ -1,5 +1,5 @@
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
-import { Check, Plus, Search, X } from "lucide-react";
+import { Check, Plus, X } from "lucide-react";
 import { long, many, moved } from "../../lib/jukebox";
 import { PLAYLIST_NAME_MAX, PLAYLIST_TRACKS_MAX, SEARCH_QUERY_MAX } from "../../lib/limits";
 import { searchSongs } from "../../lib/songMap";
@@ -7,7 +7,7 @@ import { savePlaylist } from "../jukebox/playlistData";
 import { useJukebox, type Draft, type Song } from "../jukebox/session";
 import { useOnline } from "../jukebox/useOnline";
 import { useSide } from "./context";
-import { Button, IconButton, Picture, Seek } from "./kit";
+import { Button, IconButton, Picture, SearchField, Seek } from "./kit";
 import { Ours } from "./SongList";
 import { trackOf } from "./songMenus";
 import { isTouch, leave } from "./tools";
@@ -228,11 +228,7 @@ function Finder({ text, setText, draft, inside, add, takeOut }: {
   return (
     <section aria-label="Songs to add">
       <Seek words={q}>
-        <label className="field">
-          <Search aria-hidden="true" size={26} />
-          <input type="search" enterKeyHint="search" autoComplete="off" value={text} maxLength={SEARCH_QUERY_MAX}
-            placeholder="Find songs to add" aria-label="Find songs to add, or paste a link" onChange={(e) => setText(e.target.value)} />
-        </label>
+        <SearchField value={text} set={setText} maxLength={SEARCH_QUERY_MAX} placeholder="Find songs to add" label="Find songs to add, or paste a link" />
       </Seek>
       <div className="songs groups" ref={box} data-scroll>
         <p className="hint" role="status">{note}</p>

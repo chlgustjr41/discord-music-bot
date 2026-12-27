@@ -177,6 +177,10 @@ Everyone on the dashboard sees the record player being used while it happens: a 
 
 **The queue as stored records** (`side/Crate.tsx`). As soon as a song is held over the player, the queue rolls out below the record, seen from the side. Dropped on the record, the song plays; dropped between two others, it is stored there. The place is written as "before *this* song" (`Slot` in `jukebox/session.ts`), so it stays right when the queue changes during the drag. The colours are read from the song's smallest picture in the browser (`lib/sleeve.ts`), once per song. A reader who is just using the controls it would cover keeps them.
 
+**The queue in the player** (`side/Stack.tsx`). "Up next" in the player pulls the queue up in place of the record, beside whatever page is open on the right; the controls stay. While it is open the crate does not roll out: a song held over the list finds an open place between two others, and one put on the controls plays (`PlayHere`). Both are known to `side/carry.ts` through one handle (`holdStack`), so dragging, storing and other people's hands work as they do with the crate.
+
+**One search above the tabs** (`side/Find.tsx`). Typing opens "Add songs", where the results stay until the search is cleared. The song map, the list of every song the bot knows and the playlist editor keep searches of their own, since they look through something else.
+
 ## Web app: members-only sections
 
 A session code opens the dashboard; no account is needed. Three sections ask for more, when they are opened: the **songs of the catalog** (their list, their map, and what is suggested from them), the **Command History** and the **Log**. The visitor signs in with Discord and must be a member of the server.

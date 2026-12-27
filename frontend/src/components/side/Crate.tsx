@@ -1,11 +1,12 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
-import { aimedAt, lengthOf, lineOf, nth, standsAt } from "../../lib/hands";
+import { aimedAt, lengthOf, lineOf, standsAt } from "../../lib/hands";
 import { many } from "../../lib/jukebox";
 import { useJukebox, type Song } from "../jukebox/session";
-import { aimAgain, handNow, holdCrate, pointerNow, watchHand, type Held, type Zone } from "./carry";
+import { aimAgain, handNow, holdCrate, pointerNow, watchHand } from "./carry";
 import { useSide } from "./context";
 import { Picture } from "./kit";
-import { discNow, moveOf, watchGuests, type DiscGuest } from "./live";
+import { discOf, placeIn, type Disc } from "./disc";
+import { discNow, moveOf, watchGuests } from "./live";
 import { useSleeve, warm } from "./sleeves";
 import { cx, isTouch } from "./tools";
 import { nameOf } from "./names";
@@ -15,28 +16,6 @@ const ROLL_MS = 320;
 /** So near to an end of the line, it runs on; after a moment, for a hand that only comes past. */
 const EDGE = 64;
 const EDGE_WAIT_MS = 320;
-
-/** The record in a hand, whoever's it is. */
-interface Disc {
-  id: string;
-  song: Pick<Song, "title" | "artist" | "url" | "thumbnail">;
-  zone: Zone;
-  to: number;
-  /** Where it was taken from in the queue; -1 for a song from elsewhere. */
-  from: (keys: string[]) => number;
-  done: boolean;
-  filed: boolean;
-  /** It can go in the queue. */
-  keeps: boolean;
-  guest: DiscGuest | null;
-}
-const discOf = (of: Held | DiscGuest): Disc =>
-  "signal" in of
-    ? { ...of.signal, id: moveOf(of), from: () => (of.signal.kind === "disc" ? of.signal.from : -1), filed: of.filed, keeps: true, guest: of }
-    : {
-        id: String(of.id), song: of.what.song, zone: of.zone, to: of.to, done: of.done, filed: of.filed, keeps: of.what.keeps, guest: null,
-        from: (keys) => (of.what.key === undefined ? -1 : keys.indexOf(of.what.key)),
-      };
 
 /**
  * The queue as records in a crate, seen from the side. It rolls out of the
@@ -189,7 +168,7 @@ function Records({ disc, open, place, giveWay }: {
   const inHand = jb.songOf(song);
   const next = at === null ? undefined : songAt(order[real ? at + 1 : at]);
   const previous = at ? songAt(order[at - 1]) : now?.song;
-  const where = at === 0 ? "Plays next" : at === others ? "Last in line" : `${nth((at ?? 0) + 1)} in line`;
+  const where = placeIn(at ?? 0, others);
   const who = guest && nameOf(guest.id, people, jb.me);
   return (
     <div className={cx("crate", `from-${place}`, guest && "guest", open ? "in" : "out")} aria-hidden="true" ref={box}

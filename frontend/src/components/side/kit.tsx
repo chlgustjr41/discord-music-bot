@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
-import { Music, Undo2, type LucideIcon } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type RefObject } from "react";
+import { Music, Search, Undo2, X, type LucideIcon } from "lucide-react";
 import { useJukebox } from "../jukebox/session";
-import { cx, pictureOf, useLine } from "./tools";
+import { cx, isTouch, pictureOf, useLine } from "./tools";
 
 type Press = ButtonHTMLAttributes<HTMLButtonElement>;
 
@@ -44,6 +44,34 @@ export function IconButton({ icon: Icon, tip, kind, on, size = 26, ...rest }: Om
     <button type="button" className={cx("icon", kind, on && "on")} aria-label={tip} data-tip={tip} {...rest}>
       <Icon aria-hidden="true" size={size} />
     </button>
+  );
+}
+
+/** Where one types what to look for. As soon as there is something in it, a
+ *  cross at its end empties it. */
+export function SearchField({ value, set, label, box, ...rest }: Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "type"> & {
+  value: string;
+  set: (value: string) => void;
+  label: string;
+  box?: RefObject<HTMLInputElement | null>;
+}) {
+  const own = useRef<HTMLInputElement>(null);
+  const input = box ?? own;
+  return (
+    <label className="field">
+      <Search aria-hidden="true" size={28} />
+      <input ref={input} type="search" enterKeyHint="search" autoComplete="off" value={value} aria-label={label}
+        onChange={(e) => set(e.target.value)} {...rest} />
+      {value && (
+        <IconButton icon={X} tip="Clear the search"
+          // The field keeps the focus, and a phone its keyboard as it is.
+          onPointerDown={(e) => e.preventDefault()}
+          onClick={() => {
+            set("");
+            if (!isTouch()) input.current?.focus({ preventScroll: true });
+          }} />
+      )}
+    </label>
   );
 }
 

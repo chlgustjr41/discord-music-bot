@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Ellipsis, FolderPlus, Plus, SquareCheck, Trash2 } from "lucide-react";
 import { long, many } from "../../lib/jukebox";
 import { useJukebox } from "../jukebox/session";
@@ -10,15 +10,19 @@ import { isTouch } from "./tools";
 
 const FEW = 6;
 
-/** Up next: the songs that wait, in the order they play. */
-export function Queue() {
+/** Up next: the songs that wait, in the order they play. `brief` for the one in
+ *  the player; there, a song that somebody holds over it has a `gap` in it. */
+export function Queue({ brief, gap }: {
+  brief?: boolean;
+  gap?: { at: number; out: number; show: ReactNode } | null;
+}) {
   const jb = useJukebox();
   const { live, go } = useSide();
   const queue = jb.state.queue ?? [];
   const pick = useState<Set<string> | null>(null);
   const count = many(queue.length, "song");
 
-  if (!queue.length) {
+  if (!queue.length && !gap) {
     const some = jb.likely.map(({ index }) => jb.songAt(index))
       .filter((s) => s.url !== jb.state.currentTrack?.url).slice(0, FEW);
     return (
@@ -40,11 +44,13 @@ export function Queue() {
     <>
       <div className="facts">
         <p><b>{count}</b>{seconds > 0 && `, ${long(seconds)}`}</p>
-        <p className="hint">
-          {isTouch()
-            ? "Hold a song to move it, play it or see more."
-            : "Drag a song to move it, or onto the record to play it. Right-click it for more."}
-        </p>
+        {!brief && (
+          <p className="hint">
+            {isTouch()
+              ? "Hold a song to move it, play it or see more."
+              : "Drag a song to move it, or onto the record to play it. Right-click it for more."}
+          </p>
+        )}
         <IconButton icon={Ellipsis} tip="More for the queue"
           onClick={(e) => openMenu(e.currentTarget, {
             label: "More for the queue",
@@ -59,8 +65,8 @@ export function Queue() {
             ],
           })} />
       </div>
-      <SongList queue pick={pick} label="Songs up next"
-        rows={queue.map((t, i) => ({ key: jb.keys[i], song: jb.songOf(t), by: t.requestedBy }))} />
+      <SongList queue pick={pick} label="Songs up next" gap={gap}
+        rows={queue.map((t, i) => ({ key: jb.keys[i], song: jb.songOf(t), by: t.requestedBy })).filter((_, i) => i !== gap?.out)} />
     </>
   );
 }
