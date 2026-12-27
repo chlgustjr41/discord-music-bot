@@ -19,7 +19,7 @@ export function usePage({ look, size }: Pick<Choices, "look" | "size">) {
   // The other designs have their own page: leave nothing of this one behind.
   useLayoutEffect(() => () => {
     const root = document.documentElement;
-    root.classList.remove("sd-open", "sd-grabbing", "sd-carrying", "sd-over");
+    root.classList.remove("sd-open", "sd-grabbing", "sd-carrying", "sd-over", "sd-filing");
     for (const name of ["look", "big", "move"]) delete root.dataset[name];
     root.style.removeProperty("font-size");
   }, []);

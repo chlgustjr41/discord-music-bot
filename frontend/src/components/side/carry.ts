@@ -60,6 +60,11 @@ export interface CrateHandle {
   /** The open place in it. */
   open: () => { x: number; y: number; width: number; height: number };
 }
+/** The queue as a list in the player, in place of the record. */
+export interface StackHandle extends CrateHandle {
+  /** What of the player plays a song that is put there: the part with the controls. */
+  plays: () => Element | null;
+}
 
 export const HAND = 118;
 /** Without a player in sight, this much of the top of the page takes it. */
@@ -87,7 +92,19 @@ export function holdCrate(handle: CrateHandle): () => void {
     if (crate === handle) crate = null;
   };
 }
-export const crateNow = () => crate;
+let stack: StackHandle | null = null;
+export function holdStack(handle: StackHandle): () => void {
+  stack = handle;
+  return () => {
+    if (stack === handle) stack = null;
+  };
+}
+/** The open list, unless it is out of sight: then a place to drop the song is
+ *  shown at the top of the page, with a crate of its own. */
+const stackNow = () => (hand.held?.slot ? null : stack);
+export const crateNow = (): CrateHandle | null => stackNow() ?? crate;
+/** The rows of this list are those of the queue in the player. */
+export const inStack = (list: Element) => !!stack?.el.contains(list);
 
 // Where it is changes with every move of the pointer: written to the two
 // elements directly, not through a render.
@@ -117,7 +134,7 @@ export const pointerNow = () => pointer;
 
 /** The record on the player, if it can be seen. */
 export function platter(): { el: HTMLElement; r: DOMRect } | null {
-  const el = document.querySelector<HTMLElement>(".sd .player .disc, .sd .bar .disc");
+  const el = document.querySelector<HTMLElement>(".sd .player .disc, .sd .disc.small");
   const r = el?.getBoundingClientRect();
   return el && r && r.width && r.bottom > 60 && r.top < window.innerHeight - 20 ? { el, r } : null;
 }
@@ -127,7 +144,10 @@ export const panelOf = (p: { el: HTMLElement }) => p.el.closest(".left, .bar")?.
 /** Where a list that scrolls with the page ends at the top. */
 export function ceiling(): number {
   const bar = document.querySelector(".sd .bar");
-  return bar ? bar.getBoundingClientRect().bottom : platter() ? 0 : TOP;
+  const top = bar ? bar.getBoundingClientRect().bottom : platter() ? 0 : TOP;
+  // The search is held there as well, once one has scrolled down to it.
+  const find = document.querySelector(".sd .find-all")?.getBoundingClientRect();
+  return find && find.top <= top + 1 ? Math.max(top, find.bottom) : top;
 }
 
 const inside = (r: DOMRect, m: Spot) =>
@@ -135,7 +155,10 @@ const inside = (r: DOMRect, m: Spot) =>
 
 /** What the pointer is over. */
 export function zoneAt(m: Spot): Zone {
-  if (crate?.mine && inside(crate.el.getBoundingClientRect(), m)) return "crate";
+  const line = crateNow();
+  if (line?.mine && inside(line.el.getBoundingClientRect(), m)) return "crate";
+  const plays = stackNow()?.plays();
+  if (plays) return inside(plays.getBoundingClientRect(), m) ? "record" : "out";
   const p = platter();
   const r = p && panelOf(p);
   return (r ? inside(r, m) : m.clientY < TOP) ? "record" : "out";
@@ -167,7 +190,7 @@ export function carryTo(m: Spot): void {
   spot = { x: m.clientX, y: Math.max(held.touch ? HAND / 2 + 4 : 0, m.clientY - (held.touch ? 52 : 0)) };
   place();
   const zone = zoneAt(m);
-  const to = zone === "crate" && crate ? crate.aim(m) : held.to;
+  const to = zone === "crate" ? crateNow()?.aim(m) ?? held.to : held.to;
   const next = zone === held.zone && to === held.to ? held : { ...held, zone, to };
   if (zone === "out") {
     if (held.zone !== "out") unshare();
@@ -235,17 +258,19 @@ export async function putOn(el: HTMLElement, size: number, url: string, on: () =
   });
 }
 
-/** Turns the record on its edge and stands it in its place in the line. */
+/** Turns the record on its edge and stands it in its place in the line. In the
+ *  list it lies down where the song's picture will be. */
 export async function fileIn(el: HTMLElement, size: number): Promise<void> {
-  const to = crate?.open();
+  const flat = !!stackNow();
+  const to = crateNow()?.open();
   if (!to) return void (await settled(animate(el, [{ opacity: 1 }, { opacity: 0 }], { duration: 240, fill: "forwards" })));
   const [x, y] = [to.x + to.width / 2, to.y + to.height / 2];
   const how = { duration: 380, easing: "cubic-bezier(.4, .1, .3, 1)", fill: "forwards" } as const;
-  animate(el.querySelector(".carried-disc"), [{ transform: "none" }, { transform: "rotateY(84deg)" }], how);
+  if (!flat) animate(el.querySelector(".carried-disc"), [{ transform: "none" }, { transform: "rotateY(84deg)" }], how);
   await settled(animate(el, [
     { transform: getComputedStyle(el).transform, opacity: 1 },
     { opacity: 1, offset: 0.75 },
-    { transform: at(x, y, Math.min(HAND, to.height * 0.8) / size), opacity: 0 },
+    { transform: at(x, y, Math.min(HAND, to.height * (flat ? 1 : 0.8)) / size), opacity: 0 },
   ], how));
 }
 
@@ -260,7 +285,7 @@ export async function drop(up: boolean, home: () => void): Promise<void> {
   const { what, from, size, to } = held;
   const play = up && held.zone === "record" && what.can;
   const store = up && held.zone === "crate" && what.keeps;
-  const before = store ? crate?.before(to) : undefined;
+  const before = store ? crateNow()?.before(to) : undefined;
   let mine: Held = { ...held, done: true, zone: play || store ? held.zone : "out" };
   if (play || store) share(moveOf(mine), true);
   else unshare();

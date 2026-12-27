@@ -283,15 +283,20 @@ A song's place is **how well it fits × how rested it is**:
 | Played | 30 days |
 | Skipped in its first 30 seconds, the last time it played | 90 days |
 
+A skip just after a restart of the bot, when it does not know yet how far the
+song had played, counts as a play.
+
 At most two songs of one performer are on a list, four that were played here
 before, and three from one area of the map as long as others fit nearly as
 well. When all that fits is resting, the list is shorter, not worse.
 
 The list is **one for the whole server**, kept for 16 hours (so one evening
 has one list and the next another, in any time zone) and through a restart.
-When fewer than six are left, more join it at the end. A song's rest begins
-when it was on somebody's screen for two seconds: the page says so
-(`POST /control/members/suggestions/seen`). The table `suggestions` holds
+When fewer than six are left, more join it at the end. Anybody can ask for
+other songs before that (`POST /control/members/suggestions/renew`): then
+there is a new list for everybody, without the songs of the last one. A
+song's rest begins when it, and not only its list, was on somebody's screen
+for two seconds: the page says so (`POST /control/members/suggestions/seen`). The table `suggestions` holds
 what was suggested when, for half a year.
 
 With a bot that has no such list, the page works suggestions out from the

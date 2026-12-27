@@ -29,6 +29,9 @@ let list: unknown;
 let status: number;
 let seen: unknown[];
 let asked: number;
+let renewed: unknown[];
+/** What the bot answers when it is asked for other songs. */
+let others: unknown;
 
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW });
@@ -36,7 +39,13 @@ beforeEach(() => {
   status = 200;
   seen = [];
   asked = 0;
+  renewed = [];
   vi.stubGlobal("fetch", async (url: string, options: RequestInit) => {
+    if (options.method === "POST" && url.includes("/renew")) {
+      expect(url).toBe(`${access.url}/suggestions/renew?guildId=42`);
+      renewed.push(JSON.parse(String(options.body)));
+      return new Response(JSON.stringify(others), { status });
+    }
     if (options.method === "POST") {
       expect(url).toBe(`${access.url}/suggestions/seen?guildId=42`);
       if (status === 200) seen.push(JSON.parse(String(options.body)));
@@ -64,6 +73,30 @@ const open = async (start: Props = {}) => {
   await wait();
   return { ...hook, ids: () => hook.result.current.songs.map(({ index }) => songs[index].track.id) };
 };
+
+describe("other songs", () => {
+  it("take the place of the list at once, when somebody asks", async () => {
+    list = { ...(list as object), renews: true };
+    const { result, ids } = await open();
+    others = { made: MADE + 60, songs: [row(9), row(10)], renews: true };
+    let answer: unknown;
+    await act(async () => void (answer = await result.current.renew?.()));
+    expect(renewed).toEqual([{ made: MADE }]);
+    expect(answer).toBe("new");
+    expect(ids()).toEqual([9, 10]);
+    // The same list again: there are no others.
+    await act(async () => void (answer = await result.current.renew?.()));
+    expect(answer).toBe("none");
+    status = 503;
+    await act(async () => void (answer = await result.current.renew?.()));
+    expect(answer).toBe("failed");
+    expect(ids()).toEqual([9, 10]);
+  });
+
+  it("cannot be asked for from a bot that does not know that yet", async () => {
+    expect((await open()).result.current.renew).toBeUndefined();
+  });
+});
 
 describe("the bot's list", () => {
   it("is shown as it came, with what each song is like and when it was here last", async () => {
@@ -200,19 +233,25 @@ describe("what was looked at", () => {
   });
 
   describe("is what was on screen for a moment", () => {
-    let show: (onScreen: boolean) => void;
+    /** How much of the rows is on screen: of all of them, or of these. */
+    let show: (much: number | boolean, which?: number[]) => void;
     beforeEach(() => {
       vi.stubGlobal("IntersectionObserver", class {
-        constructor(tell: (entries: { isIntersecting: boolean }[]) => void) {
-          show = (isIntersecting) => tell([{ isIntersecting }]);
+        rows: Element[] = [];
+        constructor(tell: (entries: { target: Element; intersectionRatio: number }[]) => void) {
+          show = (much, which) => tell(
+            this.rows.filter((_, i) => !which || which.includes(i)).map((target) => ({ target, intersectionRatio: Number(much) })));
         }
-        observe() {}
+        observe(row: Element) {
+          this.rows.push(row);
+        }
         disconnect() {}
       });
     });
     const look = (at: number[]) => {
       const saw = vi.fn();
       const box = document.createElement("ul");
+      box.innerHTML = "<li></li>".repeat(3);
       const hook = renderHook(({ at }) => useSeen(at, saw), { initialProps: { at } });
       act(() => hook.result.current(box));
       return { saw, ...hook };
@@ -229,6 +268,20 @@ describe("what was looked at", () => {
       act(() => show(true));
       await wait(2_000);
       expect(saw).toHaveBeenCalledExactlyOnceWith([4, 5]);
+    });
+
+    it("nor the songs further down, until one has scrolled to them", async () => {
+      const { saw } = look([4, 5, 6]);
+      act(() => show(true, [0]));
+      act(() => show(0.2, [1]));
+      await wait(1_000);
+      act(() => show(0.6, [1]));
+      await wait(1_000);
+      expect(saw).toHaveBeenCalledExactlyOnceWith([4]);
+      await wait(1_000);
+      expect(saw).toHaveBeenLastCalledWith([5]);
+      await wait(60_000);
+      expect(saw).toHaveBeenCalledTimes(2);
     });
 
     it("nor what was open in a tab behind another", async () => {

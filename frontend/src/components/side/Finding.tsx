@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from "react";
-import { ChevronDown, Play, Plus, Search, X } from "lucide-react";
+import { ChevronDown, Play, Plus, X } from "lucide-react";
 import { useCatalogJobs } from "../../hooks/useCatalog";
 import { KEYWORD_MAX, everyText, keywordStatusText, sinceTime } from "../../lib/catalog";
 import {
@@ -11,7 +11,7 @@ import type { CatalogJob, CatalogJobName, CatalogStatus, CatalogTrack } from "..
 import { JOBS, count, lower, plain, useJob, useWords } from "../jukebox/catalogWork";
 import { useJukebox, useNow } from "../jukebox/session";
 import { useSide } from "./context";
-import { Button, Chips, IconButton, Picture, Seek } from "./kit";
+import { Button, Chips, IconButton, Picture, SearchField, Seek } from "./kit";
 import { Members } from "./Members";
 import { openMenu } from "./menus";
 import { AddOne } from "./SongList";
@@ -168,15 +168,11 @@ function Songs({ now }: { now: number }) {
   return (
     <>
       <Seek words={search.trim()}>
-        <label className="field">
-          <Search aria-hidden="true" size={26} />
-          <input type="search" value={search} autoComplete="off" placeholder="Title, singer, genre, mood or year"
-            aria-label="Search the songs the bot knows"
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setShown(PAGE);
-            }} />
-        </label>
+        <SearchField value={search} placeholder="Title, singer, genre, mood or year" label="Search the songs the bot knows"
+          set={(value) => {
+            setSearch(value);
+            setShown(PAGE);
+          }} />
       </Seek>
       <Chips label="Which songs" value={filter} options={TRACK_FILTERS.map(({ id, label }) => ({ id, text: label, count: sorted[id].length }))}
         set={(id) => {

@@ -1,6 +1,6 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Ellipsis, Headphones, Maximize2, Minus, Play, Plus, Search } from "lucide-react";
+import { Ellipsis, Headphones, Maximize2, Minus, Play, Plus } from "lucide-react";
 import { cap, many } from "../../lib/jukebox";
 import { SEARCH_QUERY_MAX } from "../../lib/limits";
 import { PROBLEMS } from "../../lib/memberAccess";
@@ -11,7 +11,7 @@ import type { MapStyle, Scene, Shine } from "../jukebox/mapView";
 import { useJukebox, type Song } from "../jukebox/session";
 import { useMedia } from "../jukebox/feel";
 import { useSide } from "./context";
-import { IconButton, Nothing, Picture, Seek } from "./kit";
+import { IconButton, Nothing, Picture, SearchField, Seek } from "./kit";
 import { Members } from "./Members";
 import { openMenu } from "./menus";
 import { AddOne } from "./SongList";
@@ -177,19 +177,15 @@ function Chart({ start }: { start: Song | null }) {
   return (
     <div className="map">
       <Seek className="find" words={`${ours} ${text.trim()}`}>
-        <label className="field">
-          <Search aria-hidden="true" size={28} />
-          <input type="search" value={text} maxLength={SEARCH_QUERY_MAX} autoComplete="off" data-find
-            placeholder="Find a song on the map" aria-label="Find a song on the map"
-            onChange={(e) => {
-              setText(e.target.value);
-              setChosenId(null);
-              setOurs(false);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && matches?.length) pick(matches[0]);
-            }} />
-        </label>
+        <SearchField value={text} maxLength={SEARCH_QUERY_MAX} placeholder="Find a song on the map" label="Find a song on the map"
+          set={(value) => {
+            setText(value);
+            setChosenId(null);
+            setOurs(false);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && matches?.length) pick(matches[0]);
+          }} />
         <button type="button" className={cx("btn", ours && "on")} aria-pressed={ours} aria-label="What we play"
           onClick={() => {
             setOurs(!ours);

@@ -122,6 +122,8 @@ export interface Jukebox {
   likely: LikelySong[];
   /** To be told which of them somebody looked at (useSeen). */
   saw: Suggestions["saw"];
+  /** Asks for others, where the bot can be asked. */
+  renew: Suggestions["renew"];
   /** What to say when there are none. */
   noLikely: { title: string; text: string };
 
@@ -521,7 +523,7 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
     membersUrl, access, problem, catalog, tracks, log,
     songs, placed, regions, areas, toneOf, land, mapReady,
     mapProblem, total: fetched.total, playsReady: played !== undefined,
-    find, songOf, songAt, top, recent, plays, likely: might.songs, saw: might.saw, noLikely, keys, toast, say, hideToast,
+    find, songOf, songAt, top, recent, plays, likely: might.songs, saw: might.saw, renew: might.renew, noLikely, keys, toast, say, hideToast,
     add, addTracks, replace, remove, move, shuffle, clear, playNow, playNext, playLast,
     toggle, skip, loop, seek, setVolume, announce, go, edit,
   };

@@ -79,6 +79,7 @@ class PlayerService:
         self._last_exception: dict[int, str] = {}    # guild -> severity of its last failure
         self._issued_position: dict[int, int] = {}   # guild -> position of the last play sent
         self._position_fresh: dict[int, bool] = {}   # guild -> positions[] is this track's
+        self._began: dict[int, float] = {}           # guild -> when its track began to sound
         self.search_retry_delay = SEARCH_RETRY_DELAY  # tests dial this to 0
         self.finder = SongFinder(self.search)
         # jacky.catalog.Catalog, or None. Optional everywhere it is used:
@@ -693,6 +694,7 @@ class PlayerService:
         # What positions[] holds now was reported for the previous track, and
         # any failure on record belongs to it too.
         self._position_fresh[guild_id] = False
+        self._began[guild_id] = time.monotonic()
         self._last_exception.pop(guild_id, None)
         identifier = (track.get("info") or {}).get("identifier")
         if identifier:
@@ -736,12 +738,25 @@ class PlayerService:
         url = current.get("url") if isinstance(current, dict) else None
         if not isinstance(url, str) or not url:
             return
-        position = (self.positions.get(guild_id) or {}).get("position")
-        fresh = self._position_fresh.get(guild_id, False)
         await self.catalog.note_end(
             str(guild_id), url, finished=reason == "finished",
-            position_s=position // 1000 if fresh and isinstance(position, int) else 0,
+            position_s=self._heard_s(guild_id),
         )
+
+    def _heard_s(self, guild_id: int) -> int | None:
+        """How far into the track the player is, in seconds. None when nobody
+        knows: after a restart, until Lavalink reports for the first time. A
+        guess of 0 would make a skip there look like one of a song that
+        nobody wanted to hear."""
+        if self._position_fresh.get(guild_id):
+            position = (self.positions.get(guild_id) or {}).get("position")
+            if isinstance(position, int) and not isinstance(position, bool):
+                return position // 1000
+        # The first report comes some seconds into a track.
+        began = self._began.get(guild_id)
+        if began is None:
+            return None
+        return self._issued_position.get(guild_id, 0) // 1000 + int(time.monotonic() - began)
 
     async def on_track_exception(self, guild_id: int, payload: dict) -> None:
         message = ((payload.get("exception") or {}).get("message")

@@ -9,7 +9,7 @@ import { Button, IconButton, Mark, Picture } from "./kit";
 import { openMenu, type Line, type Menu } from "./menus";
 import { aboutSong, playlistChoice, songMenu } from "./songMenus";
 import { cx, leave, whose } from "./tools";
-import { useRows } from "./useRows";
+import { GAP, useRows } from "./useRows";
 import { Who } from "./Who";
 
 export interface Row {
@@ -37,7 +37,7 @@ const rowsIn = (list: HTMLOListElement | null) => [...(list?.querySelectorAll<HT
  * The rows of the queue can be dragged to another place; any row can be
  * dragged onto the record player.
  */
-export function SongList({ rows, queue, extra, pick, label, mark }: {
+export function SongList({ rows, queue, extra, pick, label, mark, gap }: {
   rows: Row[];
   queue?: boolean;
   /** More at the end of a row's menu. */
@@ -47,6 +47,8 @@ export function SongList({ rows, queue, extra, pick, label, mark }: {
   label: string;
   /** Shows which songs this server already has. */
   mark?: boolean;
+  /** A place held open for a song that somebody holds over the list. */
+  gap?: { at: number; show: ReactNode } | null;
 }) {
   const jb = useJukebox();
   const side = useSide();
@@ -151,6 +153,7 @@ export function SongList({ rows, queue, extra, pick, label, mark }: {
     setChosen(null);
   };
   const songs = those.map((r) => r.song);
+  const held = gap && <li key={GAP} data-key={GAP} className="song gap-row" aria-hidden="true">{gap.show}</li>;
   return (
     <>
       {picking && (
@@ -191,7 +194,7 @@ export function SongList({ rows, queue, extra, pick, label, mark }: {
           const on = picking && chosen.has(key);
           const tab = i === Math.min(at, last) ? 0 : -1;
           const more = queue ? `, added by ${whose(by, me)}` : waits ? ", in the queue" : have ? ", already here" : "";
-          return (
+          const line = (
             <li key={key} data-key={key} className={cx("song", on && "picked")} tabIndex={tab}
               aria-label={`${picking ? (on ? "Chosen: " : "Not chosen: ") : ""}${song.title}${song.artist && `, ${song.artist}`}${more}`}
               onFocus={() => setAt(i)} onKeyDown={(e) => keys(e, row, i)} onPointerDown={picking ? undefined : down}
@@ -223,7 +226,9 @@ export function SongList({ rows, queue, extra, pick, label, mark }: {
               )}
             </li>
           );
-        })}
+          // Side by side in one list, so that each stays the same element wherever the gap goes.
+          return gap?.at === i ? [held, line] : [line];
+        }).concat(gap && gap.at >= rows.length ? [[held]] : []).flat()}
       </ol>
     </>
   );

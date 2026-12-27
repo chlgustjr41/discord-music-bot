@@ -14,6 +14,7 @@ import { Banner } from "./Banner";
 import { CarryView } from "./CarryView";
 import { SideContext, type Page, type Side as Shared } from "./context";
 import { Editor } from "./Editor";
+import { Find } from "./Find";
 import { Finding } from "./Finding";
 import { Guests } from "./Guests";
 import { Happened } from "./Happened";
@@ -24,12 +25,12 @@ import { MakerPanel } from "./MakerPanel";
 import { MenuHost } from "./MenuHost";
 import { closeMenu } from "./menus";
 import { More, Settings } from "./More";
-import { Player } from "./Player";
+import { Player, type Shape } from "./Player";
 import { Playlist, Playlists } from "./Playlists";
 import { Queue } from "./Queue";
 import { SongMap } from "./SongMap";
 import { Taste } from "./Taste";
-import { cx, isPhone, keepFor, morph, recall, remember, still, useLine } from "./tools";
+import { cx, isPhone, keepFor, morph, recall, remember, still, useKept, useLine } from "./tools";
 import { useMaker } from "./useMaker";
 import { recallChoices, usePage } from "./usePage";
 import "./side.css";
@@ -73,6 +74,8 @@ export function Side({
   const [page, setPage] = useState<Page>("queue");
   const [spot, setSpot] = useState<Song | null>(null);
   const [folded, setFolded] = useState(() => recall("folded", false));
+  const [stacked, setStacked] = useState(false);
+  const [words, setWords] = useKept("search", "");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [howId, setHowId] = useState<string | null>(null);
   const [ending, setEnding] = useState(false);
@@ -81,6 +84,8 @@ export function Side({
   const pane = useRef<HTMLDivElement>(null);
   const right = useRef<HTMLElement>(null);
   const head = useRef<HTMLDivElement>(null);
+  const find = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLInputElement>(null);
   const listen = useRef<HTMLButtonElement>(null);
   /** The editor's say on being closed: true when it wants to stay. */
   const guard = useRef<(() => boolean) | null>(null);
@@ -178,7 +183,9 @@ export function Side({
       if (next && session.state.loopMode === "off") expect(session.songOf(next), next.requestedBy);
       session.skip();
     },
-    page, go, how: setHowId, people, selfId, choices,
+    find: { text: words, set: setWords, focus: () => field.current?.focus({ preventScroll: true }) },
+    stacked: stacked && !folded,
+    go, how: setHowId, people, selfId, choices,
     choose: (choice) => {
       const change = () => setChoices((was) => ({ ...was, ...choice }));
       if (choice.look) morph("fade", change);
@@ -189,40 +196,49 @@ export function Side({
 
   // ── the page around it ───────────────────────────────────────────────
   usePage(choices);
-  // How tall the tabs are: the map keeps the rest, whatever else comes and goes.
+  // How tall the search and the tabs are: the map keeps the rest, whatever else comes and goes.
   useLayoutEffect(() => {
-    const el = head.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const watch = new ResizeObserver(() => right.current?.style.setProperty("--head", `${el.offsetHeight}px`));
-    watch.observe(el);
+    const [a, b] = [find.current, head.current];
+    if (!a || !b || typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(() => right.current?.style.setProperty("--head", `${a.offsetHeight + b.offsetHeight}px`));
+    watch.observe(a);
+    watch.observe(b);
     return () => watch.disconnect();
   }, []);
-  const going = useRef(go);
-  useEffect(() => {
-    going.current = go;
-  });
+  /** What is found is on "Add songs", from its start. */
+  const showFound = () => {
+    if (page !== "add") return go("add");
+    if (!isPhone()) {
+      if (pane.current) pane.current.scrollTop = 0;
+      return;
+    }
+    // Apart from its place, the search is held at the top: the start is out of sight.
+    const [from, to] = [right.current, find.current];
+    if (from && to && to.getBoundingClientRect().top - from.getBoundingClientRect().top > 1) from.scrollIntoView?.();
+  };
   useEffect(() => {
     const keys = (e: KeyboardEvent) => {
       if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || typing(e) || document.querySelector("dialog[open]")) return;
       e.preventDefault();
-      const field = () => document.querySelector<HTMLElement>(".sd [data-find]");
-      if (field()) return field()?.focus();
-      going.current("add");
-      setTimeout(() => field()?.focus(), 80);
+      field.current?.focus();
     };
     window.addEventListener("keydown", keys);
     return () => window.removeEventListener("keydown", keys);
   }, []);
 
-  const fold = () => {
+  const turn = (to: Shape) => {
     closeMenu(false);
-    morph("fold", () => {
-      setFolded(!folded);
-      remember("folded", !folded);
+    const folds = to.folded !== folded;
+    morph(folds ? "fold" : to.stacked ? "stack" : "unstack", () => {
+      setStacked(to.stacked);
+      if (!folds) return;
+      setFolded(to.folded);
+      remember("folded", to.folded);
       if (isPhone()) window.scrollTo(0, 0);
     });
-    // Its counterpart in the other shape takes the focus.
-    setTimeout(() => document.querySelector<HTMLElement>(".sd [data-fold]")?.focus({ preventScroll: true }), 60);
+    // The counterpart of what was pressed takes the focus.
+    const next = to.stacked !== stacked ? ".to-queue" : "[data-fold]";
+    setTimeout(() => document.querySelector<HTMLElement>(`.sd ${next}`)?.focus({ preventScroll: true }), 60);
   };
   const closeDraft = () => {
     // A press on Escape has already shut the box; the editor may want it back.
@@ -263,7 +279,7 @@ export function Side({
           <div className={cx("app", folded && "folded")}>
             <Banner onNearTurn={onNearTurn} onEnd={() => setEnding(true)}
               onTurn={() => void onTurn().catch(() => jb.say("The next design could not be loaded. Refresh the page and try again."))} />
-            <Player folded={folded} fold={fold} />
+            <Player folded={folded} stacked={stacked} turn={turn} />
             <main className="right" ref={right}>
               {!jb.connected && (
                 <div className="tell away-note" role="alert">
@@ -271,6 +287,7 @@ export function Side({
                   <p><b>The bot has left the voice channel.</b> Type j!play in Discord to call it back.</p>
                 </div>
               )}
+              <Find box={find} field={field} show={showFound} />
               <div className="top" ref={head}>
                 <nav className="tabs" aria-label="Pages" ref={tabs}>
                   {TABS.map(([to, Icon, name, small]) => (

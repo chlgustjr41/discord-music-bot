@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { deleteDoc, doc } from "firebase/firestore";
-import { ChevronDown, Plus, Search, Sparkles, Trash2 } from "lucide-react";
+import { ChevronDown, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { db } from "../../firebase";
 import { inFilter } from "../../lib/catalogTracks";
 import { ago, cap, many } from "../../lib/jukebox";
-import { SEARCH_QUERY_MAX } from "../../lib/limits";
 import { PROBLEMS } from "../../lib/memberAccess";
 import { useSeen } from "../../hooks/useSuggestions";
 import { searchSongs } from "../../lib/songMap";
@@ -12,7 +11,7 @@ import type { MusicHistoryEntry } from "../../types";
 import { millisOf, useJukebox, useNow, type Song } from "../jukebox/session";
 import { useOnline, type Online } from "../jukebox/useOnline";
 import { useSide } from "./context";
-import { Button, Chips, Nothing, Seek } from "./kit";
+import { Button, Chips, IconButton, Nothing } from "./kit";
 import { Members } from "./Members";
 import { openMenu, type Line } from "./menus";
 import { Ours, SongList, type Row } from "./SongList";
@@ -24,33 +23,23 @@ const LONG = 60;
 const SIMILAR = 10;
 const MIGHT = 14;
 
-/** Add songs: a search, and without one some songs to pick from. */
+/** Add songs: what the search above the tabs finds, and without one some songs
+ *  to pick from. */
 export function Add() {
-  const [text, setText] = useKept("search", "");
-  const box = useRef<HTMLInputElement>(null);
-  const q = text.trim();
+  const { find } = useSide();
+  const q = find.text.trim();
+  const { focus } = find;
+  const start = useRef(focus);
   useEffect(() => {
     // On a phone that would bring up the keyboard over the songs.
-    if (!isTouch()) box.current?.focus({ preventScroll: true });
+    if (!isTouch()) start.current();
   }, []);
-  return (
-    <>
-      <Seek words={q}>
-        <label className="field">
-          <Search aria-hidden="true" size={28} />
-          <input ref={box} type="search" enterKeyHint="search" autoComplete="off" value={text} maxLength={SEARCH_QUERY_MAX} data-find
-            placeholder="Song, singer, mood or a YouTube link" aria-label="Find songs, or paste a link" aria-keyshortcuts="/"
-            onChange={(e) => setText(e.target.value)} />
-        </label>
-      </Seek>
-      {q ? (
-        <Found q={q} clear={() => {
-          setText("");
-          box.current?.focus();
-        }} />
-      ) : <Shelves />}
-    </>
-  );
+  return q ? (
+    <Found q={q} clear={() => {
+      find.set("");
+      focus();
+    }} />
+  ) : <Shelves />;
 }
 
 const TROUBLE: Partial<Record<Online["status"], [string, string]>> = {
@@ -170,6 +159,14 @@ function Shelves() {
   const might = jb.likely.map((one) => ({ ...one, song: jb.songAt(one.index) }))
     .filter(({ song }) => !waiting.has(song.url)).slice(0, MIGHT);
   const seen = useSeen(might.map((s) => s.index), jb.saw);
+  const [renewing, setRenewing] = useState(false);
+  const renew = jb.renew && (async () => {
+    setRenewing(true);
+    const answer = await jb.renew?.();
+    setRenewing(false);
+    if (answer === "none") live().say("There are no other songs right now. Try again another day.");
+    if (answer === "failed") live().say("Other songs could not be fetched. Try again in a moment.");
+  });
 
   const forget = async (row: Row) => {
     if (!row.ref) return;
@@ -212,7 +209,13 @@ function Shelves() {
   }
   return (
     <>
-      <Chips label="Which songs" value={shelf} set={setShelf} options={SHELVES} />
+      <div className="with-more">
+        <Chips label="Which songs" value={shelf} set={setShelf} options={SHELVES} />
+        {shelf === "might" && renew && (
+          <IconButton icon={RefreshCw} kind={renewing ? "turning" : undefined} tip="Show other songs" disabled={renewing}
+            onClick={() => void renew()} />
+        )}
+      </div>
       {view}
     </>
   );

@@ -3,7 +3,7 @@
  * "Our taste", what it says when a song was here before or none is left, and
  * that the bot is told what somebody looked at.
  */
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CatalogTrack, Track } from "../../types";
 
@@ -42,6 +42,7 @@ function open(what: React.ReactNode, over: Partial<Jukebox> = {}) {
   } as unknown as Jukebox;
   const side = {
     live: () => jb, now: null, known: () => false, queued: () => false, go: vi.fn(), playSong: vi.fn(), playKey: vi.fn(),
+    find: { text: "", set: vi.fn(), focus: vi.fn() },
   } as unknown as Side;
   return render(
     <JukeboxContext.Provider value={jb}><SideContext.Provider value={side}>{what}</SideContext.Provider></JukeboxContext.Provider>,
@@ -85,6 +86,25 @@ describe("songs you might like", () => {
     show("Most played");
     act(() => void vi.advanceTimersByTime(10_000));
     expect(saw).not.toHaveBeenCalled();
+  });
+
+  it("are changed for others with a press, where the bot can do that", async () => {
+    open(<Add />);
+    expect(screen.queryByRole("button", { name: "Show other songs" })).toBeNull();
+    cleanup();
+    const say = vi.fn();
+    const renew = vi.fn(async () => "new" as "new" | "none" | "failed");
+    open(<Add />, { renew, say });
+    const press = () => act(async () => void fireEvent.click(screen.getByRole("button", { name: "Show other songs" })));
+    await press();
+    expect(renew).toHaveBeenCalledOnce();
+    expect(say).not.toHaveBeenCalled();
+    renew.mockResolvedValueOnce("none");
+    await press();
+    expect(say).toHaveBeenCalledWith("There are no other songs right now. Try again another day.");
+    renew.mockResolvedValueOnce("failed");
+    await press();
+    expect(say).toHaveBeenLastCalledWith("Other songs could not be fetched. Try again in a moment.");
   });
 
   it("say why, or when they were here last, on Our taste", () => {

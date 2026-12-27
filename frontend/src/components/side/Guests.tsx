@@ -26,7 +26,8 @@ function spotOf({ signal }: DiscGuest): { x: number; y: number; d: number } | nu
   const crate = signal.zone === "crate" ? crateNow() : null;
   if (crate) {
     const open = crate.open();
-    return { x: open.x + open.width / 2, y: open.y + 4, d: d * 0.75 };
+    // On the records it stands, on a row it lies.
+    return { x: open.x + open.width / 2, y: open.y + (open.height > d ? 4 : open.height / 2), d: d * 0.75 };
   }
   const [cx0, cy0] = [p.r.left + p.r.width / 2, p.r.top + p.r.height / 2];
   // Folded, there is no line of records to hold it over: it waits beside the small one.

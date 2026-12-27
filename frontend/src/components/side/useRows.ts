@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, type PointerEvent as Press, type RefObject } from "react";
-import { carryTo, ceiling as pageCeiling, drop, letGo, take, zoneAt, type Taken } from "./carry";
+import { carryTo, ceiling as pageCeiling, drop, inStack, letGo, take, zoneAt, type Taken } from "./carry";
 import { EASE, animate, still } from "./tools";
 
 interface Rows {
@@ -17,6 +17,9 @@ interface Rows {
 const HOLD_MS = 380;
 /** A drop is shown until the list has come back in its new order, but not for longer. */
 const SETTLE_MS = 1200;
+
+/** The key of the place that is held open for a song, where a list has one. */
+export const GAP = " gap";
 
 const rowsOf = (list: HTMLElement) => [...list.children].filter((r): r is HTMLElement => r instanceof HTMLElement && !!r.dataset.key);
 const keyOf = (row: HTMLElement) => row.dataset.key ?? "";
@@ -52,12 +55,14 @@ export function useRows(rows: Rows): { list: RefObject<HTMLOListElement | null>;
       const high = now[0]?.offsetHeight ?? 0;
       // One that went further than its neighbours made room for is what was
       // moved, by somebody else as well: it goes over the others.
+      // A song that came into the place held open for it is in sight already.
+      const placed = was.map.has(GAP) && !map.has(GAP);
       const far = now.filter((r) => Math.abs((was.map.get(keyOf(r)) ?? map.get(keyOf(r)) ?? 0) - (map.get(keyOf(r)) ?? 0)) > high * 1.5);
       for (const r of now) {
         const a = was.map.get(keyOf(r));
         const b = map.get(keyOf(r)) ?? 0;
         if (a === undefined) {
-          if (was.map.size) animate(r, [{ opacity: 0 }, { opacity: 1 }], 260);
+          if (was.map.size && !placed) animate(r, [{ opacity: 0 }, { opacity: 1 }], 260);
         } else if (Math.abs(a - b) > 1) {
           const over = far.length === 1 && far[0] === r;
           const going = animate(r, [{ transform: `translateY(${a - b}px)` }, { transform: "none" }], { duration: over ? 520 : 380, easing: EASE });
@@ -92,7 +97,7 @@ export function useRows(rows: Rows): { list: RefObject<HTMLOListElement | null>;
     if (!sorts && !touch && !latest.current.disc) return;
     settling.current?.clear();
 
-    const all = rowsOf(el);
+    const all = rowsOf(el).filter((r) => keyOf(r) !== GAP);
     const i = all.indexOf(row);
     const what = latest.current.disc?.(key);
     const root = document.documentElement;
@@ -151,7 +156,10 @@ export function useRows(rows: Rows): { list: RefObject<HTMLOListElement | null>;
     };
     const outside = (m: PointerEvent) => {
       const r = el.getBoundingClientRect();
-      return zoneAt(m) !== "out" || m.clientX < r.left - 24 || m.clientX > r.right + 24 || m.clientY < Math.max(top() - 8, r.top - 44);
+      const zone = zoneAt(m);
+      // Over the queue in the player, its own rows are only put in order.
+      if (zone === "crate" && inStack(el)) return false;
+      return zone !== "out" || m.clientX < r.left - 24 || m.clientX > r.right + 24 || m.clientY < Math.max(top() - 8, r.top - 44);
     };
     const go = (m: PointerEvent) => {
       if (m.pointerId !== e.pointerId) return;

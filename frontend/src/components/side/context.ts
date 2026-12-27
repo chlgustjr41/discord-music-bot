@@ -49,8 +49,10 @@ export interface Side {
   playKey: (key: string) => void;
   next: () => void;
 
-  /** What the right side shows now. */
-  page: Page;
+  /** The search above the tabs. What it finds is on "Add songs". */
+  find: { text: string; set: (text: string) => void; focus: () => void };
+  /** The queue is open in the player, in place of the record. */
+  stacked: boolean;
   go: (to: Page, more?: { song?: Song }) => void;
   /** Shows how an AI playlist was made. */
   how: (id: string) => void;

@@ -13,15 +13,26 @@ import { IconButton } from "./kit";
 import { RatingSignIn } from "./Members";
 import { menuNow, openMenu, watchMenu } from "./menus";
 import { nowMenu } from "./songMenus";
+import { PlayHere, Stack } from "./Stack";
 import { cx, useDismiss } from "./tools";
 import { Face, RecordPlayer } from "./Turntable";
 import { usePlayer, type Hand } from "./usePlayer";
 import { Who } from "./Who";
 
+/** Folded into a bar or not; and whether the queue is open in it, in place of the record. */
+export interface Shape {
+  folded: boolean;
+  stacked: boolean;
+}
+interface Shaped extends Shape {
+  hand: Hand;
+  turn: (to: Shape) => void;
+}
+
 /** The player: large with a record beside the lists, or folded into a bar. */
-export function Player({ folded, fold }: { folded: boolean; fold: () => void }) {
+export function Player(shape: Omit<Shaped, "hand">) {
   const hand = usePlayer();
-  return folded ? <Bar hand={hand} fold={fold} /> : <Panel hand={hand} fold={fold} />;
+  return shape.folded ? <Bar hand={hand} {...shape} /> : <Panel hand={hand} {...shape} />;
 }
 
 const LOOP: Record<string, [LucideIcon, string, string]> = {
@@ -121,39 +132,66 @@ function useNowMenu() {
   };
 }
 
-/** From the player to the queue, wherever one is. It is named as its tab is. */
-function ToQueue() {
+/** Pulls the queue up in the player, whatever the lists beside it show, and lets it down again. */
+function ToQueue({ open, turn }: { open: boolean; turn: (to: Shape) => void }) {
   const { state } = useJukebox();
-  const { page, go } = useSide();
   const waiting = state.queue?.length ?? 0;
   return (
-    <button type="button" className="btn to-queue" aria-current={page === "queue" ? "page" : undefined}
-      aria-label={waiting ? `Up next, ${many(waiting, "song")}` : "Up next"} data-tip="Show the queue" onClick={() => go("queue")}>
+    <button type="button" className={cx("btn to-queue", open && "open")} aria-expanded={open} aria-controls={open ? "stack" : undefined}
+      aria-label={waiting ? `Up next, ${many(waiting, "song")}` : "Up next"} data-tip={open ? "Back to the record" : "Show the queue here"}
+      onClick={() => turn({ folded: false, stacked: !open })}>
       <ListMusic aria-hidden="true" size={24} /><span>Up next</span>{waiting > 0 && <b>{waiting}</b>}
     </button>
   );
 }
 
+/** The volume, where the knob beside the record is not in sight. */
+function Volume({ hand }: { hand: Hand }) {
+  const Icon = hand.volume ? Volume2 : VolumeX;
+  return (
+    <>
+      <Icon aria-hidden="true" size={26} />
+      <input type="range" min={0} max={100} value={hand.volume} aria-label="Volume"
+        style={{ "--done": `${hand.volume}%` } as React.CSSProperties} onChange={(e) => hand.setVolume(Number(e.target.value))} />
+      <b>{hand.volume}</b>
+    </>
+  );
+}
+
+/** The record where there is little room. A press shows it large. */
+const SmallDisc = ({ hand, show }: { hand: Hand; show: () => void }) => (
+  <button type="button" className="disc small" aria-label="Show the record player" data-tip="Show the record player" onClick={show}>
+    <div className={cx("spin", !hand.spins && "still")} key={hand.song?.url}>
+      <Face song={hand.song} face={hand.face} calm={hand.landed} />
+    </div>
+  </button>
+);
+
 /** The panel at the side. */
-function Panel({ hand, fold }: { hand: Hand; fold: () => void }) {
+function Panel({ hand, stacked, turn }: Shaped) {
   const jb = useJukebox();
   const { now, next, choices, choose } = useSide();
   const keys = useKeys(hand);
   const menu = useNowMenu();
   const whole = choices.disc === "whole";
+  const plays = useRef<HTMLDivElement>(null);
   return (
-    <section className="left" aria-label="Now playing" onContextMenu={menu}>
+    <section className={cx("left", stacked && "stacked")} aria-label="Now playing" onContextMenu={menu}>
       <div className="deck-top">
-        <button type="button" className="btn quiet fold" data-fold aria-label="Hide the player" onClick={fold}>
+        <button type="button" className="btn quiet fold" data-fold aria-label="Hide the player"
+          onClick={() => turn({ folded: true, stacked })}>
           <PanelLeftClose aria-hidden="true" size={24} /><span>Hide<em> the player</em></span>
         </button>
-        <IconButton icon={Image} tip={whole ? "Picture on the label only" : "Picture on the whole record"} on={whole}
-          aria-pressed={whole} onClick={() => choose({ disc: whole ? "label" : "whole" })} />
-        <ToQueue />
+        {stacked ? <div className="loud"><Volume hand={hand} /></div> : (
+          <IconButton icon={Image} tip={whole ? "Picture on the label only" : "Picture on the whole record"} on={whole}
+            aria-pressed={whole} onClick={() => choose({ disc: whole ? "label" : "whole" })} />
+        )}
+        <ToQueue open={stacked} turn={turn} />
       </div>
-      <div className="fit"><RecordPlayer hand={hand} /></div>
+      {stacked ? <Stack plays={plays} /> : <div className="fit"><RecordPlayer hand={hand} /></div>}
       <div className="title">
         <Rate way="up" />
+        {stacked && <SmallDisc hand={hand} show={() => turn({ folded: false, stacked: false })} />}
         <div aria-live="polite"><Names /><AddedBy /></div>
         {now ? <IconButton icon={Ellipsis} tip="More for this song" onClick={(e) => menu(e.currentTarget)} /> : <span />}
       </div>
@@ -164,26 +202,21 @@ function Panel({ hand, fold }: { hand: Hand; fold: () => void }) {
         <Control icon={SkipForward} word="Next" tail=" song" disabled={keys.cannotSkip} onClick={next} />
         <Control icon={keys.LoopIcon} word={keys.loopWord} data-tip={keys.loopTip} on={keys.looping} disabled={!hand.can} onClick={jb.loop} />
       </div>
-      <Crate place="panel" />
+      {stacked ? <PlayHere place={plays} /> : <Crate place="panel" />}
     </section>
   );
 }
 
 /** The same player folded into one line at the top. */
-function Bar({ hand, fold }: { hand: Hand; fold: () => void }) {
+function Bar({ hand, stacked, turn }: Shaped) {
   const jb = useJukebox();
   const { next } = useSide();
   const keys = useKeys(hand);
   const menu = useNowMenu();
   const word = hand.live ? "Pause" : "Play";
-  const VolumeIcon = hand.volume ? Volume2 : VolumeX;
   return (
     <section className="bar" aria-label="Now playing" onContextMenu={menu}>
-      <button type="button" className="disc small" aria-label="Show the record player" data-tip="Show the record player" onClick={fold}>
-        <div className={cx("spin", !hand.spins && "still")} key={hand.song?.url}>
-          <Face song={hand.song} face={hand.face} calm={hand.landed} />
-        </div>
-      </button>
+      <SmallDisc hand={hand} show={() => turn({ folded: false, stacked: false })} />
       <div className="title"><div><Names /></div><AddedBy /></div>
       <div className="keys">
         <IconButton kind="shuffle" icon={Shuffle} tip="Shuffle" disabled={keys.cannotShuffle} onClick={jb.shuffle} />
@@ -198,13 +231,11 @@ function Bar({ hand, fold }: { hand: Hand; fold: () => void }) {
       <Progress hand={hand} />
       <div className="loud">
         <Rate way="down" />
-        <VolumeIcon aria-hidden="true" size={26} />
-        <input type="range" min={0} max={100} value={hand.volume} aria-label="Volume"
-          style={{ "--done": `${hand.volume}%` } as React.CSSProperties} onChange={(e) => hand.setVolume(Number(e.target.value))} />
-        <b>{hand.volume}</b>
+        <Volume hand={hand} />
       </div>
-      <ToQueue />
-      <button type="button" className="btn unfold" data-fold data-tip="Show the record player" aria-label="Show the player" onClick={fold}>
+      <ToQueue open={false} turn={turn} />
+      <button type="button" className="btn unfold" data-fold data-tip="Show the player" aria-label="Show the player"
+        onClick={() => turn({ folded: false, stacked })}>
         <Disc3 aria-hidden="true" size={24} /><span>Show player</span>
       </button>
       <Crate place="bar" />

@@ -9,13 +9,14 @@ import { Face } from "./Turntable";
 /** The song in the reader's hand, as a record. */
 export function CarryView() {
   const { held } = useSyncExternalStore(watchHand, handNow);
-  const { choices } = useSide();
+  const { choices, stacked } = useSide();
   if (!held) return null;
   const { id, what, size, zone, slot, done } = held;
   const half = -size / 2;
   const word = zone === "crate" ? (what.keeps ? "" : "There is no link to this song yet")
-    : zone === "out" ? "Drop it on the record player"
-      : what.can ? "Let go to play it now" : what.why;
+    : zone === "out" ? (!stacked || slot ? "Drop it on the record player" : what.keeps ? "Drop it in the queue, or on the controls to play it" : "Drop it on the controls to play it")
+      // The place in the player says the rest itself.
+      : stacked && !slot ? "" : what.can ? "Let go to play it now" : what.why;
   return (
     <>
       {slot && (
@@ -24,7 +25,7 @@ export function CarryView() {
           <Crate place="slot" />
         </div>
       )}
-      <div key={id} className={cx("carried", zone === "crate" && !done && "low")} ref={holdDisc} style={{ width: size, height: size, left: half, top: half }}>
+      <div key={id} className={cx("carried", zone === "crate" && !done && "low", stacked && !slot && "flat")} ref={holdDisc} style={{ width: size, height: size, left: half, top: half }}>
         <div className="carried-disc"><Face song={what.song} face={choices.disc} calm /></div>
         <Picture song={what.song} />
       </div>

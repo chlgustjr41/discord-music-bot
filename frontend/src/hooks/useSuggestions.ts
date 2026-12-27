@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  fetchSuggestions, sawSuggestions, type MemberAccess, type SuggestedList,
+  fetchSuggestions, renewSuggestions, sawSuggestions, type MemberAccess, type SuggestedList,
 } from "../lib/memberAccess";
 import { millisOf } from "../lib/jukebox";
 import { placeSuggested, playsOf, predictSongs, type LikelySong, type MapSong } from "../lib/songMap";
@@ -12,6 +12,8 @@ const CHECK_MS = 60_000;
 const FEW = 6;
 /** How long a song has to be on screen: passing by is not looking. */
 const LOOK_MS = 2_000;
+/** And how much of it. */
+const HALF = 0.5;
 const NOBODY: MemberAccess = { url: "", serverId: "", token: "" };
 
 export interface Suggestions {
@@ -23,6 +25,9 @@ export interface Suggestions {
   /** Somebody looked at these of them (places in the list of all songs):
    *  they rest from now on, for everybody on the server. */
   saw: (at: number[]) => void;
+  /** Asks for other songs, for everybody on the server: whether there were
+   *  any. Absent when this bot cannot be asked. */
+  renew?: () => Promise<"new" | "none" | "failed">;
 }
 
 interface Asked {
@@ -47,6 +52,8 @@ export function useSuggestions({ access, songs, plays, recent, waiting = [] }: A
   /** `undefined` until the first answer; `null` when this bot has no list. */
   const [list, setList] = useState<SuggestedList | null | undefined>(undefined);
   const load = useRef<() => void>(() => {});
+  /** Only the answer to the latest question counts. */
+  const turn = useRef(0);
   /** What the bot was told already: "list song". */
   const told = useRef(new Set<string>());
 
@@ -55,13 +62,13 @@ export function useSuggestions({ access, songs, plays, recent, waiting = [] }: A
   useEffect(() => {
     if (!token) return;
     const abort = new AbortController();
+    const turns = turn;
     let asked = 0;
-    let turn = 0;
     load.current = async () => {
-      const mine = ++turn;
+      const mine = ++turn.current;
       asked = Date.now();
       const answer = await fetchSuggestions({ url, serverId, token }, abort.signal);
-      if (abort.signal.aborted || mine !== turn) return;
+      if (abort.signal.aborted || mine !== turn.current) return;
       if ("problem" in answer) setList((old) => old ?? null);
       // The same list stays the same object, so that nothing moves on screen.
       else setList((old) => (JSON.stringify(old) === JSON.stringify(answer.list) ? old : answer.list));
@@ -74,6 +81,7 @@ export function useSuggestions({ access, songs, plays, recent, waiting = [] }: A
     document.addEventListener("visibilitychange", ifDue);
     return () => {
       abort.abort();
+      turns.current++;
       load.current = () => {};
       clearInterval(timer);
       document.removeEventListener("visibilitychange", ifDue);
@@ -105,18 +113,29 @@ export function useSuggestions({ access, songs, plays, recent, waiting = [] }: A
       if (!done) news.forEach((id) => told.current.delete(`${made} ${id}`));
     });
   };
+  const renew = async () => {
+    const mine = ++turn.current;
+    const answer = await renewSuggestions({ url, serverId, token }, list?.made ?? 0);
+    if ("problem" in answer) return "failed";
+    // Something else was asked for since, and shows what came of this as well.
+    if (mine === turn.current) setList(answer.list);
+    return answer.list.made === list?.made ? "none" : "new";
+  };
   return {
     songs: found,
     ready: !token || list !== undefined,
     // The bot has something to go by, and yet no song.
     resting: !!list && plays.size > 0 && !found.length,
     saw,
+    renew: token && list?.renews ? renew : undefined,
   };
 }
 
 /**
- * Tells `saw` which songs (`at`) were looked at: those shown in the element
- * that gets the returned `ref`, once it was on screen for a moment.
+ * Tells `saw` which songs (`at`) were looked at: those whose row was on screen
+ * for a moment, and not the ones further down that one never scrolled to. The
+ * element that gets the returned `ref` holds a list item (or a `data-i`) for
+ * each of them, in the same order.
  */
 export function useSeen(at: number[], saw: Suggestions["saw"]): (el: Element | null) => void {
   const [box, setBox] = useState<Element | null>(null);
@@ -127,25 +146,47 @@ export function useSeen(at: number[], saw: Suggestions["saw"]): (el: Element | n
   const shown = at.join(" ");
   useEffect(() => {
     if (!box || !shown) return;
+    const rows = [...box.querySelectorAll("li, [data-i]")];
+    /** The rows on screen, and since when somebody could look at them. */
+    const since = new Map<Element, number>();
+    const sees = "IntersectionObserver" in window;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let onScreen = !("IntersectionObserver" in window);
     const look = () => {
       clearTimeout(timer);
-      if (onScreen && !document.hidden) {
-        timer = setTimeout(() => latest.current.saw(latest.current.at), LOOK_MS);
-      }
+      if (document.hidden || !since.size) return;
+      const now = Date.now();
+      const done = rows.flatMap((row, i) => ((since.get(row) ?? Infinity) <= now - LOOK_MS ? [i] : []));
+      done.forEach((i) => since.delete(rows[i]));
+      const { at: all, saw: tell } = latest.current;
+      if (done.length) tell(done.map((i) => all[i]).filter((index) => index !== undefined));
+      if (since.size) timer = setTimeout(look, Math.min(...since.values()) + LOOK_MS - now);
     };
-    const watcher = onScreen ? null : new IntersectionObserver((entries) => {
-      onScreen = entries[entries.length - 1].isIntersecting;
+    const onScreen = new Set<Element>(sees ? [] : rows);
+    // Behind another tab nobody looks at anything: the time begins anew.
+    const again = () => {
+      since.clear();
+      onScreen.forEach((row) => since.set(row, Date.now()));
       look();
-    });
-    watcher?.observe(box);
-    document.addEventListener("visibilitychange", look);
-    look();
+    };
+    const watcher = sees ? new IntersectionObserver((entries) => {
+      for (const { target, intersectionRatio } of entries) {
+        if (intersectionRatio < HALF) {
+          onScreen.delete(target);
+          since.delete(target);
+        } else if (!onScreen.has(target)) {
+          onScreen.add(target);
+          since.set(target, Date.now());
+        }
+      }
+      look();
+    }, { threshold: HALF }) : null;
+    rows.forEach((row) => watcher?.observe(row));
+    document.addEventListener("visibilitychange", again);
+    again();
     return () => {
       clearTimeout(timer);
       watcher?.disconnect();
-      document.removeEventListener("visibilitychange", look);
+      document.removeEventListener("visibilitychange", again);
     };
   }, [box, shown]);
   return setBox;

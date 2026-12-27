@@ -207,17 +207,27 @@ export interface SuggestedList {
   /** When the list was made, in seconds: which list it is. 0 for none. */
   made: number;
   songs: ReturnType<typeof parseSuggested>;
+  /** This bot can be asked for other songs (renewSuggestions). */
+  renews: boolean;
+}
+type Listed = { list: SuggestedList } | { problem: MemberProblem };
+
+function parseList({ made, songs, renews }: Record<string, unknown>): Listed {
+  if (typeof made !== "number" || !Array.isArray(songs)) return { problem: "unreachable" };
+  return { list: { made, songs: parseSuggested(songs), renews: renews === true } };
 }
 
 /** The songs suggested to this server: the same ones to everybody. */
-export async function fetchSuggestions(
-  access: MemberAccess, signal: AbortSignal,
-): Promise<{ list: SuggestedList } | { problem: MemberProblem }> {
+export async function fetchSuggestions(access: MemberAccess, signal: AbortSignal): Promise<Listed> {
   const answer = await ask(access, "suggestions", { signal });
-  if ("problem" in answer) return answer;
-  const { made, songs } = answer.body;
-  if (typeof made !== "number" || !Array.isArray(songs)) return { problem: "unreachable" };
-  return { list: { made, songs: parseSuggested(songs) } };
+  return "problem" in answer ? answer : parseList(answer.body);
+}
+
+/** Other songs in place of the list `made` then, for everybody. The same list
+ *  comes back when there are none. */
+export async function renewSuggestions(access: MemberAccess, made: number): Promise<Listed> {
+  const answer = await ask(access, "suggestions/renew", { send: { made } });
+  return "problem" in answer ? answer : parseList(answer.body);
 }
 
 /** Somebody looked at these songs of the list `made` then. Whether that

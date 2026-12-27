@@ -49,6 +49,10 @@ class Suggested:
         self.asked = server_id
         return self.value
 
+    async def renew(self, server_id, made):
+        self.renewed = (server_id, made)
+        return self.value
+
     async def saw(self, server_id, made, songs):
         self.seen.append((server_id, made, songs))
 
@@ -150,16 +154,30 @@ async def test_every_route_wants_a_sign_in(web, guild_id):
                               method=route.method)
             assert resp.status == 401, f"{route.method} {path}"
             seen.add(path)
-    assert len(seen) == 11
+    assert len(seen) == 12
 
 
 async def test_the_suggestions_are_those_of_the_server_asked_for(
     web, token, guild_id, sid, suggested,
 ):
     resp = await call(web, "suggestions", token, guild=guild_id)
-    assert (await resp.json())["made"] == 5 and suggested.asked == sid
+    body = await resp.json()
+    assert body["made"] == 5 and body["renews"] is True and suggested.asked == sid
     suggested.value = None                  # unreadable, or no catalog
     assert (await call(web, "suggestions", token, guild=guild_id)).status == 503
+
+
+async def test_a_member_can_ask_for_other_songs(web, token, guild_id, sid, suggested):
+    async def renew(body):
+        return await call(
+            web, "suggestions/renew", token, guild=guild_id, method="POST", json=body)
+    resp = await renew({"made": 5})
+    assert resp.status == 200 and (await resp.json())["renews"] is True
+    assert suggested.renewed == (sid, 5)
+    for body in ({}, [5], *({"made": made} for made in (None, "5", True, -1, 2**60))):
+        assert (await renew(body)).status == 400, body
+    suggested.value = None
+    assert (await renew({"made": 5})).status == 503
 
 
 async def test_the_songs_somebody_looked_at_are_reported(web, token, guild_id, sid, suggested):
