@@ -42,6 +42,8 @@ log = logging.getLogger("jacky.members")
 TOKEN_RE = re.compile(r"[0-9a-f]{64}")
 
 PER_IP = (120, 60.0)        # requests, seconds — per client address
+# Other suggestions, per server: each look compares every song the bot knows.
+RENEWS = (10, 60.0)
 # How long "is a member of this server, which is activated" is believed:
 # asking costs a Firestore read and often a call to Discord, and an open
 # panel asks every few seconds.
@@ -93,6 +95,7 @@ def register_member_routes(
     """guild_for_member: async (user_id, raw_guild_id) -> (guild, member,
     error_response), as in control.py."""
     ip_limiter = SlidingWindow(*PER_IP)
+    renew_limiter = SlidingWindow(*RENEWS)
     # (user, guild) -> until when that is believed, and their name there
     confirmed: dict[tuple[str, str], tuple[float, str]] = {}
     commands: dict[str, tuple[int, list[dict]]] = {}        # guild -> (version, rows)
@@ -193,6 +196,8 @@ def register_member_routes(
         made = (await sent(request)).get("made")
         if type(made) is not int or not 0 <= made < 2**53:
             return {"error": "bad-request"}, 400
+        if not renew_limiter.allow(server_id):
+            return {"error": "rate-limited"}, 429
         listed = await suggestions.renew(server_id, made) if suggestions else None
         if listed is None:
             return {"error": "no-catalog"}, 503

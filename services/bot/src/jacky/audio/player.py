@@ -678,6 +678,10 @@ class PlayerService:
     async def seek(self, guild_id: int, seconds: int) -> None:
         node = self.provider.node_for(guild_id)
         await node.update_player(guild_id, {"position": int(seconds) * 1000})
+        # As if it was started there: the last report is of the place before.
+        self._issued_position[guild_id] = int(seconds) * 1000
+        self._began[guild_id] = time.monotonic()
+        self._position_fresh[guild_id] = False
 
     async def cycle_loop_mode(self, guild_id: int) -> str:
         sid = str(guild_id)

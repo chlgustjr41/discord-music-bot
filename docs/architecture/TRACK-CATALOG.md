@@ -293,7 +293,8 @@ well. When all that fits is resting, the list is shorter, not worse.
 The list is **one for the whole server**, kept for 16 hours (so one evening
 has one list and the next another, in any time zone) and through a restart.
 When fewer than six are left, more join it at the end. Anybody can ask for
-other songs before that (`POST /control/members/suggestions/renew`): then
+other songs before that (`POST /control/members/suggestions/renew`, ten times
+a minute for each server, as every time looks through the whole catalog): then
 there is a new list for everybody, without the songs of the last one. A
 song's rest begins when it, and not only its list, was on somebody's screen
 for two seconds: the page says so (`POST /control/members/suggestions/seen`). The table `suggestions` holds

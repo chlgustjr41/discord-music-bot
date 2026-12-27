@@ -7,6 +7,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from jacky.api import control, members
+from jacky.api.members import RENEWS
 from jacky.api.tokens import SCOPE_DASHBOARD, TokenStore
 from jacky.catalog import Catalog
 from jacky.feedback import FeedbackHandler
@@ -178,6 +179,25 @@ async def test_a_member_can_ask_for_other_songs(web, token, guild_id, sid, sugge
         assert (await renew(body)).status == 400, body
     suggested.value = None
     assert (await renew({"made": 5})).status == 503
+
+
+async def test_other_songs_can_be_asked_for_only_so_often(
+    web, token, guild_id, suggested, monkeypatch,
+):
+    now = [1000.0]
+    monkeypatch.setattr("jacky.api.ratelimit.time.monotonic", lambda: now[0])
+
+    async def renew(made):
+        resp = await call(
+            web, "suggestions/renew", token, guild=guild_id, method="POST", json={"made": made})
+        return resp.status
+    assert await renew("not a list") == 400         # costs nothing, counts for nothing
+    times, window_s = RENEWS
+    assert [await renew(n) for n in range(times + 1)] == [200] * times + [429]
+    assert suggested.renewed[1] == times - 1        # the last was not looked for
+    assert (await call(web, "suggestions", token, guild=guild_id)).status == 200
+    now[0] += window_s
+    assert await renew(5) == 200
 
 
 async def test_the_songs_somebody_looked_at_are_reported(web, token, guild_id, sid, suggested):

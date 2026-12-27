@@ -44,7 +44,7 @@ beforeEach(() => {
     if (options.method === "POST" && url.includes("/renew")) {
       expect(url).toBe(`${access.url}/suggestions/renew?guildId=42`);
       renewed.push(JSON.parse(String(options.body)));
-      return new Response(JSON.stringify(others), { status });
+      return new Response(JSON.stringify(await others), { status });
     }
     if (options.method === "POST") {
       expect(url).toBe(`${access.url}/suggestions/seen?guildId=42`);
@@ -53,7 +53,7 @@ beforeEach(() => {
     }
     expect(url).toBe(`${access.url}/suggestions?guildId=42`);
     asked += 1;
-    return new Response(JSON.stringify(list), { status });
+    return new Response(JSON.stringify(await list), { status });
   });
 });
 afterEach(() => {
@@ -91,6 +91,62 @@ describe("other songs", () => {
     await act(async () => void (answer = await result.current.renew?.()));
     expect(answer).toBe("failed");
     expect(ids()).toEqual([9, 10]);
+  });
+
+  describe("while the list is being fetched as well", () => {
+    /** An answer that comes when the test says so. */
+    const later = () => {
+      let come: (answer: unknown) => void = () => {};
+      const answer = new Promise((done) => (come = done));
+      return { answer, come: (body: unknown) => act(async () => come(body)) };
+    };
+    const old = () => ({ made: MADE, songs: [1, 2, 3, 4, 5, 6, 7, 8].map((id) => row(id)), renews: true });
+
+    it("stay, when the old list comes after them", async () => {
+      list = old();
+      const { result, ids } = await open();
+      const [fetched, renewal] = [later(), later()];
+      others = renewal.answer;
+      let answer: unknown;
+      const asking = result.current.renew?.().then((a) => (answer = a));
+      // The page asks on its own while the bot still looks for songs.
+      list = fetched.answer;
+      await wait(6 * 60_000);
+      expect(asked).toBe(2);
+      await renewal.come({ made: MADE + 60, songs: [row(9), row(10)], renews: true });
+      await act(async () => void (await asking));
+      expect(answer).toBe("new");
+      expect(ids()).toEqual([9, 10]);
+      await fetched.come(old());
+      expect(ids()).toEqual([9, 10]);
+    });
+
+    it("give way to a newer list that was there first", async () => {
+      list = old();
+      const { result, ids } = await open();
+      const renewal = later();
+      others = renewal.answer;
+      const asking = result.current.renew?.();
+      list = { made: MADE + 90, songs: [row(3), row(4)], renews: true };
+      await wait(6 * 60_000);
+      expect(ids()).toEqual([3, 4]);
+      await renewal.come({ made: MADE + 60, songs: [row(9), row(10)], renews: true });
+      await act(async () => void (await asking));
+      expect(ids()).toEqual([3, 4]);
+    });
+
+    it("are not shown to the next sign-in", async () => {
+      list = old();
+      const { result, ids, rerender } = await open();
+      const renewal = later();
+      others = renewal.answer;
+      const asking = result.current.renew?.();
+      rerender({ who: { ...access, token: "b".repeat(64) } });
+      await wait();
+      await renewal.come({ made: MADE + 60, songs: [row(9), row(10)], renews: true });
+      await act(async () => void (await asking));
+      expect(ids()).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    });
   });
 
   it("cannot be asked for from a bot that does not know that yet", async () => {
