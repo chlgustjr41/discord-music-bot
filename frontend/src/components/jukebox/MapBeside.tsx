@@ -3,11 +3,13 @@ import { ChevronLeft, ExternalLink, Plus } from "lucide-react";
 import { factsText, safeTrackUrl, stateText } from "../../lib/catalogTracks";
 import { cap, many } from "../../lib/jukebox";
 import { reasonsFor, topArtists } from "../../lib/songMap";
+import { useSeen } from "../../hooks/useSuggestions";
 import { Disc } from "./Disc";
 import { drop } from "./feel";
 import { Menu } from "./kit";
 import { AREA_COLOURS, NO_AREA, colourOf, songItems } from "./parts";
-import { useJukebox } from "./session";
+import { useJukebox, useNow } from "./session";
+import { whyLikely } from "./taste";
 
 /** Rows shown at first, and more with each press: an area can hold hundreds. */
 const ROWS = 60;
@@ -19,7 +21,7 @@ export interface Answer {
   /** Said when it holds no songs. */
   none: string;
   matches: number[];
-  similar: { index: number; because: number }[];
+  similar: { index: number; because: number; heard?: number }[];
 }
 
 function Row({ index, note, onPick }: { index: number; note?: string; onPick: (index: number) => void }) {
@@ -47,12 +49,19 @@ function Row({ index, note, onPick }: { index: number; note?: string; onPick: (i
 }
 
 /** Rows of songs, the first of them at once and the rest on request. */
-function Rows({ rows, onPick }: { rows: { index: number; note?: string }[]; onPick: (index: number) => void }) {
+function Rows({ rows, onPick, suggested }: {
+  rows: { index: number; note?: string }[];
+  onPick: (index: number) => void;
+  /** They are songs to like, which rest once somebody looked at them. */
+  suggested?: boolean;
+}) {
+  const jb = useJukebox();
   const [shown, setShown] = useState(ROWS);
+  const seen = useSeen(suggested ? rows.slice(0, shown).map((row) => row.index) : [], jb.saw);
   const more = Math.min(ROWS, rows.length - shown);
   return (
     <>
-      <ul>
+      <ul ref={seen}>
         {rows.slice(0, shown).map((row) => <Row key={row.index} {...row} onPick={onPick} />)}
       </ul>
       {more > 0 && (
@@ -143,6 +152,7 @@ export function MapBeside({ answer, chosen, now, counts, phone, onPick, onArea }
   onArea: (region: number | null) => void;
 }) {
   const jb = useJukebox();
+  const time = useNow();
   const box = useRef<HTMLDivElement>(null);
   const shown = useRef(chosen);
   useEffect(() => {
@@ -181,10 +191,11 @@ export function MapBeside({ answer, chosen, now, counts, phone, onPick, onArea }
           {answer.similar.length > 0 && (
             <>
               <h3>{answer.kind === "search" ? "Similar to those" : "You might like"}</h3>
-              <Rows key={`${answer.key} similar`} onPick={onPick}
-                rows={answer.similar.map(({ index, because }) => ({
+              <Rows key={`${answer.key} similar`} onPick={onPick} suggested={answer.kind === "played"}
+                rows={answer.similar.map(({ index, because, heard }) => ({
                   index,
-                  note: `Like ${jb.songs[because].track.title}: ${reasonsFor(jb.songs, because, index).join(", ")}`,
+                  note: heard ? whyLikely(jb, { index, because, heard }, time)
+                    : `Like ${jb.songs[because].track.title}: ${reasonsFor(jb.songs, because, index).join(", ")}`,
                 }))} />
             </>
           )}

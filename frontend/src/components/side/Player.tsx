@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type FocusEvent, type MouseEvent } from "react";
 import {
-  Ban, Disc3, Ellipsis, Image, PanelLeftClose, Pause, Play, Repeat, Repeat1, Shuffle, SkipForward, ThumbsDown, ThumbsUp,
+  Ban, Disc3, Ellipsis, Image, ListMusic, PanelLeftClose, Pause, Play, Repeat, Repeat1, Shuffle, SkipForward, ThumbsDown, ThumbsUp,
   VideoOff, Volume2, VolumeX, type LucideIcon,
 } from "lucide-react";
 import { useVotes } from "../../hooks/useVotes";
-import { time } from "../../lib/jukebox";
+import { many, time } from "../../lib/jukebox";
 import type { TrackFeedback, TrackVerdict } from "../../types";
 import { useJukebox } from "../jukebox/session";
 import { useSide } from "./context";
@@ -121,6 +121,19 @@ function useNowMenu() {
   };
 }
 
+/** From the player to the queue, wherever one is. It is named as its tab is. */
+function ToQueue() {
+  const { state } = useJukebox();
+  const { page, go } = useSide();
+  const waiting = state.queue?.length ?? 0;
+  return (
+    <button type="button" className="btn to-queue" aria-current={page === "queue" ? "page" : undefined}
+      aria-label={waiting ? `Up next, ${many(waiting, "song")}` : "Up next"} data-tip="Show the queue" onClick={() => go("queue")}>
+      <ListMusic aria-hidden="true" size={24} /><span>Up next</span>{waiting > 0 && <b>{waiting}</b>}
+    </button>
+  );
+}
+
 /** The panel at the side. */
 function Panel({ hand, fold }: { hand: Hand; fold: () => void }) {
   const jb = useJukebox();
@@ -131,11 +144,12 @@ function Panel({ hand, fold }: { hand: Hand; fold: () => void }) {
   return (
     <section className="left" aria-label="Now playing" onContextMenu={menu}>
       <div className="deck-top">
-        <button type="button" className="btn quiet fold" data-fold onClick={fold}>
-          <PanelLeftClose aria-hidden="true" size={24} /><span>Hide the player</span>
+        <button type="button" className="btn quiet fold" data-fold aria-label="Hide the player" onClick={fold}>
+          <PanelLeftClose aria-hidden="true" size={24} /><span>Hide<em> the player</em></span>
         </button>
         <IconButton icon={Image} tip={whole ? "Picture on the label only" : "Picture on the whole record"} on={whole}
           aria-pressed={whole} onClick={() => choose({ disc: whole ? "label" : "whole" })} />
+        <ToQueue />
       </div>
       <div className="fit"><RecordPlayer hand={hand} /></div>
       <div className="title">
@@ -189,6 +203,7 @@ function Bar({ hand, fold }: { hand: Hand; fold: () => void }) {
           style={{ "--done": `${hand.volume}%` } as React.CSSProperties} onChange={(e) => hand.setVolume(Number(e.target.value))} />
         <b>{hand.volume}</b>
       </div>
+      <ToQueue />
       <button type="button" className="btn unfold" data-fold data-tip="Show the record player" aria-label="Show the player" onClick={fold}>
         <Disc3 aria-hidden="true" size={24} /><span>Show player</span>
       </button>

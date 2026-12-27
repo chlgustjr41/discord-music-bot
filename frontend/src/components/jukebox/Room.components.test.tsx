@@ -93,7 +93,7 @@ function open(tab: RoomTab, over: Partial<Jukebox> = {}, people: Participant[] =
     serverId: "42", sessionCode: "DEMO42", me: "Ada", connected: true, resetting: false,
     state: { serverName: "Rooftop", voiceChannelName: "Lounge" },
     membersUrl: URL_, access: null, problem: null, catalog: status, tracks: undefined, log: [],
-    songs: [], plays: new Map(), likely: [], top: [], playsReady: true, recent: [], mapReady: true, mapProblem: null, total: 0,
+    songs: [], plays: new Map(), likely: [], saw: vi.fn(), noLikely: { title: "Nothing yet", text: "Play some." }, top: [], playsReady: true, recent: [], mapReady: true, mapProblem: null, total: 0,
     songOf: song, songAt: (i: number) => song({ title: `At ${i}`, url: `https://youtu.be/${i}` }),
     say: vi.fn(), add: vi.fn(), announce: vi.fn(), go: vi.fn(), ...over,
   } as unknown as Jukebox;
@@ -213,7 +213,7 @@ describe("Our taste", () => {
     const place = (index: number) => ({ track: track(index), x: 0, y: 0, region: 0, closest: [] });
     open("taste", {
       access, top: [play("a")], songs: [place(0), place(1)] as never, plays: new Map([[0, 3]]),
-      likely: [{ index: 1, because: 0 }] as never,
+      likely: [{ index: 1, because: 0, heard: 0 }],
     });
     expect(screen.getByText("Mostly j-pop, mostly bright, and a lot of IU.")).toBeInTheDocument();
     expect(screen.getByText(/Like At 0, 3 plays here/)).toBeInTheDocument();

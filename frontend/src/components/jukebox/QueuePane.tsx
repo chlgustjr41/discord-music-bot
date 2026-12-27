@@ -218,7 +218,8 @@ export function Queue() {
     if (!over || active.id === over.id) return;
     jb.move(keys.indexOf(String(active.id)), keys.indexOf(String(over.id)));
   };
-  const suggest = jb.likely.slice(0, 6).map(({ index }) => jb.songAt(index));
+  const suggest = jb.likely.map(({ index }) => jb.songAt(index))
+    .filter((s) => s.url !== state.currentTrack?.url).slice(0, 6);
   const total = queue.reduce((sum, t) => sum + (t.duration || 0), 0);
 
   return (

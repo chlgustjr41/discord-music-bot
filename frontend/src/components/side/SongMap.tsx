@@ -11,7 +11,7 @@ import type { MapStyle, Scene, Shine } from "../jukebox/mapView";
 import { useJukebox, type Song } from "../jukebox/session";
 import { useMedia } from "../jukebox/feel";
 import { useSide } from "./context";
-import { IconButton, Nothing, Picture } from "./kit";
+import { IconButton, Nothing, Picture, Seek } from "./kit";
 import { Members } from "./Members";
 import { openMenu } from "./menus";
 import { AddOne } from "./SongList";
@@ -176,7 +176,7 @@ function Chart({ start }: { start: Song | null }) {
   const song = shown >= 0 ? jb.songAt(shown) : null;
   return (
     <div className="map">
-      <div className="find">
+      <Seek className="find" words={`${ours} ${text.trim()}`}>
         <label className="field">
           <Search aria-hidden="true" size={28} />
           <input type="search" value={text} maxLength={SEARCH_QUERY_MAX} autoComplete="off" data-find
@@ -198,7 +198,7 @@ function Chart({ start }: { start: Song | null }) {
           }}>
           <Headphones aria-hidden="true" size={24} /><span>What we play</span>
         </button>
-      </div>
+      </Seek>
       {/* The longest text keeps the room, so that the map never moves. */}
       <p className="hint steady"><span role="status">{hint}</span><span aria-hidden="true">{TALK}</span></p>
       <div className="map-body">

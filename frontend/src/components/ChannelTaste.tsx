@@ -1,9 +1,9 @@
-import { useId, useMemo } from "react";
+import { useId, useMemo, useState } from "react";
 import { useCatalogTracks } from "../hooks/useCatalog";
 import { useSongMap } from "../hooks/useSongMap";
-import {
-  favourites, joinSongs, playsOf, playsText, predictSongs, reasonsFor, topArtists,
-} from "../lib/songMap";
+import { useSeen, useSuggestions } from "../hooks/useSuggestions";
+import { ago } from "../lib/jukebox";
+import { favourites, joinSongs, playsOf, playsText, reasonsFor, topArtists } from "../lib/songMap";
 import type { MemberAccess } from "../lib/memberAccess";
 import type { MusicHistoryEntry, Track } from "../types";
 import { MembersOnly, SectionStatus } from "./MembersOnly";
@@ -74,12 +74,14 @@ function CatalogTaste({ access, history, busy, onAdd }: CatalogTasteProps & { ac
   const { tracks, problem } = useCatalogTracks(access, 0);
   const { map } = useSongMap(access);
   const id = useId();
+  const [now] = useState(Date.now);
   const songs = useMemo(() => (map && tracks ? joinSongs(map.places, tracks) : []), [map, tracks]);
   const plays = useMemo(() => playsOf(songs, history), [songs, history]);
-  const suggested = useMemo(
-    () => predictSongs(songs, plays).filter(({ index }) => songs[index].track.url).slice(0, SUGGESTED),
-    [songs, plays],
-  );
+  const might = useSuggestions({
+    access: problem === "not-a-member" ? null : access, songs, plays, recent: history,
+  });
+  const suggested = might.songs.slice(0, SUGGESTED);
+  const seen = useSeen(suggested.map((s) => s.index), might.saw);
 
   // Someone who has left the server stops seeing songs from before, too.
   if (problem === "not-a-member" || tracks === undefined) {
@@ -97,15 +99,17 @@ function CatalogTaste({ access, history, busy, onAdd }: CatalogTasteProps & { ac
       <Facts facts={facts} />
       <div>
         <p id={id} className="text-sm font-medium">You might like</p>
-        {map === undefined ? (
+        {map === undefined || !might.ready ? (
           <p className="py-2 text-xs text-muted-foreground">Looking for songs…</p>
         ) : suggested.length === 0 ? (
           <p className="py-2 text-xs text-muted-foreground">
-            No suggestions yet. They come from songs in the catalog that are close to what you play.
+            {might.resting
+              ? "That was all for now. Songs take a break once you have seen or played them, and come back later."
+              : "No suggestions yet. They come from songs in the catalog that are close to what you play."}
           </p>
         ) : (
-          <ul aria-labelledby={id} className="space-y-1">
-            {suggested.map(({ index, because }) => {
+          <ul aria-labelledby={id} className="space-y-1" ref={seen}>
+            {suggested.map(({ index, because, heard }) => {
               const { track } = songs[index];
               const why = songs[because].track;
               return (
@@ -117,7 +121,7 @@ function CatalogTaste({ access, history, busy, onAdd }: CatalogTasteProps & { ac
                     </p>
                     <p className="text-xs text-muted-foreground">
                       Like {why.title}, {playsText(plays.get(because) ?? 1)} here:{" "}
-                      {reasonsFor(songs, because, index).join(", ")}
+                      {heard ? `last played ${ago(heard, now)}` : reasonsFor(songs, because, index).join(", ")}
                     </p>
                   </div>
                   <button

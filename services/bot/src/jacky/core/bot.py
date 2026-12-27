@@ -287,14 +287,19 @@ class JackyBot(commands.Bot):
                 voice_dispatcher = VoiceIntentDispatcher(
                     self.service, self.repo, announcer, playlist_builder
                 )
-            listing = song_map = None
+            listing = song_map = suggestions = None
             if getattr(self, "catalog", None) is not None:
                 from jacky.state.catalog_map import CatalogMap
                 from jacky.state.catalog_tracks import CatalogListing
+                from jacky.state.suggestions import Suggestions
 
                 listing = CatalogListing(self.catalog)
                 self.catalog_map = song_map = CatalogMap(
                     self.catalog, self.settings.openai_embedding_model
+                )
+                suggestions = Suggestions(
+                    self.repo, self.catalog, self.settings.openai_embedding_model,
+                    areas=lambda: song_map.regions,
                 )
             register_control_routes(
                 health_app, bot=self, service=self.service,
@@ -304,6 +309,7 @@ class JackyBot(commands.Bot):
                 web_origins=dashboard_origins(self.settings),
                 web_voice_daily_limit=self.settings.web_voice_daily_limit,
                 catalog_listing=listing, catalog_map=song_map,
+                suggestions=suggestions,
             )
         self._health_runner = await start_health_server(
             self, self.service, self.settings.health_port, app=health_app

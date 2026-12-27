@@ -2,7 +2,8 @@ import { useMemo, useState } from "react";
 import { deleteDoc, doc } from "firebase/firestore";
 import { ListPlus, Trash2 } from "lucide-react";
 import { db } from "../../firebase";
-import { many, pagesOf } from "../../lib/jukebox";
+import { many, pagesOf, shapeOf } from "../../lib/jukebox";
+import { useSeen } from "../../hooks/useSuggestions";
 import { PROBLEMS } from "../../lib/memberAccess";
 import { playsText, searchSongs } from "../../lib/songMap";
 import type { MusicHistoryEntry } from "../../types";
@@ -123,6 +124,12 @@ export function Songs({ query, setQuery, phone, cols }: {
   const pages = pagesOf(rack.id, count, cols);
   const page = Math.min(spot.page, pages - 1);
   const whole = rack.id === "all";
+  // Which of the suggestions are in sight: those of this page, all on a phone.
+  const shape = shapeOf(rack.id, count, cols);
+  const per = phone || pages === 1 ? count : shape.cols * shape.rows;
+  const seen = useSeen(
+    rack.id === "might" ? rack.items.slice(page * per, (page + 1) * per).map(({ song }) => song.index) : [], jb.saw,
+  );
   const few = !phone && !choosing && !whole && count <= 6;
   const toArea = (a: number, atEnd = false) =>
     setSpot({ rack: "all", area: a, page: atEnd ? pagesOf("all", areas[a].count, cols) - 1 : 0 });
@@ -130,7 +137,7 @@ export function Songs({ query, setQuery, phone, cols }: {
   const fromList = online.playlistName;
 
   return (
-    <div className="panel">
+    <div className="panel" ref={seen}>
       <div className="racks" role="group" aria-label="Which songs">
         {racks.map((r) => (
           <button type="button" className="rack" key={r.id} aria-pressed={r === rack}

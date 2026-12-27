@@ -1,12 +1,13 @@
 import { useDeferredValue, useId, useMemo, useState } from "react";
 import { useSongMap, useTopPlays } from "../hooks/useSongMap";
+import { useSeen, useSuggestions, type Suggestions } from "../hooks/useSuggestions";
 import { safeTrackUrl } from "../lib/catalogTracks";
+import { ago } from "../lib/jukebox";
 import type { MemberAccess } from "../lib/memberAccess";
 import {
   joinSongs,
   playsOf,
   playsText,
-  predictSongs,
   reasonsFor,
   searchSongs,
   topArtists,
@@ -42,6 +43,7 @@ export function SongMap({ access, tracks, playingUrl }: Props) {
   const [ours, setOurs] = useState(false);
   // By track, not by position: a new map renumbers the songs.
   const [chosen, setChosen] = useState<number | null>(null);
+  const [now] = useState(Date.now);
   const asked = useDeferredValue(search);
   const id = useId();
 
@@ -51,11 +53,12 @@ export function SongMap({ access, tracks, playingUrl }: Props) {
     () => new Map(topArtists(history).map(([name], i) => [name.toLowerCase(), i + 1])),
     [history],
   );
+  const might = useSuggestions({ access, songs, plays, recent: history });
   const lit = useMemo((): Lit | null => {
     if (asked.trim()) return searchSongs(songs, asked);
     if (!ours) return null;
-    return { matches: [...plays.keys()], related: predictSongs(songs, plays).slice(0, 20) };
-  }, [songs, asked, ours, plays]);
+    return { matches: [...plays.keys()], related: might.songs.slice(0, 20) };
+  }, [songs, asked, ours, plays, might.songs]);
 
   if (map === undefined && !problem) {
     return <p className="text-muted-foreground">Loading the map…</p>;
@@ -141,10 +144,11 @@ export function SongMap({ access, tracks, playingUrl }: Props) {
           />
           <SongButtons
             title={searching ? "Similar to those" : "You might like"} color={RELATED_COLOR}
-            onChoose={setChosen} songs={songs}
-            rows={lit.related.map(({ index, because }) => ({
+            onChoose={setChosen} songs={songs} saw={searching ? undefined : might.saw}
+            rows={lit.related.map(({ index, because, heard }) => ({
               index,
-              note: `like ${songs[because].track.title}: ${reasonsFor(songs, because, index).join(", ")}`,
+              note: `like ${songs[because].track.title}: ${
+                heard ? `last played ${ago(heard, now)}` : reasonsFor(songs, because, index).join(", ")}`,
             }))}
           />
         </div>
@@ -163,14 +167,17 @@ export function SongMap({ access, tracks, playingUrl }: Props) {
   );
 }
 
-function SongButtons({ title, color, songs, rows, onChoose }: {
+function SongButtons({ title, color, songs, rows, onChoose, saw }: {
   title: string;
   color: string;
   songs: MapSong[];
   rows: { index: number; note: string }[];
   onChoose: (id: number) => void;
+  /** Told which of them were looked at, for songs to like. */
+  saw?: Suggestions["saw"];
 }) {
   const id = useId();
+  const seen = useSeen(saw ? rows.slice(0, LISTED).map((row) => row.index) : [], saw ?? (() => {}));
   if (rows.length === 0) return null;
   return (
     <div>
@@ -178,7 +185,7 @@ function SongButtons({ title, color, songs, rows, onChoose }: {
         <span aria-hidden="true" className="h-2.5 w-2.5 rounded-full" style={{ background: color }} />
         {title}
       </p>
-      <ul aria-labelledby={id}>
+      <ul aria-labelledby={id} ref={seen}>
         {rows.slice(0, LISTED).map(({ index, note }) => {
           const { track } = songs[index];
           return (

@@ -47,6 +47,31 @@ export function IconButton({ icon: Icon, tip, kind, on, size = 26, ...rest }: Om
   );
 }
 
+/**
+ * A search that stays in sight above what it finds, however far one scrolls.
+ * With other words that list is another one, so it is shown from its start.
+ */
+export function Seek({ words, className, children }: { words: string; className?: string; children: ReactNode }) {
+  const start = useRef<HTMLSpanElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  const was = useRef(words);
+  useLayoutEffect(() => {
+    if (was.current === words) return;
+    was.current = words;
+    const [from, to] = [start.current, bar.current];
+    // Apart from its place, it is held at the top: the start is out of sight.
+    if (from && to && to.getBoundingClientRect().top - from.getBoundingClientRect().top > 1) {
+      from.scrollIntoView({ block: "start" });
+    }
+  }, [words]);
+  return (
+    <>
+      <span className="seek-start" ref={start} />
+      <div className={cx("seek", className)} ref={bar}>{children}</div>
+    </>
+  );
+}
+
 /** Something that is so, shown where a button would stand. */
 export const Mark = ({ icon: Icon, tip }: { icon: LucideIcon; tip: string }) => (
   <span className="icon in" role="img" aria-label={tip} data-tip={tip}><Icon aria-hidden="true" size={28} /></span>

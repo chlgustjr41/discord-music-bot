@@ -178,7 +178,7 @@ export function Side({
       if (next && session.state.loopMode === "off") expect(session.songOf(next), next.requestedBy);
       session.skip();
     },
-    go, how: setHowId, people, selfId, choices,
+    page, go, how: setHowId, people, selfId, choices,
     choose: (choice) => {
       const change = () => setChoices((was) => ({ ...was, ...choice }));
       if (choice.look) morph("fade", change);

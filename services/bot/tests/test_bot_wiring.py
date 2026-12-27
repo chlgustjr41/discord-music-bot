@@ -181,6 +181,10 @@ async def test_a_catalog_and_a_key_wire_the_whole_of_it(captured: dict[str, Any]
     assert captured["catalog_listing"].catalog is bot.catalog
     assert captured["catalog_map"] is bot.catalog_map
     assert bot.catalog_map.catalog is bot.catalog
+    # So do the suggestions, which want songs from several areas of the map.
+    assert captured["suggestions"].catalog is bot.catalog
+    bot.catalog_map.regions = {1: 2}
+    assert captured["suggestions"].areas() == {1: 2}
     # Each of the four can be asked for from a dashboard.
     assert list(bot.catalog_runs.jobs.runs) == [
         "grow-playlists", "grow-keywords", "find-links", "describe",

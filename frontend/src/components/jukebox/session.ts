@@ -6,12 +6,13 @@ import {
 import { db } from "../../firebase";
 import { useCatalogStatus, useCatalogTracks } from "../../hooks/useCatalog";
 import { useSongMap, useTopPlays } from "../../hooks/useSongMap";
+import { useSuggestions, type Suggestions } from "../../hooks/useSuggestions";
 import { getIdentityName, useIdentity } from "../../lib/identity";
 import { cap, elapsedOf, hash, many, moved, queueKeys, reordered, shuffled, without } from "../../lib/jukebox";
 import { land as landOf, tones as tonesOf, type Land } from "../../lib/mapBorders";
-import { safeMembersUrl, useMemberLogin, type MemberAccess, type MemberProblem } from "../../lib/memberAccess";
+import { PROBLEMS, safeMembersUrl, useMemberLogin, type MemberAccess, type MemberProblem } from "../../lib/memberAccess";
 import { addTracksToQueue, bumpMemberStat } from "../../lib/social";
-import { joinSongs, playsOf, predictSongs, type Lit, type MapRegion, type MapSong } from "../../lib/songMap";
+import { joinSongs, playsOf, type LikelySong, type MapRegion, type MapSong } from "../../lib/songMap";
 import type { LogEntry } from "../../hooks/useActivityToasts";
 import type { CatalogStatus, CatalogTrack, CurrentTrack, MusicHistoryEntry, ServerState, Track } from "../../types";
 import type { DiscSong } from "./Disc";
@@ -117,8 +118,12 @@ export interface Jukebox {
   recent: MusicHistoryEntry[];
   /** Times each song of the map was played here: its place -> times. */
   plays: Map<number, number>;
-  /** Songs not played here yet that lie closest to what is, the best first. */
-  likely: Lit["related"];
+  /** Songs this server might like, the best first. */
+  likely: LikelySong[];
+  /** To be told which of them somebody looked at (useSeen). */
+  saw: Suggestions["saw"];
+  /** What to say when there are none. */
+  noLikely: { title: string; text: string };
 
   keys: string[];
   toast: Toast | null;
@@ -250,10 +255,18 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
     return { byUrl, byName };
   }, [songs]);
   const plays = useMemo(() => playsOf(songs, top), [songs, top]);
-  const likely = useMemo(
-    () => predictSongs(songs, plays).filter(({ index }) => songs[index].track.url),
-    [songs, plays],
-  );
+  const might = useSuggestions({
+    access: shut ? null : access, songs, plays, recent,
+    waiting: [state.currentTrack?.url, ...(state.queue ?? []).map((t) => t.url)],
+  });
+  const mapReady = !access || !!problem || !!mapProblem || (map !== undefined && tracks !== undefined);
+  const noLikely = problem ? { title: "The songs did not come", text: PROBLEMS[problem] }
+    : !mapReady || !might.ready || !played ? { title: "Looking for songs like yours", text: "This takes a moment." }
+    : might.resting ? {
+      title: "That was all for now",
+      text: "Songs take a break once you have seen or played them. They come back later.",
+    }
+    : { title: "Nothing to suggest yet", text: "Play a few songs, and songs like them show up here." };
   const keys = useMemo(() => queueKeys(state.queue ?? []), [state.queue]);
 
   const toneOf = (region: number) => tones[region] ?? -1;
@@ -506,9 +519,9 @@ export function useSession({ serverId, sessionCode, state, resetting, log, go, e
   return {
     serverId, sessionCode, state, me, connected: !!state.voiceChannelId, resetting,
     membersUrl, access, problem, catalog, tracks, log,
-    songs, placed, regions, areas, toneOf, land, mapReady: !access || !!problem || !!mapProblem || (map !== undefined && tracks !== undefined),
+    songs, placed, regions, areas, toneOf, land, mapReady,
     mapProblem, total: fetched.total, playsReady: played !== undefined,
-    find, songOf, songAt, top, recent, plays, likely, keys, toast, say, hideToast,
+    find, songOf, songAt, top, recent, plays, likely: might.songs, saw: might.saw, noLikely, keys, toast, say, hideToast,
     add, addTracks, replace, remove, move, shuffle, clear, playNow, playNext, playLast,
     toggle, skip, loop, seek, setVolume, announce, go, edit,
   };
@@ -557,8 +570,4 @@ export function useProgress(): number {
   return track && track.duration > 0 ? Math.min(1, gone / track.duration) : 0;
 }
 
-/** The moment a Firestore timestamp stands for, in milliseconds; 0 when it is not one yet. */
-export function millisOf(stamp: unknown): number {
-  const at = stamp as { toMillis?: () => number } | null | undefined;
-  return typeof at?.toMillis === "function" ? at.toMillis() : 0;
-}
+export { millisOf } from "../../lib/jukebox";

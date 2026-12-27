@@ -1,8 +1,8 @@
 import { useMemo } from "react";
-import { cap } from "../../lib/jukebox";
-import { favourites, topArtists } from "../../lib/songMap";
+import { ago, cap } from "../../lib/jukebox";
+import { ALIKE, favourites, playsText, reasonsFor, topArtists, type LikelySong } from "../../lib/songMap";
 import { useMost, type DragStat, type MemberStat } from "./RoomStats";
-import { useJukebox } from "./session";
+import { useJukebox, type Jukebox } from "./session";
 
 /** "Mostly k-pop, mostly energetic, and a lot of IU." of whatever is known. */
 export function saying(genre?: string, mood?: string, artist?: string): string {
@@ -15,6 +15,16 @@ export function saying(genre?: string, mood?: string, artist?: string): string {
   const last = parts.pop();
   if (!last) return "";
   return cap(parts.length ? `${parts.join(", ")}${parts.length > 1 ? "," : ""} and ${last}.` : `${last}.`);
+}
+
+/** "Like Ditto, 6 plays here. Same artist, both k-pop": why a song is
+ *  suggested, or, when it was played here before, how long ago that was. */
+export function whyLikely({ songs, plays, songAt }: Jukebox, { index, because, heard }: LikelySong, now: number): string {
+  const like = `Like ${songAt(because).title}, ${playsText(plays.get(because) ?? 0)} here`;
+  // The two that weigh most: all of them would fill four lines.
+  const why = reasonsFor(songs, because, index).filter((reason) => reason !== ALIKE).slice(0, 2);
+  const rest = heard ? `Last played here ${ago(heard, now)}` : cap(why.join(", "));
+  return rest ? `${like}. ${rest}` : like;
 }
 
 /** What this server plays, counted: each list with the most first. */

@@ -7,7 +7,7 @@ import { savePlaylist } from "../jukebox/playlistData";
 import { useJukebox, type Draft, type Song } from "../jukebox/session";
 import { useOnline } from "../jukebox/useOnline";
 import { useSide } from "./context";
-import { Button, IconButton, Picture } from "./kit";
+import { Button, IconButton, Picture, Seek } from "./kit";
 import { Ours } from "./SongList";
 import { trackOf } from "./songMenus";
 import { isTouch, leave } from "./tools";
@@ -227,11 +227,13 @@ function Finder({ text, setText, draft, inside, add, takeOut }: {
     : "";
   return (
     <section aria-label="Songs to add">
-      <label className="field">
-        <Search aria-hidden="true" size={26} />
-        <input type="search" enterKeyHint="search" autoComplete="off" value={text} maxLength={SEARCH_QUERY_MAX}
-          placeholder="Find songs to add" aria-label="Find songs to add, or paste a link" onChange={(e) => setText(e.target.value)} />
-      </label>
+      <Seek words={q}>
+        <label className="field">
+          <Search aria-hidden="true" size={26} />
+          <input type="search" enterKeyHint="search" autoComplete="off" value={text} maxLength={SEARCH_QUERY_MAX}
+            placeholder="Find songs to add" aria-label="Find songs to add, or paste a link" onChange={(e) => setText(e.target.value)} />
+        </label>
+      </Seek>
       <div className="songs groups" ref={box} data-scroll>
         <p className="hint" role="status">{note}</p>
         {more.length > 1 && <Button icon={Plus} onClick={() => add(more)}>Add all {more.length}</Button>}

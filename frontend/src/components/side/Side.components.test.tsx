@@ -254,6 +254,22 @@ describe("the record", () => {
     open();
     expect(button("Show the player")).toBeInTheDocument();
   });
+  it("leads to the queue from wherever one is, large or folded", async () => {
+    open();
+    const player = () => within(screen.getByRole("region", { name: "Now playing" }));
+    expect(button("Up next, 3 songs", player())).toHaveAttribute("aria-current", "page");
+    await tab("Add songs");
+    expect(button("Up next, 3 songs", player())).not.toHaveAttribute("aria-current");
+    await press(button("Up next, 3 songs", player()));
+    expect(screen.getByRole("region", { name: "Up next" })).toBeInTheDocument();
+    await tab("More");
+    await press(button(/^Hide the player/));
+    await press(button("Up next, 3 songs", player()));
+    expect(row(/^one, one band/)).toBeInTheDocument();
+    // With nothing in it, there is no number.
+    await act(async () => change(SERVER, { ...fake.docs.get(SERVER), queue: [] }));
+    expect(button("Up next", player())).toHaveTextContent(/^Up next$/);
+  });
   it("says so when the bot has left, and plays nothing", () => {
     open(["one"], { voiceChannelId: null as never });
     expect(screen.getByRole("alert")).toHaveTextContent("The bot has left the voice channel.");
@@ -300,6 +316,22 @@ describe("add songs", () => {
     expect(fake.asked).toBe("");
     await act(async () => void fireEvent.change(screen.getByRole("searchbox"), { target: { value: "other" } }));
     expect(fake.asked).toBe("other");
+  });
+  it("shows other words from the start of what they find, also when one had scrolled down", async () => {
+    await search(20);
+    const start = document.querySelector<HTMLElement>(".seek-start")!;
+    const [bar, glide] = [document.querySelector<HTMLElement>(".seek")!, vi.fn()];
+    const type = (value: string) => act(async () => void fireEvent.change(within(bar).getByRole("searchbox"), { target: { value } }));
+    start.scrollIntoView = glide;
+    // At the top already: nothing moves.
+    await type("other");
+    expect(glide).not.toHaveBeenCalled();
+    // Held at the top while its own place is far above.
+    start.getBoundingClientRect = () => ({ top: -900 }) as DOMRect;
+    await type("other ");
+    expect(glide).not.toHaveBeenCalled();
+    await type("other song");
+    expect(glide).toHaveBeenCalledOnce();
   });
   it("opens with /", async () => {
     open();

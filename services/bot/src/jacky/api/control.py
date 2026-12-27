@@ -174,6 +174,7 @@ def register_control_routes(
     web_origins: Collection[str] = (), web_voice_daily_limit: int = 0,
     catalog_listing: Any = None,
     catalog_map: Any = None,
+    suggestions: Any = None,
 ) -> None:
     def guarded(handler):
         async def wrapper(request: web.Request) -> web.Response:
@@ -862,6 +863,7 @@ def register_control_routes(
             app, repo=service.repo, token_store=token_store,
             guild_for_member=guild_for_member, allowed_origins=allowed_origins,
             catalog_listing=catalog_listing, catalog_map=catalog_map,
+            suggestions=suggestions,
             feedback=getattr(bot, "feedback", None),
         )
 

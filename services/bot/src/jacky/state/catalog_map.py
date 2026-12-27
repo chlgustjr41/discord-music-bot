@@ -65,6 +65,8 @@ class CatalogMap:
         self._mapped: str | None = None         # digest of what the map is of
         self._built_at = 0.0
         self._rendered: tuple[str, str] | None = None
+        # song -> its region, for whoever wants songs from several of them
+        self.regions: dict[int, int] = {}
 
     async def read(self) -> tuple[str, str] | None:
         """(tag, JSON body); None until the map has been worked out."""
@@ -84,15 +86,19 @@ class CatalogMap:
         # Plays and votes change the catalog too, and move nothing.
         of = await asyncio.to_thread(self._of, songs)
         if of != self._mapped:
-            self._rendered = await asyncio.to_thread(self._work_out, songs)
+            self._rendered, self.regions = await asyncio.to_thread(self._work_out, songs)
             self._mapped, self._built_at = of, self.clock()
             log.info("worked out the map of %d catalog tracks", len(songs))
         self._revision = revision
         return CHECK_EVERY_S
 
     @staticmethod
-    def _work_out(songs: list[dict]) -> tuple[str, str]:
-        return render(songs, songmap.build(songs))
+    def _work_out(songs: list[dict]) -> tuple[tuple[str, str], dict[int, int]]:
+        built = songmap.build(songs)
+        regions = {} if built is None else {
+            song["id"]: region for song, region in zip(songs, built.region_of, strict=True)
+        }
+        return render(songs, built), regions
 
     @staticmethod
     def _of(songs: list[dict]) -> str:

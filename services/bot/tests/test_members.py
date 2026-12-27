@@ -39,13 +39,32 @@ def listing():
     return Listing()
 
 
+class Suggested:
+    """Stands in for state/suggestions.py."""
+    def __init__(self):
+        self.value = {"made": 5, "songs": [{"id": 1, "because": 2, "heard": 0, "t": "Secret"}]}
+        self.seen = []
+
+    async def read(self, server_id):
+        self.asked = server_id
+        return self.value
+
+    async def saw(self, server_id, made, songs):
+        self.seen.append((server_id, made, songs))
+
+
+@pytest.fixture
+def suggested():
+    return Suggested()
+
+
 @pytest.fixture
 def store(service):
     return TokenStore(service.repo)
 
 
 @pytest.fixture
-async def web(service, guild_id, store, listing, song_map):
+async def web(service, guild_id, store, listing, song_map, suggested):
     from jacky.api.ratelimit import SlidingWindow
     from jacky.core.health import build_app
 
@@ -59,6 +78,7 @@ async def web(service, guild_id, store, listing, song_map):
         app, bot=service.bot, service=service, token_store=store,
         limiter=SlidingWindow(limit=1000, window_s=60),
         web_origins=(ORIGIN,), catalog_listing=listing, catalog_map=song_map,
+        suggestions=suggested,
     )
     tc = TestClient(TestServer(app))
     await tc.start_server()
@@ -82,7 +102,7 @@ async def call(tc, path, token=None, *, guild=None, origin=ORIGIN, method="GET",
     )
 
 
-SECTIONS = ["catalog", "map", "commands", "check", "ratings"]
+SECTIONS = ["catalog", "map", "suggestions", "commands", "check", "ratings"]
 
 
 @pytest.mark.parametrize("path", SECTIONS)
@@ -130,7 +150,29 @@ async def test_every_route_wants_a_sign_in(web, guild_id):
                               method=route.method)
             assert resp.status == 401, f"{route.method} {path}"
             seen.add(path)
-    assert len(seen) == 9
+    assert len(seen) == 11
+
+
+async def test_the_suggestions_are_those_of_the_server_asked_for(
+    web, token, guild_id, sid, suggested,
+):
+    resp = await call(web, "suggestions", token, guild=guild_id)
+    assert (await resp.json())["made"] == 5 and suggested.asked == sid
+    suggested.value = None                  # unreadable, or no catalog
+    assert (await call(web, "suggestions", token, guild=guild_id)).status == 503
+
+
+async def test_the_songs_somebody_looked_at_are_reported(web, token, guild_id, sid, suggested):
+    async def saw(body):
+        resp = await call(web, "suggestions/seen", token, guild=guild_id, method="POST", json=body)
+        return resp.status
+    assert await saw({"made": 5, "songs": [1, 2]}) == 200
+    bad = [{}, [5], {"made": 5}] + [
+        {"made": made, "songs": [1]} for made in (None, "5", True, 0, -1, 2**60)
+    ] + [{"made": 5, "songs": songs} for songs in ([], [0], ["1"], [True], 1, [1] * 51)]
+    for body in bad:
+        assert await saw(body) == 400, body
+    assert suggested.seen == [(sid, 5, [1, 2])]
 
 
 async def test_a_dashboard_token_cannot_control_playback(web, token):

@@ -21,7 +21,7 @@ full disk or a corrupt file must cost a lookup its shortcut, never a
 playlist its existence.
 
 Privacy: no Discord user ids, no names. A server id appears only beside the
-links that server was served or reacted to.
+links that server was served or reacted to, and the songs suggested to it.
 
 The sqlite3 module is synchronous; every public method hops to a worker
 thread, like the Firestore repository does, and one lock serialises them.
@@ -40,6 +40,7 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from jacky.audio.match import MUSIC, Match, norm, tokens
+from jacky.catalog.suggest import EARLY_S, REST_LONGEST, Memory, Suggestion
 
 log = logging.getLogger("jacky.catalog")
 
@@ -246,6 +247,20 @@ CREATE TABLE IF NOT EXISTS signals (
     features   TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS signals_url ON signals (url);
+CREATE INDEX IF NOT EXISTS signals_server ON signals (server_id, track_id);
+-- The songs suggested to a server ("You might like"), one row each time. The
+-- rows with a server's latest `made_at` are its list; the older ones are why
+-- a song is not suggested again so soon (catalog/suggest.py).
+CREATE TABLE IF NOT EXISTS suggestions (
+    server_id  TEXT NOT NULL,
+    track_id   INTEGER NOT NULL,
+    because    INTEGER NOT NULL,    -- the song played that it is most like
+    made_at    INTEGER NOT NULL,    -- of the whole list, in seconds
+    times      INTEGER NOT NULL,    -- running, without anybody taking it
+    heard_at   REAL NOT NULL,       -- when it was last played there; 0 = never
+    seen_at    REAL                 -- when somebody first looked at it
+);
+CREATE INDEX IF NOT EXISTS suggestions_server ON suggestions (server_id, track_id);
 """
 
 
@@ -257,7 +272,9 @@ _SAME_SONG = (
 )
 
 # Every table that points at a track, for when two tracks become one.
-_TRACK_TABLES = ("aliases", "urls", "signals", "served", "topic_votes", "tags")
+_TRACK_TABLES = (
+    "aliases", "urls", "signals", "served", "topic_votes", "tags", "suggestions",
+)
 
 
 class CatalogUnavailable(Exception):
@@ -602,7 +619,7 @@ class Catalog:
     async def note_end(self, server_id: str, url: str, *, finished: bool,
                        position_s: int = 0) -> None:
         """A track stopped playing: it ran to its end, or was skipped at
-        `position_s`. Kept as a signal; nothing acts on it yet."""
+        `position_s`. The song rests after either (catalog/suggest.py)."""
         if url:
             await self._call(
                 self._signal, server_id, url,
@@ -1055,6 +1072,19 @@ class Catalog:
             )[0]
         return await self._call(count, default=0) or 0
 
+    def _last_here(self, server_id: str) -> dict[int, float]:
+        """track id -> when it was last in front of this server, whichever
+        way: in an AI playlist, played, or suggested on the dashboard."""
+        return {row["track_id"]: row["at"] for row in self._all(
+            "SELECT track_id, MAX(at) AS at FROM ("
+            "  SELECT track_id, at FROM served WHERE server_id = ?1 "
+            "  UNION ALL SELECT track_id, at FROM signals "
+            "    WHERE server_id = ?1 AND kind IN ('finish', 'skip') "
+            "  UNION ALL SELECT track_id, seen_at FROM suggestions "
+            "    WHERE server_id = ?1 AND seen_at IS NOT NULL) "
+            "WHERE track_id IS NOT NULL GROUP BY track_id", server_id,
+        )}
+
     def _search(self, year_from: int | None, year_to: int | None,
                 server_id: str, topic: str, embed_model: str) -> list[dict]:
         where, params = ["t.enriched_at IS NOT NULL"], []
@@ -1073,16 +1103,15 @@ class Catalog:
             "  WHERE g.track_id = t.id AND g.kind = 'genre') AS genres, "
             "(SELECT group_concat(tag, '|') FROM tags g "
             "  WHERE g.track_id = t.id AND g.kind = 'mood') AS moods, "
-            "(SELECT MAX(at) FROM served s "
-            "  WHERE s.track_id = t.id AND s.server_id = ?) AS served_at, "
             "(SELECT up - down FROM topic_votes v "
             "  WHERE v.track_id = t.id AND v.topic = ?) AS fit "
             f"FROM tracks t WHERE {' AND '.join(where)} LIMIT ?",
-            server_id, topic, *params, SEARCH_SCAN_MAX,
+            topic, *params, SEARCH_SCAN_MAX,
         )
+        here = self._last_here(server_id) if server_id else {}
         out = []
         for row in rows:
-            item = dict(row)
+            item = {**dict(row), "served_at": here.get(row["id"])}
             item["genres"] = (row["genres"] or "").split("|") if row["genres"] else []
             item["moods"] = (row["moods"] or "").split("|") if row["moods"] else []
             # Kept packed (4 bytes a number, not a Python float each): a
@@ -1104,8 +1133,8 @@ class Catalog:
     ) -> list[dict]:
         """Every described, findable track — within a span of years, when
         one is given — with what a ranking needs: tags, the embeddings (only
-        those made by `embed_model`, when that is given), when `server_id` was
-        last served it, and its net votes for `topic`."""
+        those made by `embed_model`, when that is given), when it was last in
+        front of `server_id` (`served_at`), and its net votes for `topic`."""
         return await self._call(
             self._search, year_from, year_to, server_id, topic, embed_model,
             default=[],
@@ -1340,6 +1369,143 @@ class Catalog:
         embeddings, for catalog/taste.py. Links the catalog does not know,
         and songs not described yet, are left out."""
         return await self._call(self._played, plays, embed_model, default=[]) or []
+
+    # ── suggesting songs (catalog/suggest.py chooses them) ───────────────
+
+    def _suggestable(self, after: int, limit: int, embed_model: str) -> list[dict]:
+        return [
+            {
+                "id": row["id"], "artist": row["artist"],
+                "embedding": array.array("f", row["embedding"]),
+                "about_embedding": array.array("f", row["about_embedding"] or b""),
+            }
+            for row in self._all(
+                "SELECT id, artist, embedding, about_embedding FROM tracks t "
+                "WHERE id > ? AND embedding IS NOT NULL AND embed_model = ? "
+                "AND EXISTS (SELECT 1 FROM urls u LEFT JOIN votes v ON v.url = u.url "
+                "  WHERE u.track_id = t.id AND COALESCE(v.down, 0) <= COALESCE(v.up, 0)) "
+                "ORDER BY id LIMIT ?", after, embed_model, limit,
+            )
+        ]
+
+    async def suggestable(self, after: int, limit: int, embed_model: str) -> list[dict] | None:
+        """The next `limit` songs after id `after` that can be played and
+        have an embedding: {id, artist, embedding, about_embedding}. In
+        parts, so that a large catalog is never in memory all at once. None
+        when it could not be read."""
+        return await self._call(self._suggestable, after, limit, embed_model, default=None)
+
+    def _ids_of(self, tracks: Iterable[dict]) -> list[int | None]:
+        out = []
+        for track in tracks:
+            row = self._one("SELECT track_id FROM urls WHERE url = ?", track.get("url") or "")
+            out.append(row["track_id"] if row else self._track_id_for(
+                str(track.get("title") or ""), str(track.get("artist") or ""),
+            ))
+        return out
+
+    async def ids_of(self, tracks: Iterable[dict]) -> set[int]:
+        """The songs these tracks ({url, title, artist}) are, by link or else
+        by name; without those the catalog does not know."""
+        found = await self._call(self._ids_of, list(tracks), default=[]) or []
+        return {i for i in found if i is not None}
+
+    def _memory(self, server_id: str, history: list[tuple[dict, float]]) -> Memory:
+        played: dict[int, float] = {}
+        skipped: dict[int, float] = {}
+        for track_id, (_, at) in zip(
+            self._ids_of(track for track, _ in history), history, strict=True,
+        ):
+            if track_id is not None:
+                played[track_id] = max(at, played.get(track_id, 0.0))
+        # With MAX, SQLite takes the other columns from the row that has it:
+        # how the song went the LAST time it played.
+        for row in self._all(
+            "SELECT track_id, kind, context, MAX(at) AS at FROM signals "
+            "WHERE server_id = ? AND kind IN ('finish', 'skip') "
+            "AND track_id IS NOT NULL GROUP BY track_id", server_id,
+        ):
+            song, at = row["track_id"], row["at"]
+            played[song] = max(at, played.get(song, 0.0))
+            seconds = row["context"]
+            if row["kind"] == "skip" and seconds.isdigit() and int(seconds) < EARLY_S:
+                skipped[song] = at
+        return Memory(
+            played=played, skipped=skipped,
+            served={r["track_id"]: r["at"] for r in self._all(
+                "SELECT track_id, MAX(at) AS at FROM served "
+                "WHERE server_id = ? AND track_id IS NOT NULL GROUP BY track_id", server_id,
+            )},
+            suggested={r["track_id"]: (r["at"], r["times"]) for r in self._all(
+                "SELECT track_id, times, MAX(seen_at) AS at FROM suggestions "
+                "WHERE server_id = ? AND seen_at IS NOT NULL GROUP BY track_id", server_id,
+            )},
+        )
+
+    async def memory(self, server_id: str, history: list[tuple[dict, float]]) -> Memory | None:
+        """What happened to which song on this server, and when. `history`
+        is its play log, (track, last played at): the catalog's own record
+        begins later. None when it could not be read."""
+        return await self._call(self._memory, server_id, history, default=None)
+
+    def _suggestions(self, server_id: str) -> dict:
+        rows = self._all(
+            # Joined to the songs: one that was found to be another song
+            # since is gone, and so is what it was suggested for.
+            "SELECT s.track_id AS id, s.because, s.made_at, s.heard_at, "
+            "EXISTS (SELECT 1 FROM signals g WHERE g.server_id = s.server_id "
+            "  AND g.track_id = s.track_id AND g.kind IN ('finish', 'skip') "
+            "  AND g.at >= s.made_at) AS taken "
+            "FROM suggestions s JOIN tracks t ON t.id = s.track_id "
+            "JOIN tracks b ON b.id = s.because "
+            "WHERE s.server_id = ?1 AND s.made_at = "
+            "  (SELECT MAX(made_at) FROM suggestions WHERE server_id = ?1) "
+            "ORDER BY s.rowid", server_id,
+        )
+        return {
+            "made": rows[0]["made_at"] if rows else 0,
+            # By song: two of them may have turned out to be one since.
+            "songs": list({
+                r["id"]: {"id": r["id"], "because": r["because"], "heard": int(r["heard_at"])}
+                for r in rows if not r["taken"]
+            }.values()),
+        }
+
+    async def suggestions(self, server_id: str) -> dict | None:
+        """The server's list: {"made", "songs": [{id, because, heard}]},
+        without the songs played since it was made. None when it could not
+        be read."""
+        return await self._call(self._suggestions, server_id, default=None)
+
+    def _suggest(self, server_id: str, made: int, songs: list[Suggestion]) -> None:
+        # A list nobody looked at suggested nothing. And what is older than
+        # any rest has nothing left to say.
+        self._db.execute(
+            "DELETE FROM suggestions WHERE (server_id = ? AND made_at < ? "
+            "AND seen_at IS NULL) OR made_at < ?",
+            (server_id, made, made - 2 * REST_LONGEST),
+        )
+        self._db.executemany(
+            "INSERT INTO suggestions (server_id, track_id, because, made_at, times, heard_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            [(server_id, s.id, s.because, made, s.times, s.heard) for s in songs],
+        )
+
+    async def suggest(self, server_id: str, made: int, songs: Iterable[Suggestion]) -> None:
+        """Puts these on the list made at `made`: a new list, or more songs
+        for the one there is."""
+        await self._call(self._suggest, server_id, made, list(songs))
+
+    async def saw_suggestions(self, server_id: str, made: int, songs: Iterable[int]) -> None:
+        """Somebody looked at these songs of that list: they begin to rest."""
+        def saw() -> None:
+            now = self.clock()
+            self._db.executemany(
+                "UPDATE suggestions SET seen_at = ? WHERE server_id = ? "
+                "AND track_id = ? AND made_at = ? AND seen_at IS NULL",
+                [(now, server_id, song, made) for song in songs],
+            )
+        await self._call(saw)
 
     # ── numbers ──────────────────────────────────────────────────────────
 

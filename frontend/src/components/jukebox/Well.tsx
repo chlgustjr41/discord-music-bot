@@ -252,7 +252,7 @@ function Votes({ url, feedback, membersUrl }: { url: string; feedback: TrackFeed
         <>
           <div className="inside">
             <h3>Do you like this song?</h3>
-            <p>Your answers are your own. They shape what the bot suggests.</p>
+            <p>Others see how many people like a song, not who.</p>
           </div>
           {choices.map((choice, i) => {
             if (choice === "-") return <hr key={i} />;
