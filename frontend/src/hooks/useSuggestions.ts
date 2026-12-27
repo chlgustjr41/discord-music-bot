@@ -114,11 +114,15 @@ export function useSuggestions({ access, songs, plays, recent, waiting = [] }: A
     });
   };
   const renew = async () => {
-    const mine = ++turn.current;
+    const signedIn = load.current;
     const answer = await renewSuggestions({ url, serverId, token }, list?.made ?? 0);
     if ("problem" in answer) return "failed";
-    // Something else was asked for since, and shows what came of this as well.
-    if (mine === turn.current) setList(answer.list);
+    if (signedIn === load.current) {
+      // Whatever else is still on its way may have been read before this list.
+      turn.current++;
+      // Or it came first, with a list that somebody asked for after this one.
+      setList((old) => (old && old.made > answer.list.made ? old : answer.list));
+    }
     return answer.list.made === list?.made ? "none" : "new";
   };
   return {

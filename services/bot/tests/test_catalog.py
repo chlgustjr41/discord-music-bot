@@ -4,6 +4,7 @@ import pytest
 
 from jacky.audio.match import MUSIC, match_candidate
 from jacky.audio.models import LoadResult
+from jacky.audio.node import NodeError
 from jacky.catalog import Catalog, open_catalog, url_key
 from jacky.catalog.store import DEAD_TTL_S, QUERY_TTL_S
 from tests.conftest import make_track
@@ -273,6 +274,27 @@ async def test_where_a_song_was_skipped_is_never_guessed(
     await service.on_track_start(guild_id, {})
     now[0] += 4
     assert await skipped() == "4"
+    # Somebody jumped ahead, and what was reported last was of before that.
+    await service.on_player_update(guild_id, {"position": 9_000})
+    await service.seek(guild_id, 120)
+    now[0] += 2
+    assert await skipped() == "122"
+    assert service._retry_position(guild_id) == 120_000
+    await service.on_player_update(guild_id, {"position": 125_000})
+    assert await skipped() == "125"
+
+
+async def test_a_jump_that_was_refused_changes_nothing(with_catalog, guild_id, monkeypatch):
+    service = with_catalog
+    await service.on_track_start(guild_id, {})
+    await service.on_player_update(guild_id, {"position": 9_000})
+
+    async def refuse(*_args, **_kw):
+        raise NodeError("no")
+    monkeypatch.setattr(service.node, "update_player", refuse)
+    with pytest.raises(NodeError):
+        await service.seek(guild_id, 120)
+    assert service._heard_s(guild_id) == 9
 
 
 async def test_without_a_catalog_everything_still_works(service, guild_id):
