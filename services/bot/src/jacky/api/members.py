@@ -185,7 +185,18 @@ def register_member_routes(
         listed = await suggestions.read(server_id) if suggestions else None
         if listed is None:
             return {"error": "no-catalog"}, 503
-        return listed, 200
+        # Tells the page that this bot can be asked for others.
+        return {**listed, "renews": True}, 200
+
+    async def renew_suggested(request: web.Request, server_id: str):
+        """{"made": of the list that others should take the place of}."""
+        made = (await sent(request)).get("made")
+        if type(made) is not int or not 0 <= made < 2**53:
+            return {"error": "bad-request"}, 400
+        listed = await suggestions.renew(server_id, made) if suggestions else None
+        if listed is None:
+            return {"error": "no-catalog"}, 503
+        return {**listed, "renews": True}, 200
 
     async def saw_suggested(request: web.Request, server_id: str):
         """{"made": of the list, "songs": [the ids somebody just looked at]}."""
@@ -286,6 +297,7 @@ def register_member_routes(
         web.get(f"{base}/map", member(song_map)),
         web.get(f"{base}/suggestions", member(suggested)),
         web.post(f"{base}/suggestions/seen", member(saw_suggested)),
+        web.post(f"{base}/suggestions/renew", member(renew_suggested)),
         web.get(f"{base}/commands", member(command_history)),
         web.post(f"{base}/commands/delete", member(delete_commands)),
         web.get(f"{base}/ratings", member(ratings)),

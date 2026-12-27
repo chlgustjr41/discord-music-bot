@@ -132,7 +132,7 @@ async def test_how_a_track_ended_is_kept_as_a_signal(catalog):
     await catalog.note_end("123", _td()["url"], finished=False, position_s=12)
     await catalog.note_end("123", _td()["url"], finished=True)
     rows = catalog._all("SELECT kind, context, track_id, features FROM signals ORDER BY id")
-    assert [(r["kind"], r["context"]) for r in rows] == [("skip", "12"), ("finish", "0")]
+    assert [(r["kind"], r["context"]) for r in rows] == [("skip", "12"), ("finish", "")]
     # Each row carries the reading the link was chosen on.
     assert '"source": "ytm"' in rows[0]["features"] and rows[0]["track_id"] is not None
 
@@ -250,6 +250,29 @@ async def test_plays_and_endings_reach_the_catalog(with_catalog, catalog, guild_
     await service.on_track_end(guild_id, "stopped")
     row = catalog._one("SELECT kind, context, server_id FROM signals")
     assert (row["kind"], row["context"], row["server_id"]) == ("skip", "42", sid)
+
+
+async def test_where_a_song_was_skipped_is_never_guessed(
+    with_catalog, catalog, guild_id, monkeypatch,
+):
+    service, now = with_catalog, [1000.0]
+    monkeypatch.setattr("jacky.audio.player.time.monotonic", lambda: now[0])
+
+    async def skipped():
+        await service.repo.set_current_track(str(guild_id), _td())
+        await service.on_track_end(guild_id, "stopped")
+        return catalog._one("SELECT context FROM signals ORDER BY id DESC LIMIT 1")["context"]
+    # The bot was restarted in the middle of the song: it may have played for minutes.
+    assert await skipped() == ""
+    # It began a moment ago, and the first report is still to come.
+    await service.on_track_start(guild_id, {})
+    now[0] += 3
+    assert await skipped() == "3"
+    # What was reported last was of the song before.
+    await service.on_player_update(guild_id, {"position": 200_000})
+    await service.on_track_start(guild_id, {})
+    now[0] += 4
+    assert await skipped() == "4"
 
 
 async def test_without_a_catalog_everything_still_works(service, guild_id):

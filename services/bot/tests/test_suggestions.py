@@ -22,7 +22,7 @@ from jacky.catalog.suggest import (
     rested,
     strengths,
 )
-from jacky.state.suggestions import AGAIN_S, LIST_S, Suggestions
+from jacky.state.suggestions import AGAIN_S, LIST_S, LOG_S, Suggestions
 
 NOW = 1_800_000_000.0
 MODEL = "m"
@@ -301,6 +301,34 @@ async def test_songs_join_when_most_were_taken_without_a_change_to_the_rest(
     assert ids(more)[10:] == list(range(15, 15 + LIST - (FEW - 1)))
 
 
+async def test_other_songs_are_there_at_once_when_somebody_asks_for_them(
+    listed, catalog, repo, played, clock,
+):
+    first = await listed.read("1")
+    await listed.saw("1", first["made"], [1, 2, 3])
+    # Two at the same moment, and within the second the list was made in.
+    second, same = await asyncio.gather(*(listed.renew("1", first["made"]) for _ in range(2)))
+    assert second == same == await listed.read("1")
+    assert second["made"] > first["made"] and ids(second) == list(range(15, 15 + LIST))
+    # Those nobody had looked at do not rest: they may be on the one after that.
+    third = await listed.renew("1", second["made"])
+    assert ids(third) == list(range(4, 4 + 11)) + [29, 30, 31]
+    # A press more does not read the play log once more.
+    assert repo.reads == 1
+    clock.now += LOG_S
+    await listed.renew("1", third["made"])
+    assert repo.reads == 2
+
+
+async def test_the_list_stays_when_there_are_no_other_songs(listed, catalog, repo, clock):
+    _add(catalog, 100, 1, 0)
+    log(repo, 100, 5, clock.now)
+    _add(catalog, 1, 1, 0.1)
+    first = await listed.read("1")
+    assert ids(first) == [1]
+    assert await listed.renew("1", first["made"]) == first == await listed.read("1")
+
+
 async def test_a_look_that_found_too_little_is_not_repeated_at_once(
     listed, catalog, repo, clock,
 ):
@@ -387,7 +415,7 @@ async def test_a_catalog_that_cannot_be_read_is_not_an_empty_list(listed, catalo
 
 
 async def test_only_the_last_time_a_song_played_says_whether_it_was_skipped(catalog, clock):
-    for n in (1, 2, 3, 4):
+    for n in (1, 2, 3, 4, 5):
         _add(catalog, n, 1, 0)
 
     async def end(n, **how):
@@ -397,9 +425,10 @@ async def test_only_the_last_time_a_song_played_says_whether_it_was_skipped(cata
     await end(2, finished=False, position_s=90)         # late
     await end(3, finished=False, position_s=12)
     await end(3, finished=True)                         # and heard to its end since
-    await catalog.note_end("2", "u4", finished=False)   # on another server
+    await catalog.note_end("2", "u4", finished=False, position_s=1)     # on another server
+    await end(5, finished=False)                        # nobody knows where
     memory = await catalog.memory("1", [])
-    assert set(memory.skipped) == {1} and set(memory.played) == {1, 2, 3}
+    assert set(memory.skipped) == {1} and set(memory.played) == {1, 2, 3, 5}
 
 
 async def test_plays_are_known_by_link_or_by_name(catalog):

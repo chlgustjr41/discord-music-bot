@@ -617,13 +617,15 @@ class Catalog:
         )
 
     async def note_end(self, server_id: str, url: str, *, finished: bool,
-                       position_s: int = 0) -> None:
+                       position_s: int | None = None) -> None:
         """A track stopped playing: it ran to its end, or was skipped at
-        `position_s`. The song rests after either (catalog/suggest.py)."""
+        `position_s` (None: nobody knows where). The song rests after either
+        (catalog/suggest.py), longest after a skip that is known to be early."""
         if url:
             await self._call(
                 self._signal, server_id, url,
-                "finish" if finished else "skip", str(max(0, int(position_s))),
+                "finish" if finished else "skip",
+                "" if position_s is None else str(max(0, int(position_s))),
             )
 
     def _seen(self, key: str) -> dict | None:
