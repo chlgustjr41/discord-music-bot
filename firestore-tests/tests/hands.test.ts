@@ -22,6 +22,8 @@ describe("hands on the record player", () => {
     disc,
     { ...disc, zone: "crate", x: -1, y: 1, to: MOST_PLACES, from: MOST_PLACES, done: true },
     { ...disc, song: { title: "t".repeat(900), artist: "a".repeat(900), url: "u".repeat(LONGEST.url), thumbnail: "" } },
+    { ...disc, zone: "list", x: 0, y: 0, to: 3, from: 1 },
+    { ...disc, zone: "out", x: 0, y: 0, to: 0, from: 1 },
     { kind: "dial", tab: "a", turn: 2, done: false, value: 0 },
     { kind: "dial", tab: "a", turn: 2, done: true, value: 100 },
     { kind: "arm", tab: "a", turn: 3, done: false, value: 0.333333, arm: -1 },

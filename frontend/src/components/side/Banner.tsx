@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
+import { useEffect, useState, useSyncExternalStore, type CSSProperties, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { Bookmark, ChevronDown, Copy, Info, LogOut, User } from "lucide-react";
 import { useAuth } from "../../hooks/useAuth";
@@ -13,8 +13,11 @@ import { useMost, type MemberStat } from "../jukebox/RoomStats";
 import { useJukebox } from "../jukebox/session";
 import { useSide } from "./context";
 import { Button } from "./kit";
+import { guestsNow, watchGuests } from "./live";
 import { DiscordSignIn } from "./Members";
 import { closeMenu, openMenu } from "./menus";
+import { hue } from "./names";
+import { deck, search } from "./together";
 import { cx } from "./tools";
 
 const TURN_MS = 7000;
@@ -109,15 +112,18 @@ const letterOf = (p: Pick<Participant, "uid" | "name">) =>
   (isAnonymousId(p.uid) && /^Anonymous (\d+)$/.exec(p.name)?.[1]) || (p.name.trim()[0] ?? "?").toUpperCase();
 
 /** Their picture or letter; the dot tells whether they are looking at the page. */
-function Face({ person: p, here, place }: {
+function Face({ person: p, here, place, acts }: {
   person: Pick<Participant, "uid" | "name" | "photoURL">;
   here?: boolean;
   place?: number;
+  /** They are doing something on the page at this moment. */
+  acts?: boolean;
 }) {
   const [broken, setBroken] = useState<string | null>(null);
   const photo = isAllowedPhotoUrl(p.photoURL) && p.photoURL !== broken ? p.photoURL : null;
   return (
-    <span className={cx("face", here === false && "away")} style={place === undefined ? undefined : { zIndex: place }}>
+    <span className={cx("face hued", here === false && "away", acts && "at-it")} data-by={p.uid}
+      style={{ ...hue(p.uid), zIndex: acts ? 20 : place }}>
       {photo ? <img src={photo} alt="" referrerPolicy="no-referrer" onError={() => setBroken(photo)} /> : letterOf(p)}
       {here !== undefined && <i />}
     </span>
@@ -126,9 +132,18 @@ function Face({ person: p, here, place }: {
 
 const FACES = 5;
 
+/** Who of the others is doing something here right now. */
+function useActing(): Set<string> {
+  const guests = useSyncExternalStore(watchGuests, guestsNow);
+  const words = useSyncExternalStore(search.watch, search.now);
+  const player = useSyncExternalStore(deck.watch, deck.now);
+  return new Set([...guests.filter((g) => !g.gone).map((g) => g.id), ...[words, player].filter((x) => x.live).map((x) => x.by)]);
+}
+
 /** Who has the page open. */
 function People() {
   const { people, selfId } = useSide();
+  const acting = useActing();
   if (!people.length) return null;
   // "+1" would take the room of the one person it stands for.
   const shown = people.length > FACES + 1 ? FACES : people.length;
@@ -136,7 +151,7 @@ function People() {
   return (
     <button type="button" className="people" aria-label={`Who is here: ${said}`} data-tip="Who is here" aria-haspopup="dialog"
       onClick={(e) => openMenu(e.currentTarget, { label: "Who is here", view: () => <Here /> })}>
-      {people.slice(0, shown).map((p, i) => <Face key={p.uid} person={p} here={p.focused} place={shown - i} />)}
+      {people.slice(0, shown).map((p, i) => <Face key={p.uid} person={p} here={p.focused} place={shown - i} acts={acting.has(p.uid)} />)}
       {/* A phone has room for three of them. */}
       {people.length > 3 && <span className={cx("others", people.length > shown && "always")}>
         <span className="few">+{people.length - 3}</span>{people.length > shown && <span className="lots">+{people.length - shown}</span>}

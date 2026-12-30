@@ -9,6 +9,9 @@ interface Rows {
   move?: (key: string, to: number, before: string | undefined) => void;
   /** A finger was held on a row and did not move: its right-click. */
   onHold?: (key: string, at: { clientX: number; clientY: number }) => void;
+  /** For the others to see: the row is held over this place, or let go there
+   *  (`done`). Without a place it is back where it was. */
+  tell?: (key: string, to: number | null, done?: boolean) => void;
   /** What a row turns into when it is taken out of its list. */
   disc?: (key: string) => Taken | undefined;
 }
@@ -131,6 +134,7 @@ export function useRows(rows: Rows): { list: RefObject<HTMLOListElement | null>;
       d = Math.max(boxes[0].top - me.top - 12, Math.min(end.top - me.top + 12, d));
       const middle = me.top + me.h / 2 + d;
       to = boxes.filter((b, k) => k !== i && b.top + b.h / 2 < middle).length;
+      latest.current.tell?.(key, to);
       all.forEach((r, k) => (r.style.transform = k === i ? `translateY(${d}px)` : aside(k) ? `translateY(${aside(k)}px)` : ""));
     };
     const lift = () => {
@@ -187,7 +191,7 @@ export function useRows(rows: Rows): { list: RefObject<HTMLOListElement | null>;
           const from = (row.querySelector(".pic") ?? row).getBoundingClientRect();
           take(what, m, from, touch);
         } else {
-          letGo();
+          letGo(sorts);
         }
       }
       if (out) carryTo(m);
@@ -219,6 +223,7 @@ export function useRows(rows: Rows): { list: RefObject<HTMLOListElement | null>;
         return;
       }
       if (!up || to === i) {
+        if (moved) latest.current.tell?.(key, null);
         clear();
         if (d) animate(row, [{ transform: `translateY(${d}px)` }, { transform: "none" }], { duration: 240, easing: EASE });
         return;
@@ -242,6 +247,7 @@ export function useRows(rows: Rows): { list: RefObject<HTMLOListElement | null>;
         },
       };
       const next = all.filter((_, k) => k !== i)[to];
+      latest.current.tell?.(key, to, true);
       latest.current.move?.(key, to, next && keyOf(next));
     };
     letGoNow.current = () => {

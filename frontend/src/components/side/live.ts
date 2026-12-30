@@ -11,7 +11,7 @@ import {
 type Send = (signal: Signal | null) => Promise<void>;
 
 /** Tells this page from another one of the same person. */
-const tab = Math.random().toString(36).slice(2, 10) || "page";
+export const tab = Math.random().toString(36).slice(2, 10) || "page";
 
 // ── what this page tells ───────────────────────────────────────────────
 
@@ -61,11 +61,15 @@ function push(signal: Signal | null): void {
 
 /** Tells the others of a movement; `done` when the hand has let go there. */
 export function share(move: Move, done = false): void {
+  // It is where it was: the hand rests.
+  if (!done && said && !said.done && JSON.stringify({ ...said, ...move }) === JSON.stringify(said)) return;
   clearTimeout(after);
   if (!said || said.done || said.kind !== move.kind) turn++;
   said = { ...move, tab, turn, done };
   push(said);
-  if (done) after = setTimeout(unshare, AFTER_MS);
+  if (!done) return;
+  after = setTimeout(unshare, AFTER_MS);
+  changed();
 }
 /** The movement came to nothing, or all is said. */
 export function unshare(): void {
@@ -74,6 +78,7 @@ export function unshare(): void {
   if (!said) return;
   said = null;
   push(null);
+  changed();
 }
 /** Where to say it; null when there is nobody to say it to. */
 export function tellThrough(to: Send | null): void {
@@ -105,9 +110,10 @@ const ended = new Map<string, string>();
 const markOf = ({ tab: from, turn: n }: Signal) => `${from}/${n}`;
 export const moveOf = (guest: Guest) => `${guest.id}/${markOf(guest.signal)}`;
 
+const changed = () => watchers.forEach((tell) => tell());
 function put(list: readonly Guest[]): void {
   guests = list;
-  watchers.forEach((tell) => tell());
+  changed();
 }
 const without = (id: string) => guests.filter((g) => g.id !== id);
 const update = (guest: Guest, change: Partial<Guest>) => put(guests.map((g) => (g === guest ? { ...g, ...change } : g)));
@@ -119,9 +125,23 @@ export const watchGuests = (tell: () => void) => {
 };
 export const guestsNow = () => guests;
 const holds = (g: Guest): g is DiscGuest => g.signal.kind === "disc";
-export const isDisc = holds;
+/** It is over the player, as a record; not in its list, or on the way between them. */
+const flies = ({ signal }: DiscGuest): boolean => signal.zone === "record" || signal.zone === "crate";
+export const isDisc = (g: Guest): g is DiscGuest => holds(g) && flies(g);
 /** The record in somebody else's hand, if there is one. */
-export const discNow = (): DiscGuest | null => guests.find(holds) ?? null;
+export const discNow = (): DiscGuest | null => guests.find(isDisc) ?? null;
+let row: DiscGuest | null = null;
+/** The song of the queue in somebody else's hand, wherever they hold it. While
+ *  this page's own hand is in the list, nothing moves there under it. */
+export const rowNow = (): DiscGuest | null => {
+  if (said?.kind === "disc" && !said.done) return row;
+  row = guests.find((g): g is DiscGuest => holds(g) && g.signal.from >= 0 && !g.gone) ?? null;
+  return row;
+};
+/** Who else is doing this; "" for nobody. */
+const byOf = (kind: Move["kind"]) => () => guests.find((g) => g.signal.kind === kind)?.id ?? "";
+export const dialBy = byOf("dial");
+export const armBy = byOf("arm");
 /** Where somebody else is turning the volume to. */
 export const dialNow = (): number | null => {
   const of = guests.find((g) => g.signal.kind === "dial")?.signal;
@@ -147,11 +167,18 @@ export function hear(id: string, signal: Signal | null): void {
     const mine = was && markOf(was.signal) === markOf(signal) ? was : undefined;
     // Let go is let go, whatever arrives late.
     if (mine?.signal.done) return;
-    put([...without(id), { id, signal, gone: false, filed: false }]);
+    const guest: Guest = { id, signal, gone: false, filed: false };
+    put([...without(id), guest]);
+    // Moved within its list, it lies where it was put until the queue has it there.
+    if (holds(guest) && !flies(guest) && signal.done) {
+      clearTimeout(lost.get(id));
+      lost.set(id, setTimeout(() => finishGuest(guest), AFTER_MS));
+    }
     return;
   }
   if (!was || was.gone) return;
   if (!holds(was)) return put(without(id));
+  if (!flies(was)) return was.signal.done ? finishGuest(was) : put(without(id));
   // A record that was let go is on its way somewhere: that ends by itself.
   if (was.signal.done) {
     lost.set(id, setTimeout(() => finishGuest(was), LOST_MS));

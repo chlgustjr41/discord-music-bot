@@ -22,8 +22,9 @@ export interface HeldSong {
 export interface DiscMove {
   kind: "disc";
   song: HeldSong;
-  /** Over the player, or over the queue that rolls out of it. */
-  zone: "record" | "crate";
+  /** Over the player, or over the queue that rolls out of it. A song of the
+   *  queue also while it is moved within its list, or held over neither. */
+  zone: "record" | "crate" | "list" | "out";
   /** From the middle of the record (0) to the edges of the player (-1 and 1). */
   x: number;
   y: number;
@@ -115,7 +116,7 @@ export function fromWire(data: Record<string, unknown> | undefined): Signal | nu
       const [to, from] = [place(data.to, 0), place(data.from, -1)];
       const { zone } = data;
       if (x === null || y === null || to === null || from === null) return null;
-      if (zone !== "record" && zone !== "crate") return null;
+      if (zone !== "record" && zone !== "crate" && zone !== "list" && zone !== "out") return null;
       return {
         ...base, kind: "disc", zone, x, y, to, from,
         song: {

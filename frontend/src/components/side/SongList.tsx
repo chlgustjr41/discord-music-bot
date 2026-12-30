@@ -1,12 +1,16 @@
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import {
   ArrowDownToLine, ArrowUpToLine, Check, FolderPlus, Library, Play, Plus, SquareCheck, X,
 } from "lucide-react";
-import { many, time } from "../../lib/jukebox";
+import { many, moved, time } from "../../lib/jukebox";
 import { useJukebox, type Song } from "../jukebox/session";
+import { launch, type Taken } from "./carry";
 import { useSide } from "./context";
+import { Flag } from "./Flag";
 import { Button, IconButton, Mark, Picture } from "./kit";
+import { rowNow, share, unshare, watchGuests } from "./live";
 import { openMenu, type Line, type Menu } from "./menus";
+import { hue } from "./names";
 import { aboutSong, playlistChoice, songMenu } from "./songMenus";
 import { cx, leave, whose } from "./tools";
 import { GAP, useRows } from "./useRows";
@@ -30,6 +34,8 @@ export const Ours = () => (
 );
 
 const rowsIn = (list: HTMLOListElement | null) => [...(list?.querySelectorAll<HTMLElement>(":scope > [data-key]") ?? [])];
+
+const nobody = () => null;
 
 /**
  * Songs in a list. Every list in the dashboard is made of these rows: two
@@ -62,7 +68,26 @@ export function SongList({ rows, queue, extra, pick, label, mark, gap }: {
   const last = rows.length - 1;
   const byKey = (key: string) => rows.find((r) => r.key === key);
   const isNow = (song: Song) => !queue && !!song.url && now?.song.url === song.url;
-  const start = (row: Row) => (queue ? playKey(row.key) : playSong(row.song));
+  const takenOf = (row: Row): Taken => {
+    const playing = isNow(row.song);
+    const { key, song } = row;
+    return {
+      song, can: can && !playing && !!song.url, play: () => (queue ? playKey(key) : playSong(song)),
+      key: queue ? key : undefined, place: queue ? rows.indexOf(row) : -1, keeps: !!song.url,
+      store: (to, before) => (queue ? moveTo(key, to, before) : live().add(song, { to, before })),
+      why: playing ? "It is playing already" : !song.url ? "There is no link to this song yet" : "The bot is away",
+    };
+  };
+  const start = (row: Row) => launch(takenOf(row), elementOf(row.key)?.querySelector(".pic"));
+
+  // A row that somebody else holds is seen where they have it.
+  const guest = useSyncExternalStore(watchGuests, queue ? rowNow : nobody);
+  const theirs = guest && {
+    id: guest.id, sorts: guest.signal.zone === "list", to: guest.signal.to,
+    // The queue may have changed since, or have it in its new place already.
+    row: rows[guest.signal.from]?.song.url === guest.signal.song.url ? rows[guest.signal.from] : rows.find((r) => r.song.url === guest.signal.song.url),
+  };
+  const shown = theirs?.row && theirs.sorts ? moved(rows, rows.indexOf(theirs.row), theirs.to) : rows;
 
   const moveTo = (key: string, to: number, before: string | undefined) => {
     const session = live();
@@ -79,14 +104,13 @@ export function SongList({ rows, queue, extra, pick, label, mark, gap }: {
     },
     disc: (key) => {
       const row = byKey(key);
-      if (!row) return undefined;
-      const playing = isNow(row.song);
-      return {
-        song: row.song, can: can && !playing && !!row.song.url, play: () => start(row),
-        key: queue ? key : undefined, place: queue ? rows.indexOf(row) : -1, keeps: !!row.song.url,
-        store: (to, before) => (queue ? moveTo(key, to, before) : live().add(row.song, { to, before })),
-        why: playing ? "It is playing already" : !row.song.url ? "There is no link to this song yet" : "The bot is away",
-      };
+      return row && takenOf(row);
+    },
+    tell: (key, to, done) => {
+      const row = byKey(key);
+      if (!queue || !row || to === null) return unshare();
+      const { title, artist, url, thumbnail } = row.song;
+      share({ kind: "disc", zone: "list", to, from: rows.indexOf(row), x: 0, y: 0, song: { title, artist, url, thumbnail } }, done);
     },
   });
 
@@ -126,7 +150,8 @@ export function SongList({ rows, queue, extra, pick, label, mark, gap }: {
     if (e.target !== e.currentTarget) return;
     const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
     if (step && e.altKey && queue && !picking) {
-      jb.move(i, i + step);
+      const from = rows.indexOf(row);
+      jb.move(from, from + step);
       walkSoon(Math.max(0, Math.min(last, i + step)));
     } else if (step) walk(i + step);
     else if (e.key === "Home") walk(0);
@@ -153,7 +178,7 @@ export function SongList({ rows, queue, extra, pick, label, mark, gap }: {
     setChosen(null);
   };
   const songs = those.map((r) => r.song);
-  const held = gap && <li key={GAP} data-key={GAP} className="song gap-row" aria-hidden="true">{gap.show}</li>;
+  const open = gap && <li key={GAP} data-key={GAP} className="song gap-row" aria-hidden="true">{gap.show}</li>;
   return (
     <>
       {picking && (
@@ -187,15 +212,17 @@ export function SongList({ rows, queue, extra, pick, label, mark, gap }: {
         </div>
       )}
       <ol className={cx("songs", queue && "queue", picking && "choosing")} ref={list} aria-label={label}>
-        {rows.map((row, i) => {
+        {shown.map((row, i) => {
           const { key, song, note, by } = row;
+          const held = theirs?.row === row ? theirs : null;
           const waits = !queue && side.queued(song);
           const have = !!mark && side.known(song);
           const on = picking && chosen.has(key);
           const tab = i === Math.min(at, last) ? 0 : -1;
           const more = queue ? `, added by ${whose(by, me)}` : waits ? ", in the queue" : have ? ", already here" : "";
           const line = (
-            <li key={key} data-key={key} className={cx("song", on && "picked")} tabIndex={tab}
+            <li key={key} data-key={key} className={cx("song", on && "picked", held && "theirs hued", held && !held.sorts && "away")}
+              data-by={held?.id} style={held ? hue(held.id) : undefined} tabIndex={tab}
               aria-label={`${picking ? (on ? "Chosen: " : "Not chosen: ") : ""}${song.title}${song.artist && `, ${song.artist}`}${more}`}
               onFocus={() => setAt(i)} onKeyDown={(e) => keys(e, row, i)} onPointerDown={picking ? undefined : down}
               onClick={picking ? () => flip(key) : undefined}
@@ -224,11 +251,12 @@ export function SongList({ rows, queue, extra, pick, label, mark, gap }: {
                   ) : <AddOne song={song} tab={tab} />}
                 </div>
               )}
+              {held && <Flag id={held.id} />}
             </li>
           );
           // Side by side in one list, so that each stays the same element wherever the gap goes.
-          return gap?.at === i ? [held, line] : [line];
-        }).concat(gap && gap.at >= rows.length ? [[held]] : []).flat()}
+          return gap?.at === i ? [open, line] : [line];
+        }).concat(gap && gap.at >= rows.length ? [[open]] : []).flat()}
       </ol>
     </>
   );

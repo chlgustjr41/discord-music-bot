@@ -3,7 +3,7 @@ import { TAIL } from "../../lib/jukebox";
 import { useElapsed, useJukebox, type Song } from "../jukebox/session";
 import { handNow, watchHand } from "./carry";
 import { useSide, type DiscFace } from "./context";
-import { armNow, dialNow, share, unshare, watchGuests } from "./live";
+import { armBy, armNow, dialBy, dialNow, share, unshare, watchGuests } from "./live";
 
 // ── the arm and the record, in numbers ─────────────────────────────────
 
@@ -61,6 +61,9 @@ export interface Hand {
   hold: Hold | null;
   /** It is somebody else who holds it: it glides after what is heard of them. */
   led: boolean;
+  /** Who that is, and who is turning the volume; "" for nobody else. */
+  ledBy: string;
+  turnedBy: string;
   put: (hold: Hold) => void;
   drop: (how: Drop) => void;
   toggle: () => void;
@@ -87,6 +90,8 @@ export function usePlayer(): Hand {
   const [own, setHold] = useState<Hold | null>(null);
   const arm = useSyncExternalStore(watchGuests, armNow);
   const led = !own && !!arm && !!track;
+  const ledBy = useSyncExternalStore(watchGuests, armBy);
+  const turnedBy = useSyncExternalStore(watchGuests, dialBy);
   const hold: Hold | null = own ?? (led
     ? { done: arm.value, ...(arm.arm >= 0 ? { arm: arm.arm, off: arm.arm < ARM_OFF } : {}) }
     : null);
@@ -139,7 +144,7 @@ export function usePlayer(): Hand {
     down: playing && !changing,
     landed: !!now && landed === now.song.url,
     done: length > 0 ? pos / length : 0,
-    hold, led,
+    hold, led, ledBy: led ? ledBy : "", turnedBy: volume === null ? turnedBy : "",
     put: (h) => {
       held.current = h;
       setHold(h);

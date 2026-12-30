@@ -107,10 +107,18 @@ export function useKept<T>(name: string, start: T): [T, (value: T) => void] {
   }, [name]);
   return [value, set];
 }
+/** Keeps something for a page of the dashboard that is not open now. */
+export const keep = (name: string, value: unknown) => void kept.set(name, value);
 let keptOf = "";
+const starters: (() => void)[] = [];
+/** To be told when that happens, for whatever else is kept. */
+export const onKeepFor = (start: () => void) => void starters.push(start);
 /** Another session starts from nothing. */
 export function keepFor(session: string): void {
-  if (keptOf !== session) kept.clear();
+  if (keptOf !== session) {
+    kept.clear();
+    starters.forEach((start) => start());
+  }
   keptOf = session;
 }
 
@@ -155,3 +163,9 @@ export function pictureOf(song: { url?: string; thumbnail?: string }, big = fals
   if (id) return safeArtworkUrl(`https://i.ytimg.com/vi/${id}/${big ? "hqdefault" : "mqdefault"}.jpg`);
   return safeArtworkUrl(song.thumbnail);
 }
+
+/** The middle of what is on the page, in its pixels. */
+export const middleOf = (el: Element | null) => {
+  const b = el?.getBoundingClientRect();
+  return b ? [b.left + b.width / 2, b.top + b.height / 2] as const : [0, 0] as const;
+};

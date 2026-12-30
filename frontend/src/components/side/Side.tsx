@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   ChartColumn, ChevronLeft, Ellipsis, Library, ListMusic, LogOut, Map as MapIcon, Plus, WifiOff, type LucideIcon,
 } from "lucide-react";
 import type { DesignProps } from "../design";
 import type { ServerState } from "../../types";
 import { useHands } from "../../hooks/useHands";
+import { useTogether } from "../../hooks/useTogether";
 import { typing } from "../jukebox/feel";
 import { Dialog } from "../jukebox/kit";
 import { usePlaylists } from "../jukebox/playlistData";
@@ -23,14 +24,16 @@ import { Button, Line, Tips, Toast } from "./kit";
 import { Listen, VoiceProvider } from "./Listen";
 import { MakerPanel } from "./MakerPanel";
 import { MenuHost } from "./MenuHost";
-import { closeMenu } from "./menus";
+import { closeMenu, menuNow } from "./menus";
 import { More, Settings } from "./More";
 import { Player, type Shape } from "./Player";
 import { Playlist, Playlists } from "./Playlists";
 import { Queue } from "./Queue";
 import { SongMap } from "./SongMap";
 import { Taste } from "./Taste";
-import { cx, isPhone, keepFor, morph, recall, remember, still, useKept, useLine } from "./tools";
+import { hue, nameOf as personOf } from "./names";
+import { deck, search } from "./together";
+import { cx, isPhone, keep, keepFor, morph, recall, remember, still, useLine } from "./tools";
 import { useMaker } from "./useMaker";
 import { recallChoices, usePage } from "./usePage";
 import "./side.css";
@@ -74,8 +77,9 @@ export function Side({
   const [page, setPage] = useState<Page>("queue");
   const [spot, setSpot] = useState<Song | null>(null);
   const [folded, setFolded] = useState(() => recall("folded", false));
-  const [stacked, setStacked] = useState(false);
-  const [words, setWords] = useKept("search", "");
+  const [stacked, setStacked] = useState(() => deck.now().value.stacked);
+  const words = useSyncExternalStore(search.watch, search.now);
+  const [together, setTogether] = useState(() => recall("together", true));
   const [draft, setDraft] = useState<Draft | null>(null);
   const [howId, setHowId] = useState<string | null>(null);
   const [ending, setEnding] = useState(false);
@@ -120,7 +124,50 @@ export function Side({
         : place === "map" ? "map" : tab === "taste" ? "taste" : tab === "happened" ? "happened" : tab === "catalog" ? "finding" : "more",
       { song }),
   });
-  useHands(sessionCode, selfId);
+  // What others do with the player: also here, but never under a hand or an open menu.
+  const shown = useRef({ stacked, folded, disc: choices.disc });
+  useLayoutEffect(() => {
+    shown.current = { stacked, folded, disc: choices.disc };
+  });
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const follow = () => {
+      clearTimeout(timer);
+      const { value, by } = deck.now();
+      const was = shown.current;
+      if (!by || (value.stacked === was.stacked && value.disc === was.disc)) return;
+      const { classList } = document.documentElement;
+      if (menuNow() || classList.contains("sd-grabbing") || classList.contains("sd-carrying")) {
+        timer = setTimeout(follow, 300);
+        return;
+      }
+      const change = () => {
+        setStacked(value.stacked);
+        setChoices((all) => ({ ...all, disc: value.disc }));
+      };
+      if (value.stacked !== was.stacked && !was.folded) morph(value.stacked ? "stack" : "unstack", change);
+      else change();
+    };
+    const stop = deck.watch(follow);
+    return () => {
+      stop();
+      clearTimeout(timer);
+    };
+  }, []);
+  useHands(sessionCode, selfId, together);
+  useTogether(sessionCode, selfId, together);
+  // The bot shows what it was asked for, and then the answer. It is kept, for
+  // whoever comes to "Add songs" later: nobody has to ask it again.
+  const asked = useRef("");
+  const { searchQuery, searchResults, searchPlaylistName } = state;
+  useEffect(() => {
+    if (searchQuery) {
+      asked.current = searchQuery;
+      return;
+    }
+    if (!asked.current || !searchResults?.length) return;
+    keep("found", { q: asked.current, online: { status: "done", results: searchResults, playlistName: searchPlaylistName ?? null } });
+  }, [searchQuery, searchResults, searchPlaylistName]);
   const { lists, loaded, failed } = usePlaylists(serverId);
   const maker = useMaker(serverId);
   const latest = useRef<{ jb: Jukebox; lists: typeof lists }>({ jb, lists });
@@ -183,7 +230,24 @@ export function Side({
       if (next && session.state.loopMode === "off") expect(session.songOf(next), next.requestedBy);
       session.skip();
     },
-    find: { text: words, set: setWords, focus: () => field.current?.focus({ preventScroll: true }) },
+    find: {
+      ...words.value, by: words.by, live: words.live,
+      set: (text, caret = text.length) => {
+        const { way } = search.now().value;
+        search.say({ text, caret, way: text.trim() ? way : "online" });
+      },
+      look: (way) => search.say({ ...search.now().value, way }),
+      focus: () => field.current?.focus({ preventScroll: true }),
+    },
+    together: {
+      on: together,
+      flip: () => {
+        setTogether(!together);
+        remember("together", !together);
+        jb.say(together ? "You look around on your own now. The music is still everybody's."
+          : "Shared view is on: everyone sees the same player and search, as it happens.");
+      },
+    },
     stacked: stacked && !folded,
     go, how: setHowId, people, selfId, choices,
     choose: (choice) => {
@@ -191,6 +255,7 @@ export function Side({
       if (choice.look) morph("fade", change);
       else change();
       for (const [name, value] of Object.entries(choice)) remember(name, value);
+      if (choice.disc) deck.say({ stacked, disc: choice.disc });
     },
   };
 
@@ -206,8 +271,9 @@ export function Side({
     return () => watch.disconnect();
   }, []);
   /** What is found is on "Add songs", from its start. */
-  const showFound = () => {
-    if (page !== "add") return go("add");
+  const showFound = (mine: boolean) => {
+    // What others look for leaves the reader where they are.
+    if (page !== "add") return mine ? go("add") : undefined;
     if (!isPhone()) {
       if (pane.current) pane.current.scrollTop = 0;
       return;
@@ -229,6 +295,7 @@ export function Side({
   const turn = (to: Shape) => {
     closeMenu(false);
     const folds = to.folded !== folded;
+    if (to.stacked !== stacked) deck.say({ stacked: to.stacked, disc: choices.disc });
     morph(folds ? "fold" : to.stacked ? "stack" : "unstack", () => {
       setStacked(to.stacked);
       if (!folds) return;
@@ -294,6 +361,12 @@ export function Side({
                     <button type="button" key={to} aria-current={to === top ? "page" : undefined} aria-label={name}
                       onClick={() => go(to)}>
                       <Icon aria-hidden="true" size={26} /><span className="long">{name}</span><span className="short">{small}</span>
+                      {to === "add" && top !== "add" && words.by && words.value.text.trim() && (
+                        <i className={cx("tab-who hued", words.live && "live")} style={hue(words.by)}
+                          data-tip={`${personOf(words.by, people, jb.me)} is looking for songs here`}>
+                          {personOf(words.by, people, jb.me)[0]}
+                        </i>
+                      )}
                     </button>
                   ))}
                   {line && <Line {...line} />}

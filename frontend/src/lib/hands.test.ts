@@ -26,7 +26,7 @@ describe("what a hand tells the others", () => {
   });
 
   it.each([
-    undefined, {}, { kind: "disc" }, { ...toWire(disc), kind: "cursor" }, { ...toWire(disc), zone: "elsewhere" },
+    undefined, {}, { kind: "disc" }, { ...toWire(disc), kind: "cursor" }, { ...toWire(disc), zone: "elsewhere" }, { ...toWire(disc), zone: 1 },
     { ...toWire(disc), x: "1" }, { ...toWire(disc), to: NaN }, { ...toWire(disc), tab: "" }, { ...toWire(disc), turn: null },
     { kind: "dial", tab: "a", turn: 1, value: "loud" },
   ])("believes nothing that is not one: %j", (data) => {

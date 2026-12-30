@@ -49,19 +49,24 @@ export function IconButton({ icon: Icon, tip, kind, on, size = 26, ...rest }: Om
 
 /** Where one types what to look for. As soon as there is something in it, a
  *  cross at its end empties it. */
-export function SearchField({ value, set, label, box, ...rest }: Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "type"> & {
+export function SearchField({ value, set, label, box, over, ...rest }: Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "type"> & {
   value: string;
   set: (value: string) => void;
   label: string;
   box?: RefObject<HTMLInputElement | null>;
+  /** Laid over the text, as the place where somebody else is typing. */
+  over?: ReactNode;
 }) {
   const own = useRef<HTMLInputElement>(null);
   const input = box ?? own;
   return (
     <label className="field">
       <Search aria-hidden="true" size={28} />
-      <input ref={input} type="search" enterKeyHint="search" autoComplete="off" value={value} aria-label={label}
-        onChange={(e) => set(e.target.value)} {...rest} />
+      <span className="typed">
+        <input ref={input} type="search" enterKeyHint="search" autoComplete="off" value={value} aria-label={label}
+          onChange={(e) => set(e.target.value)} {...rest} />
+        {over}
+      </span>
       {value && (
         <IconButton icon={X} tip="Clear the search"
           // The field keeps the focus, and a phone its keyboard as it is.

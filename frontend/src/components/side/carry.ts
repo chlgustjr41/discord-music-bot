@@ -173,12 +173,13 @@ function moveOf({ what, zone, to }: Held): DiscMove {
   const { title, artist, url, thumbnail } = what.song;
   const p = platter();
   const r = p && panelOf(p);
-  const share = (at: number, middle: number, low: number, high: number) =>
+  const part = (at: number, middle: number, low: number, high: number) =>
     Math.max(-1, Math.min(1, at < middle ? (at - middle) / Math.max(1, middle - low) : (at - middle) / Math.max(1, high - middle)));
+  const over = zone !== "out" && p && r;
   return {
-    kind: "disc", zone: zone === "crate" ? "crate" : "record", to, from: what.place, song: { title, artist, url, thumbnail },
-    x: p && r ? share(pointer.clientX, p.r.left + p.r.width / 2, r.left, r.right) : 0,
-    y: p && r ? share(pointer.clientY, p.r.top + p.r.height / 2, r.top, r.bottom) : 0,
+    kind: "disc", zone, to, from: what.place, song: { title, artist, url, thumbnail },
+    x: over ? part(pointer.clientX, p.r.left + p.r.width / 2, r.left, r.right) : 0,
+    y: over ? part(pointer.clientY, p.r.top + p.r.height / 2, r.top, r.bottom) : 0,
   };
 }
 
@@ -192,7 +193,8 @@ export function carryTo(m: Spot): void {
   const zone = zoneAt(m);
   const to = zone === "crate" ? crateNow()?.aim(m) ?? held.to : held.to;
   const next = zone === held.zone && to === held.to ? held : { ...held, zone, to };
-  if (zone === "out") {
+  // One from the queue is missed there, wherever it is held.
+  if (zone === "out" && held.what.place < 0) {
     if (held.zone !== "out") unshare();
   } else if (held.what.can || held.what.keeps) share(moveOf(next));
   if (next === held) return;
@@ -215,9 +217,10 @@ export function take(what: Taken, m: Spot, from: DOMRect, touch: boolean): void 
   carryTo(m);
 }
 
-export function letGo(): void {
+/** Out of the hand; `back` in its list, where it is moved on. */
+export function letGo(back = false): void {
   root().remove(...CLASSES);
-  if (hand.held && hand.held.zone !== "out") unshare();
+  if (hand.held && !back) unshare();
   put({ held: null });
 }
 
@@ -272,6 +275,28 @@ export async function fileIn(el: HTMLElement, size: number): Promise<void> {
     { opacity: 1, offset: 0.75 },
     { transform: at(x, y, Math.min(HAND, to.height * (flat ? 1 : 0.8)) / size), opacity: 0 },
   ], how));
+}
+
+/** Plays a song whose button was pressed: its record flies from there onto the player. */
+export function launch(what: Taken, from: Element | null | undefined): void {
+  const p = platter();
+  const r = from?.getBoundingClientRect();
+  const { title, artist, url, thumbnail } = what.song;
+  share({ kind: "disc", zone: "record", to: 0, from: what.place, x: 0, y: 0, song: { title, artist, url, thumbnail } }, true);
+  if (still() || !p || !r?.height || hand.held) return what.play();
+  const size = Math.max(HAND, p.r.width);
+  const mine: Held = { id: ++taken, what, from: r, touch: false, zone: "record", to: 0, size, slot: false, done: true, filed: false };
+  put({ held: mine });
+  const finish = () => hand.held === mine && put({ held: null });
+  requestAnimationFrame(() => {
+    const el = disc;
+    if (!el) {
+      finish();
+      return what.play();
+    }
+    el.style.transform = at(r.left + r.width / 2, r.top + r.height / 2, r.height / size);
+    void putOn(el, size, url, what.play, finish);
+  });
 }
 
 /**

@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { Participant } from "../../lib/presence";
+import type { Way } from "../../lib/together";
 import type { Listed } from "../jukebox/playlistData";
 import type { Jukebox, Song } from "../jukebox/session";
 
@@ -26,6 +27,20 @@ export interface Choices {
   disc: DiscFace;
 }
 
+export interface Find {
+  text: string;
+  /** `caret` is where in it one is typing. */
+  set: (text: string, caret?: number) => void;
+  focus: () => void;
+  way: Way;
+  look: (way: Way) => void;
+  caret: number;
+  /** Whose words these are: an id as in the presence row, "" for one's own. */
+  by: string;
+  /** They are typing now. */
+  live: boolean;
+}
+
 export interface Side {
   /** The session as it is at this moment. For whatever runs later than the
    *  press that led to it, as after a menu or a movement: the queue may have
@@ -50,7 +65,9 @@ export interface Side {
   next: () => void;
 
   /** The search above the tabs. What it finds is on "Add songs". */
-  find: { text: string; set: (text: string) => void; focus: () => void };
+  find: Find;
+  /** The search and the player are everybody's together, or this reader's own. */
+  together: { on: boolean; flip: () => void };
   /** The queue is open in the player, in place of the record. */
   stacked: boolean;
   go: (to: Page, more?: { song?: Song }) => void;

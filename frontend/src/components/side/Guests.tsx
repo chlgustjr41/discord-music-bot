@@ -3,7 +3,7 @@ import { useJukebox } from "../jukebox/session";
 import { FILED_MS, HAND, at, crateNow, fileIn, panelOf, platter, putOn } from "./carry";
 import { useSide } from "./context";
 import { fileGuest, finishGuest, guestsNow, isDisc, moveOf, watchGuests, type DiscGuest } from "./live";
-import { nameOf, signs } from "./names";
+import { hue, nameOf, signs } from "./names";
 import { cx, isPhone } from "./tools";
 import { Face } from "./Turntable";
 
@@ -40,6 +40,16 @@ function spotOf({ signal }: DiscGuest): { x: number; y: number; d: number } | nu
   };
 }
 
+/** Where on this page it comes from: its row in the queue, or whoever has it. */
+function comesFrom(id: string): DOMRect | null {
+  for (const what of [".song.theirs", ".people .face"]) {
+    const of = [...document.querySelectorAll<HTMLElement>(`.sd ${what}`)].find((el) => el.dataset.by === id);
+    const r = (of?.querySelector(".pic") ?? of)?.getBoundingClientRect();
+    if (r?.height && r.bottom > 0 && r.top < window.innerHeight) return r;
+  }
+  return null;
+}
+
 function GuestDisc({ guest }: { guest: DiscGuest }) {
   const { choices, people, expect } = useSide();
   const jb = useJukebox();
@@ -49,6 +59,19 @@ function GuestDisc({ guest }: { guest: DiscGuest }) {
   const tag = useRef<HTMLDivElement>(null);
   const [size] = useState(() => Math.max(HAND, platter()?.r.width ?? 0));
 
+  // It is seen to come from somewhere: from there it glides over the player.
+  const { id } = guest;
+  useLayoutEffect(() => {
+    const [disc, r] = [el.current, comesFrom(id)];
+    if (!disc) return;
+    const p = r ? null : platter()?.r;
+    disc.style.transition = "none";
+    if (r) disc.style.transform = at(r.left + r.width / 2, r.top + r.height / 2, r.height / size);
+    else if (p) disc.style.transform = at(p.left + p.width / 2, p.top, HAND / size);
+    // Laid out here once, or the browser would know of no movement.
+    void disc.offsetWidth;
+    disc.style.transition = "";
+  }, [id, size]);
   useLayoutEffect(() => {
     if (done) return;
     const to = spotOf(guest);
@@ -92,7 +115,7 @@ function GuestDisc({ guest }: { guest: DiscGuest }) {
         style={{ width: size, height: size, left: half, top: half }}>
         <div className="carried-disc"><Face song={song} face={choices.disc} calm /></div>
       </div>
-      {!done && !gone && zone === "record" && <div className="carry-word guest" ref={tag} aria-hidden="true">{nameOf(guest.id, people, jb.me)}</div>}
+      {!done && !gone && zone === "record" && <div className="carry-word guest hued" style={hue(id)} ref={tag} aria-hidden="true">{nameOf(guest.id, people, jb.me)}</div>}
     </>
   );
 }
