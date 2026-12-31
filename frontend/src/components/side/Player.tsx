@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type FocusEvent, type MouseEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type FocusEvent, type MouseEvent, type RefObject } from "react";
 import {
   Ban, Disc3, Ellipsis, Image, ListMusic, PanelLeftClose, Pause, Play, Repeat, Repeat1, Shuffle, SkipForward, ThumbsDown, ThumbsUp,
   VideoOff, Volume2, VolumeX, type LucideIcon,
@@ -6,6 +6,7 @@ import {
 import { useVotes } from "../../hooks/useVotes";
 import { many, time } from "../../lib/jukebox";
 import type { TrackFeedback, TrackVerdict } from "../../types";
+import { useMedia } from "../jukebox/feel";
 import { useJukebox } from "../jukebox/session";
 import { useSide } from "./context";
 import { Crate } from "./Crate";
@@ -13,10 +14,11 @@ import { Flag } from "./Flag";
 import { IconButton } from "./kit";
 import { RatingSignIn } from "./Members";
 import { menuNow, openMenu, watchMenu } from "./menus";
+import { refuse } from "./pointers";
 import { nowMenu } from "./songMenus";
 import { PlayHere, Stack } from "./Stack";
 import { deck } from "./together";
-import { cx, useDismiss } from "./tools";
+import { cx, still, useDismiss } from "./tools";
 import { Face, RecordPlayer } from "./Turntable";
 import { useDial } from "./useDial";
 import { usePlayer, type Hand } from "./usePlayer";
@@ -37,6 +39,9 @@ export function Player(shape: Omit<Shaped, "hand">) {
   const hand = usePlayer();
   return shape.folded ? <Bar hand={hand} {...shape} /> : <Panel hand={hand} {...shape} />;
 }
+
+/** A button with a name that all pages know: see spots.ts. */
+type Spotted = ButtonHTMLAttributes<HTMLButtonElement> & { "data-spot"?: string };
 
 const LOOP: Record<string, [LucideIcon, string, string]> = {
   off: [Repeat, "Repeat", "Repeat is off. Press to repeat this song"],
@@ -98,9 +103,14 @@ function Progress({ hand }: { hand: Hand }) {
     <div className="progress" style={{ "--at": `${hand.done * 100}%` } as React.CSSProperties}>
       <input type="range" min={0} max={Math.max(1, length)} value={Math.min(at, Math.max(1, length))} step={1} disabled={!seekable}
         aria-label="Place in the song" aria-valuetext={`${time(at)} of ${time(length)}`}
-        style={{ "--done": `${hand.done * 100}%` } as React.CSSProperties}
-        onChange={(e) => hand.slide(Number(e.target.value))}
-        onPointerUp={hand.slid} onKeyUp={hand.slid} onBlur={hand.slid}
+        style={{ "--done": `${hand.done * 100}%` } as React.CSSProperties} data-spot="progress"
+        onPointerDown={(e) => {
+          if (!hand.ledBy) return;
+          e.preventDefault();
+          refuse(e.currentTarget, hand.ledBy);
+        }}
+        onChange={(e) => !hand.ledBy && hand.slide(Number(e.target.value))}
+        onPointerUp={hand.slid} onKeyUp={hand.slid} onBlur={() => hand.slide(null)}
         // The browser took the finger's movement for a scroll.
         onPointerCancel={() => hand.slide(null)} />
       <span>{time(at)}</span>
@@ -110,7 +120,7 @@ function Progress({ hand }: { hand: Hand }) {
   );
 }
 
-function Control({ icon: Icon, word, tail = "", main, on, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & {
+function Control({ icon: Icon, word, tail = "", main, on, ...rest }: Spotted & {
   icon: LucideIcon;
   word: string;
   /** The end of its label, left out where there is little room. */
@@ -123,6 +133,41 @@ function Control({ icon: Icon, word, tail = "", main, on, ...rest }: ButtonHTMLA
       <span className="round"><Icon aria-hidden="true" size={main ? 38 : 28} fill={main ? "currentColor" : "none"} /></span>
       <span className="word">{word}{tail && <em>{tail}</em>}</span>
     </button>
+  );
+}
+
+/**
+ * On a phone the page scrolls away with the player: its buttons then stay at
+ * the top, with the song's picture, which leads back up. They are others than
+ * those in the panel, so that nothing on the page moves when they come.
+ */
+function Held({ hand, keys, buttons }: { hand: Hand; keys: ReturnType<typeof useKeys>; buttons: RefObject<HTMLDivElement | null> }) {
+  const jb = useJukebox();
+  const { next } = useSide();
+  const phone = useMedia("(max-width: 760px)");
+  const [up, setUp] = useState(false);
+  useEffect(() => {
+    const row = buttons.current;
+    if (!phone || !row || typeof IntersectionObserver === "undefined") return;
+    const watch = new IntersectionObserver(([row]) => setUp(row.intersectionRatio < 1 && row.boundingClientRect.top < 0), { threshold: [0, 0.5, 1] });
+    watch.observe(row);
+    return () => watch.disconnect();
+  }, [phone, buttons]);
+  if (!phone) return null;
+  const word = hand.live ? "Pause" : "Play";
+  return (
+    <div className={cx("held", up && "up")} inert={!up} role="group" aria-label="Playing now">
+      <button type="button" className="disc small" aria-label="Back to the record player"
+        onClick={() => window.scrollTo({ top: 0, behavior: still() ? "auto" : "smooth" })}>
+        <div className={cx("spin", !hand.spins && "still")} key={hand.song?.url}><Face song={hand.song} face={hand.face} calm /></div>
+      </button>
+      <IconButton data-spot="shuffle" icon={Shuffle} tip="Shuffle" disabled={keys.cannotShuffle} onClick={jb.shuffle} />
+      <button type="button" className="go" data-spot="play" aria-label={word} disabled={keys.cannotPlay} onClick={hand.toggle}>
+        {hand.live ? <Pause aria-hidden="true" size={26} fill="currentColor" /> : <Play aria-hidden="true" size={26} fill="currentColor" />}
+      </button>
+      <IconButton data-spot="next" icon={SkipForward} tip="Next song" disabled={keys.cannotSkip} onClick={next} />
+      <IconButton data-spot="repeat" icon={keys.LoopIcon} tip={keys.loopTip} on={keys.looping} disabled={!hand.can} onClick={jb.loop} />
+    </div>
   );
 }
 
@@ -142,7 +187,7 @@ function ToQueue({ open, turn }: { open: boolean; turn: (to: Shape) => void }) {
   const waiting = state.queue?.length ?? 0;
   const { by, live } = useSyncExternalStore(deck.watch, deck.now);
   return (
-    <button type="button" className={cx("btn to-queue", open && "open")} aria-expanded={open} aria-controls={open ? "stack" : undefined}
+    <button type="button" data-spot="to-queue" className={cx("btn to-queue", open && "open")} aria-expanded={open} aria-controls={open ? "stack" : undefined}
       aria-label={waiting ? `Up next, ${many(waiting, "song")}` : "Up next"} data-tip={open ? "Back to the record" : "Show the queue here"}
       onClick={() => turn({ folded: false, stacked: !open })}>
       <ListMusic aria-hidden="true" size={24} /><span>Up next</span>{waiting > 0 && <b>{waiting}</b>}
@@ -154,11 +199,32 @@ function ToQueue({ open, turn }: { open: boolean; turn: (to: Shape) => void }) {
 /** The volume in the bar, where there is no room for a knob. */
 function Volume({ hand }: { hand: Hand }) {
   const Icon = hand.volume ? Volume2 : VolumeX;
+  const { turnedBy: by, setVolume } = hand;
+  /** A hand is on it, and what it has moved it to; -1 for nothing yet. */
+  const held = useRef<number | null>(null);
+  const drop = (keep: boolean) => {
+    const to = held.current;
+    held.current = null;
+    if (to !== null && to >= 0) setVolume(keep ? to : null, "done");
+  };
   return (
     <>
       <Icon aria-hidden="true" size={26} />
       <input type="range" min={0} max={100} value={hand.volume} aria-label="Volume"
-        style={{ "--done": `${hand.volume}%` } as React.CSSProperties} onChange={(e) => hand.setVolume(Number(e.target.value))} />
+        style={{ "--done": `${hand.volume}%` } as React.CSSProperties} data-spot="volume"
+        onPointerDown={(e) => {
+          if (by) {
+            e.preventDefault();
+            refuse(e.currentTarget, by);
+          } else held.current = -1;
+        }}
+        onChange={(e) => {
+          const to = Number(e.target.value);
+          if (by) return;
+          setVolume(to, held.current === null ? "step" : "held");
+          if (held.current !== null) held.current = to;
+        }}
+        onPointerUp={() => drop(true)} onPointerCancel={() => drop(false)} onBlur={() => drop(false)} />
       <b>{hand.volume}</b>
       {hand.turnedBy && <Flag id={hand.turnedBy} />}
     </>
@@ -174,7 +240,7 @@ function VolumeRing({ hand }: { hand: Hand }) {
   const Icon = volume ? Volume2 : VolumeX;
   const at = `rotate(${-135 + volume * 2.7}deg)`;
   return (
-    <div className="vol" data-tip="Volume: scroll, or drag up and down" {...useDial(volume, setVolume, true)}>
+    <div className="vol" data-tip="Volume: scroll, or drag up and down" {...useDial(volume, setVolume, { small: true, by: turnedBy })}>
       <svg viewBox="0 0 80 80" aria-hidden="true">
         <path d={ROUND} />
         <path className="full" d={ROUND} pathLength={100} strokeDasharray={`${volume} 200`} />
@@ -189,7 +255,7 @@ function VolumeRing({ hand }: { hand: Hand }) {
 
 /** The record where there is little room. A press shows it large. */
 const SmallDisc = ({ hand, show }: { hand: Hand; show: () => void }) => (
-  <button type="button" className="disc small" aria-label="Show the record player" data-tip="Show the record player" onClick={show}>
+  <button type="button" className="disc small" data-spot="record" aria-label="Show the record player" data-tip="Show the record player" onClick={show}>
     <div className={cx("spin", !hand.spins && "still")} key={hand.song?.url}>
       <Face song={hand.song} face={hand.face} calm={hand.landed} />
     </div>
@@ -204,7 +270,10 @@ function Panel({ hand, stacked, turn }: Shaped) {
   const menu = useNowMenu();
   const whole = choices.disc === "whole";
   const plays = useRef<HTMLDivElement>(null);
+  const buttons = useRef<HTMLDivElement>(null);
   return (
+    <>
+    <Held hand={hand} keys={keys} buttons={buttons} />
     <section className={cx("left", stacked && "stacked")} aria-label="Now playing" onContextMenu={menu}>
       <div className="deck-top">
         <button type="button" className="btn quiet fold" data-fold aria-label="Hide the player"
@@ -226,14 +295,15 @@ function Panel({ hand, stacked, turn }: Shaped) {
         {now ? <IconButton icon={Ellipsis} tip="More for this song" onClick={(e) => menu(e.currentTarget)} /> : <span />}
       </div>
       <Progress hand={hand} />
-      <div className="controls">
-        <Control icon={Shuffle} word="Shuffle" disabled={keys.cannotShuffle} onClick={jb.shuffle} />
-        <Control main icon={hand.live ? Pause : Play} word={hand.live ? "Pause" : "Play"} disabled={keys.cannotPlay} onClick={hand.toggle} />
-        <Control icon={SkipForward} word="Next" tail=" song" disabled={keys.cannotSkip} onClick={next} />
-        <Control icon={keys.LoopIcon} word={keys.loopWord} data-tip={keys.loopTip} on={keys.looping} disabled={!hand.can} onClick={jb.loop} />
+      <div className="controls" ref={buttons}>
+        <Control data-spot="shuffle" icon={Shuffle} word="Shuffle" disabled={keys.cannotShuffle} onClick={jb.shuffle} />
+        <Control data-spot="play" main icon={hand.live ? Pause : Play} word={hand.live ? "Pause" : "Play"} disabled={keys.cannotPlay} onClick={hand.toggle} />
+        <Control data-spot="next" icon={SkipForward} word="Next" tail=" song" disabled={keys.cannotSkip} onClick={next} />
+        <Control data-spot="repeat" icon={keys.LoopIcon} word={keys.loopWord} data-tip={keys.loopTip} on={keys.looping} disabled={!hand.can} onClick={jb.loop} />
       </div>
       {stacked ? <PlayHere place={plays} /> : <Crate place="panel" />}
     </section>
+    </>
   );
 }
 
@@ -249,14 +319,14 @@ function Bar({ hand, stacked, turn }: Shaped) {
       <SmallDisc hand={hand} show={() => turn({ folded: false, stacked: false })} />
       <div className="title"><div><Names /></div><AddedBy /></div>
       <div className="keys">
-        <IconButton kind="shuffle" icon={Shuffle} tip="Shuffle" disabled={keys.cannotShuffle} onClick={jb.shuffle} />
-        <button type="button" className="go" aria-label={word} data-tip={word} disabled={keys.cannotPlay} onClick={hand.toggle}>
+        <IconButton data-spot="shuffle" kind="shuffle" icon={Shuffle} tip="Shuffle" disabled={keys.cannotShuffle} onClick={jb.shuffle} />
+        <button type="button" className="go" data-spot="play" aria-label={word} data-tip={word} disabled={keys.cannotPlay} onClick={hand.toggle}>
           {hand.live
             ? <Pause aria-hidden="true" size={30} fill="currentColor" />
             : <Play aria-hidden="true" size={30} fill="currentColor" />}
         </button>
-        <IconButton icon={SkipForward} tip="Next song" disabled={keys.cannotSkip} onClick={next} />
-        <IconButton kind="loop" icon={keys.LoopIcon} tip={keys.loopTip} on={keys.looping} disabled={!hand.can} onClick={jb.loop} />
+        <IconButton data-spot="next" icon={SkipForward} tip="Next song" disabled={keys.cannotSkip} onClick={next} />
+        <IconButton data-spot="repeat" kind="loop" icon={keys.LoopIcon} tip={keys.loopTip} on={keys.looping} disabled={!hand.can} onClick={jb.loop} />
       </div>
       <Progress hand={hand} />
       <div className="loud">
@@ -332,7 +402,7 @@ function Answers({ way, url, feedback, membersUrl }: {
   // Closed, it shows the answer that was given.
   const first = (!open && all.find(([, , , given]) => given)) || all[0];
   const one = ([verdict, Icon, words, given]: (typeof all)[number], i: number) => (
-    <button type="button" key={i} className={cx("icon", given && "on")} style={{ "--i": i } as React.CSSProperties}
+    <button type="button" key={i} data-spot={i ? undefined : "like"} className={cx("icon", given && "on")} style={{ "--i": i } as React.CSSProperties}
       tabIndex={i && !open ? -1 : 0} aria-label={words} aria-pressed={given}
       onClick={() => {
         if (!i && finger.current && !open) return setOpen(true);

@@ -1,9 +1,9 @@
 /**
  * What everybody on the dashboard has in common while "Shared view" is on: the
- * words in the search and where they are looked for, and what the player shows.
+ * tab they are on, what the player shows, and what is typed and chosen there.
  *
- * One small document for each (`presence/{code}/shared/search` and `/player`),
- * and one for each search that was made (`presence/{code}/searches/{id}`).
+ * One small document for each (`presence/{code}/shared/{what}`), and one for
+ * each search that was made (`presence/{code}/searches/{id}`).
  * Anybody with the page open can write them, so nothing in them is believed:
  * it is cut to size here. Free of Firebase, like lib/hands.ts.
  */
@@ -45,6 +45,17 @@ export function wordsFromWire(data: Data | undefined): Words | null {
 export const deckToWire = ({ stacked, disc }: Deck): Data => ({ stacked, disc });
 export const deckFromWire = (data: Data | undefined): Deck | null =>
   typeof data?.stacked === "boolean" ? { stacked: data.stacked, disc: data.disc === "whole" ? "whole" : "label" } : null;
+
+// ── the tab, and what is typed and chosen on it ───────────────────────
+
+/** The parts of the page that are one text each, in documents of these names:
+ *  the same list as in firestore.rules. */
+export const BOXES = ["page", "shelf", "group", "happened", "taste", "map", "ours", "word", "bot", "filter"] as const;
+export type Box = (typeof BOXES)[number];
+export const isBox = (what: string): what is Box => BOXES.some((box) => box === what);
+export const boxToWire = (value: string): Data => ({ value: value.slice(0, SEARCH_QUERY_MAX) });
+export const boxFromWire = (data: Data | undefined): string | null =>
+  typeof data?.value === "string" ? text(data.value, SEARCH_QUERY_MAX) : null;
 
 // ── what was looked for ────────────────────────────────────────────────
 

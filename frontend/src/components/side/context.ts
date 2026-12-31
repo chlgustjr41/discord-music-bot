@@ -66,7 +66,9 @@ export interface Side {
 
   /** The search above the tabs. What it finds is on "Add songs". */
   find: Find;
-  /** The search and the player are everybody's together, or this reader's own. */
+  /** Somebody else opened the page that is open. */
+  led: boolean;
+  /** The page is everybody's together, or this reader's own. */
   together: { on: boolean; flip: () => void };
   /** The queue is open in the player, in place of the record. */
   stacked: boolean;

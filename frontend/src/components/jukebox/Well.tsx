@@ -149,9 +149,14 @@ const pt = (degrees: number, r: number): [number, number] => [
 
 /** A dial with 270 degrees of travel. Turn it by hand, with the wheel, or
  *  with the arrow keys. */
-function Dial({ value, set, name }: { value: number; set: (value: number) => void; name: string }) {
+function Dial({ value, set, name }: {
+  value: number;
+  /** `held`: the hand is still on it. Null takes it back. */
+  set: (value: number | null, how: "held" | "done" | "step") => void;
+  name: string;
+}) {
   const el = useRef<HTMLDivElement>(null);
-  const grab = useRef<{ last: number; v: number } | null>(null);
+  const grab = useRef<{ last: number; v: number; moved: boolean } | null>(null);
   const live = useRef({ value, set });
   const [held, setHeld] = useState(false);
   useEffect(() => {
@@ -163,7 +168,7 @@ function Dial({ value, set, name }: { value: number; set: (value: number) => voi
     // Not a React handler: the wheel must be stopped from scrolling the page.
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
-      live.current.set(live.current.value + (e.deltaY < 0 ? 4 : -4));
+      if (!grab.current) live.current.set(live.current.value + (e.deltaY < 0 ? 4 : -4), "step");
     };
     dial.addEventListener("wheel", wheel, { passive: false });
     return () => dial.removeEventListener("wheel", wheel);
@@ -175,7 +180,7 @@ function Dial({ value, set, name }: { value: number; set: (value: number) => voi
   const down = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button) return;
     e.currentTarget.setPointerCapture?.(e.pointerId);
-    grab.current = { last: angle(e)[0], v: value };
+    grab.current = { last: angle(e)[0], v: value, moved: false };
     setHeld(true);
   };
   const move = (e: PointerEvent<HTMLDivElement>) => {
@@ -185,17 +190,20 @@ function Dial({ value, set, name }: { value: number; set: (value: number) => voi
     // Right at the middle the angle jumps about: wait until the hand is clear of it.
     if (far > 6) g.v = dialTurned(g.v, shortTurn(now - g.last));
     g.last = now;
-    set(g.v);
+    g.moved = true;
+    set(g.v, "held");
   };
-  const up = () => {
+  const up = (e: PointerEvent) => {
+    const g = grab.current;
     grab.current = null;
     setHeld(false);
+    if (g?.moved) set(e.type === "pointerup" ? g.v : null, "done");
   };
   const keys = (e: KeyboardEvent<HTMLDivElement>) => {
     const step = DIAL_KEYS[e.key];
     if (!step) return;
     e.preventDefault();
-    set(value + step);
+    set(value + step, "step");
   };
   const a = -135 + value * 2.7;
   return (
@@ -341,21 +349,24 @@ export function Well() {
     }
   };
 
-  // The dial is turned here and sent once the hand rests: the room hears
-  // one change of volume, not one for every degree.
+  // The dial is turned here and sent once the hand lets go: the room hears
+  // one change of volume, not one for every degree. A wheel and a key have no
+  // letting go: there it is sent once they rest.
   const [volume, setVolume] = useState<number | null>(null);
   const resting = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(resting.current), []);
   const shown = volume ?? state.volume ?? 0;
-  const turnVolume = (value: number) => {
+  const turnVolume = (value: number | null, how: "held" | "done" | "step") => {
+    clearTimeout(resting.current);
+    if (value === null) return setVolume(null);
     const v = Math.max(0, Math.min(100, Math.round(value)));
     setVolume(v);
-    clearTimeout(resting.current);
+    if (how === "held") return;
     resting.current = setTimeout(() => {
       jb.setVolume(v);
       // Let the bot's answer arrive before the dial follows the room again.
       resting.current = setTimeout(() => setVolume(null), 1500);
-    }, 350);
+    }, how === "step" ? 350 : 0);
   };
 
   const notice = !connected

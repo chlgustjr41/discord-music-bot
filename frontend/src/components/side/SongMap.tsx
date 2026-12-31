@@ -17,6 +17,7 @@ import { openMenu } from "./menus";
 import { AddOne } from "./SongList";
 import { SongFull } from "./SongFull";
 import { songMenu } from "./songMenus";
+import { useShared } from "./together";
 import { cx, morph } from "./tools";
 
 /** The song map: songs that sound alike lie close together, and lines part
@@ -69,10 +70,12 @@ function Chart({ start }: { start: Song | null }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const engine = useRef<MapEngine | null>(null);
 
-  const [text, setText] = useState("");
+  const [text, setText] = useShared("map");
   // Typing stays quick while hundreds of songs are looked through.
   const q = useDeferredValue(text).trim();
-  const [ours, setOurs] = useState(false);
+  const [played, setPlayed] = useShared("ours");
+  const ours = played === "yes";
+  const setOurs = (on: boolean) => setPlayed(on ? "yes" : "");
   // By song, not by its place in the list: a new map renumbers them.
   const [chosenId, setChosenId] = useState<number | null>(() => {
     const index = start ? jb.find(start) : -1;
@@ -177,7 +180,7 @@ function Chart({ start }: { start: Song | null }) {
   return (
     <div className="map">
       <Seek className="find" words={`${ours} ${text.trim()}`}>
-        <SearchField value={text} maxLength={SEARCH_QUERY_MAX} placeholder="Find a song on the map" label="Find a song on the map"
+        <SearchField value={text} spot="map" maxLength={SEARCH_QUERY_MAX} placeholder="Find a song on the map" label="Find a song on the map"
           set={(value) => {
             setText(value);
             setChosenId(null);

@@ -134,7 +134,7 @@ export const pointerNow = () => pointer;
 
 /** The record on the player, if it can be seen. */
 export function platter(): { el: HTMLElement; r: DOMRect } | null {
-  const el = document.querySelector<HTMLElement>(".sd .player .disc, .sd .disc.small");
+  const el = document.querySelector<HTMLElement>(".sd .player .disc, .sd :is(.left, .bar) .disc.small");
   const r = el?.getBoundingClientRect();
   return el && r && r.width && r.bottom > 60 && r.top < window.innerHeight - 20 ? { el, r } : null;
 }
@@ -143,7 +143,7 @@ export const panelOf = (p: { el: HTMLElement }) => p.el.closest(".left, .bar")?.
 
 /** Where a list that scrolls with the page ends at the top. */
 export function ceiling(): number {
-  const bar = document.querySelector(".sd .bar");
+  const bar = document.querySelector(".sd :is(.bar, .held.up)");
   const top = bar ? bar.getBoundingClientRect().bottom : platter() ? 0 : TOP;
   // The search is held there as well, once one has scrolled down to it.
   const find = document.querySelector(".sd .find-all")?.getBoundingClientRect();

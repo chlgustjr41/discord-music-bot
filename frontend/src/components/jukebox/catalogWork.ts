@@ -14,10 +14,12 @@ export const plain = (text: string) => text.replaceAll(" · ", ", ").replaceAll(
 export const lower = (text: string) => (text ? text[0].toLowerCase() + text.slice(1) : text);
 
 /** The words this server has the bot look for. */
-export function useWords(status: CatalogStatus | null) {
+/** `text`: where the word that is being typed is kept, when not here. */
+export function useWords(status: CatalogStatus | null, text?: [string, (value: string) => void]) {
   const { serverId, say } = useJukebox();
   const words = useGrowKeywords(serverId, true);
-  const [typed, setTyped] = useState("");
+  const own = useState("");
+  const [typed, setTyped] = text ?? own;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const field = useRef<HTMLInputElement>(null);

@@ -1,4 +1,5 @@
-import type { Deck, Words } from "../../lib/together";
+import { useCallback, useSyncExternalStore } from "react";
+import { BOXES, type Box, type Deck, type Words } from "../../lib/together";
 import { onKeepFor, recall } from "./tools";
 
 /**
@@ -21,8 +22,12 @@ export const CALM_MS = 2500;
 
 type Send<T> = (value: T) => Promise<void>;
 
-export function commonOf<T>(start: () => T, every: number) {
+/** `private`: on their own again, readers have what they had themselves, and
+ *  not what somebody else typed last. */
+export function commonOf<T>(start: () => T, every: number, { private: own = false } = {}) {
   let now: Common<T> = { value: start(), by: "", live: false };
+  /** What this page did last. */
+  let mineLast = now.value;
   const watchers = new Set<() => void>();
   let send: Send<T> | null = null;
   /** Not sent yet: only the latest counts. */
@@ -65,7 +70,8 @@ export function commonOf<T>(start: () => T, every: number) {
         if (send === mine) send = null;
       })
       .finally(() => {
-        if (send && send !== mine) return;
+        // One after the other, also over a new connection: an older one that
+        // arrives last would stay.
         busy = false;
         pump();
       });
@@ -89,6 +95,7 @@ export function commonOf<T>(start: () => T, every: number) {
     },
     /** This page does something with it. */
     say(value: T): void {
+      mineLast = value;
       clearTimeout(calm);
       put({ value, by: "", live: false });
       if (!send) return;
@@ -96,6 +103,12 @@ export function commonOf<T>(start: () => T, every: number) {
       clearTimeout(rest);
       rest = setTimeout(settle, QUIET_MS);
       next = { value };
+      pump();
+    },
+    /** Tells it again as it is, to whoever comes now. */
+    renew(): void {
+      if (!send || busy || next) return;
+      next = { value: now.value };
       pump();
     },
     /** Another page did. `live` unless it was a while ago. */
@@ -110,16 +123,17 @@ export function commonOf<T>(start: () => T, every: number) {
     plug(to: Send<T> | null): void {
       send = to;
       [soon, rest].forEach(clearTimeout);
-      [next, later, busy, mineUntil] = [null, null, false, 0];
+      [next, later, mineUntil] = [null, null, 0];
       if (to || (!now.by && !now.live)) return;
       clearTimeout(calm);
-      put({ ...now, by: "", live: false });
+      put({ value: own ? mineLast : now.value, by: "", live: false });
     },
     /** Another session starts from nothing. */
     reset(): void {
       clearTimeout(calm);
       later = null;
-      put({ value: start(), by: "", live: false });
+      mineLast = start();
+      put({ value: mineLast, by: "", live: false });
     },
   };
   onKeepFor(common.reset);
@@ -127,6 +141,27 @@ export function commonOf<T>(start: () => T, every: number) {
 }
 
 /** The search above the tabs. */
-export const search = commonOf<Words>(() => ({ text: "", way: "online", caret: 0 }), 250);
+export const search = commonOf<Words>(() => ({ text: "", way: "online", caret: 0 }), 250, { private: true });
 /** What the player shows. */
 export const deck = commonOf<Deck>(() => ({ stacked: false, disc: recall<Deck["disc"]>("disc", "label") }), 250);
+
+/** What each of the others is when nobody has touched it. */
+const STARTS: Record<Box, string> = {
+  page: "queue", shelf: "might", group: "every", happened: "all", taste: "sound", map: "", ours: "", word: "", bot: "", filter: "all",
+};
+/** What one types: a text of one's own when one is alone again. */
+const TYPED: readonly Box[] = ["map", "word", "bot"];
+export const boxes = Object.fromEntries(
+  BOXES.map((name) => [name, commonOf<string>(() => STARTS[name], 250, { private: TYPED.includes(name) })]),
+) as Record<Box, ReturnType<typeof commonOf<string>>>;
+
+/** A choice or a text on the page that is the same for everybody. `known` are
+ *  the values there are: anybody can write anything there. */
+export function useShared<T extends string>(name: Box, known?: readonly T[]): [T, (value: T) => void] {
+  const { watch, now, say } = boxes[name];
+  const { value } = useSyncExternalStore(watch, now);
+  const set = useCallback((to: T) => {
+    if (now().value !== to) say(to);
+  }, [now, say]);
+  return [(!known || known.includes(value as T) ? value : STARTS[name]) as T, set];
+}

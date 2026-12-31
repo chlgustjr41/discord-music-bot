@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest";
 import { collection, deleteDoc, doc, serverTimestamp, setDoc, Timestamp } from "firebase/firestore";
 import { SEARCH_QUERY_MAX } from "../../frontend/src/lib/limits";
-import { LONGEST, deckToWire, searchedFromWire, searchedToWire, wordsFromWire, wordsToWire, type FoundSong } from "../../frontend/src/lib/together";
+import { BOXES, LONGEST, boxFromWire, boxToWire, deckToWire, searchedFromWire, searchedToWire, wordsFromWire, wordsToWire, type FoundSong } from "../../frontend/src/lib/together";
 import { SESSION_CODE, admin, anon, asUser, assertFails, assertSucceeds, firstSnapshot } from "./helpers";
 
 type Db = ReturnType<typeof anon>;
@@ -53,6 +53,18 @@ describe("the shared view", () => {
     ["half a queue", "player", { stacked: 0.5 }],
   ])("refuses %s", async (_what, which, over) => {
     await assertFails(setDoc(shared(anon(), which), which === "search" ? words(over) : deck(over)));
+  });
+  it.each(BOXES)("useTogether.ts: what is open or typed on the page (%s)", async (box) => {
+    await assertSucceeds(setDoc(shared(anon(), box), { ...boxToWire("x".repeat(SEARCH_QUERY_MAX + 50)), ...mark(ANON_ID) }));
+    await assertSucceeds(setDoc(shared(asUser("alice"), box), { ...boxToWire(""), ...mark("alice") }));
+    const snap = await assertSucceeds(firstSnapshot(collection(anon(), "presence", SESSION_CODE, "shared")));
+    expect(boxFromWire(snap.docs[0].data())).toBe("");
+  });
+  it.each<[string, Extra]>([
+    ["in somebody else's name", { by: "alice" }], ["that is no text", { value: 5 }], ["too long", { value: "x".repeat(SEARCH_QUERY_MAX + 1) }],
+    ["with more in it", { note: "x" }], ["with a time of its own", { at: Timestamp.fromMillis(0) }],
+  ])("refuses a page %s", async (_what, over) => {
+    await assertFails(setDoc(shared(anon(), "page"), { ...boxToWire("queue"), ...mark(ANON_ID), ...over }));
   });
   it("refuses other documents, one in place of the other, and to take them away", async () => {
     await assertFails(setDoc(shared(anon(), "notes"), words()));

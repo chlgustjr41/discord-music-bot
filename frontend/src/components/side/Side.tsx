@@ -5,6 +5,7 @@ import {
 import type { DesignProps } from "../design";
 import type { ServerState } from "../../types";
 import { useHands } from "../../hooks/useHands";
+import { usePointers } from "../../hooks/usePointers";
 import { useTogether } from "../../hooks/useTogether";
 import { typing } from "../jukebox/feel";
 import { Dialog } from "../jukebox/kit";
@@ -31,8 +32,9 @@ import { Playlist, Playlists } from "./Playlists";
 import { Queue } from "./Queue";
 import { SongMap } from "./SongMap";
 import { Taste } from "./Taste";
-import { hue, nameOf as personOf } from "./names";
-import { deck, search } from "./together";
+import { Pointers, Refused } from "./PointerView";
+import { holding } from "./pointers";
+import { boxes, deck, search } from "./together";
 import { cx, isPhone, keep, keepFor, morph, recall, remember, still, useLine } from "./tools";
 import { useMaker } from "./useMaker";
 import { recallChoices, usePage } from "./usePage";
@@ -51,6 +53,14 @@ const UNDER_MORE: Partial<Record<Page, string>> = {
   happened: "What happened", finding: "Finding new songs", settings: "Settings",
 };
 const parentOf = (page: Page): Page | null => (page.startsWith("list:") ? "playlists" : UNDER_MORE[page] ? "more" : null);
+/** What the others say may be anything. */
+const pageOf = (name: string): Page | null =>
+  TABS.some(([to]) => to === name) || Object.hasOwn(UNDER_MORE, name) || /^list:[^/]{1,200}$/.test(name) ? (name as Page) : null;
+/** The reader is in the middle of something: nothing may change under it. */
+const inHand = () => {
+  const { classList } = document.documentElement;
+  return !!menuNow() || holding() || classList.contains("sd-grabbing") || classList.contains("sd-carrying") || !!document.querySelector(".sd dialog[open]");
+};
 /** Where a page is: its tab, and how deep under it. */
 const placeOf = (page: Page) => {
   const parent = parentOf(page);
@@ -74,7 +84,8 @@ export function Side({
   serverId, sessionCode, state, people, selfId, resetting, log, onReset, onEnd, onTurn, onNearTurn,
 }: DesignProps) {
   useState(() => keepFor(sessionCode));
-  const [page, setPage] = useState<Page>("queue");
+  const [page, setPage] = useState<Page>(() => pageOf(boxes.page.now().value) ?? "queue");
+  const [led, setLed] = useState(false);
   const [spot, setSpot] = useState<Song | null>(null);
   const [folded, setFolded] = useState(() => recall("folded", false));
   const [stacked, setStacked] = useState(() => deck.now().value.stacked);
@@ -94,7 +105,9 @@ export function Side({
   /** The editor's say on being closed: true when it wants to stay. */
   const guard = useRef<(() => boolean) | null>(null);
 
-  const go: Shared["go"] = (to, { song } = {}) => {
+  /** `follow`: somebody else went there, and this page goes along. */
+  const turnTo = (to: Page, { song, follow = false }: { song?: Song; follow?: boolean }) => {
+    if (!follow && boxes.page.now().value !== to) boxes.page.say(to);
     if (to === page && !song) {
       // It is open already: glide to the start of its list.
       const behavior = still() ? "auto" : "smooth";
@@ -109,14 +122,17 @@ export function Side({
     morph(forward ? "forward" : "back", () => {
       setSpot(song ?? null);
       setPage(to);
+      setLed(follow);
       if (pane.current) pane.current.scrollTop = 0;
-      if (isPhone()) right.current?.scrollIntoView?.();
+      // Whoever looks at the player goes on looking at it, while others go about.
+      if (isPhone() && !(follow && (right.current?.getBoundingClientRect().top ?? 0) > 0)) right.current?.scrollIntoView?.();
       // The button that was pressed is gone with its page: go on from the top of the new one.
       requestAnimationFrame(() => {
         if (hadFocus && !hadFocus.isConnected) pane.current?.focus({ preventScroll: true });
       });
     });
   };
+  const go: Shared["go"] = (to, more = {}) => turnTo(to, more);
   const jb = useSession({
     serverId, sessionCode, state, resetting, log, edit: setDraft,
     go: (place, { list, song, tab } = {}) =>
@@ -136,8 +152,7 @@ export function Side({
       const { value, by } = deck.now();
       const was = shown.current;
       if (!by || (value.stacked === was.stacked && value.disc === was.disc)) return;
-      const { classList } = document.documentElement;
-      if (menuNow() || classList.contains("sd-grabbing") || classList.contains("sd-carrying")) {
+      if (inHand()) {
         timer = setTimeout(follow, 300);
         return;
       }
@@ -154,8 +169,30 @@ export function Side({
       clearTimeout(timer);
     };
   }, []);
+  // The tab that somebody else opens is opened here.
+  const follow = useRef({ page, turnTo });
+  useLayoutEffect(() => {
+    follow.current = { page, turnTo };
+  });
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const along = () => {
+      clearTimeout(timer);
+      const { value, by } = boxes.page.now();
+      const to = by ? pageOf(value) : null;
+      if (!to || to === follow.current.page) return;
+      if (inHand()) timer = setTimeout(along, 300);
+      else follow.current.turnTo(to, { follow: true });
+    };
+    const stop = boxes.page.watch(along);
+    return () => {
+      stop();
+      clearTimeout(timer);
+    };
+  }, []);
   useHands(sessionCode, selfId, together);
-  useTogether(sessionCode, selfId, together);
+  usePointers(sessionCode, selfId, together);
+  useTogether(sessionCode, selfId, together, people.some((p) => p.uid !== selfId));
   // The bot shows what it was asked for, and then the answer. It is kept, for
   // whoever comes to "Add songs" later: nobody has to ask it again.
   const asked = useRef("");
@@ -245,10 +282,10 @@ export function Side({
         setTogether(!together);
         remember("together", !together);
         jb.say(together ? "You look around on your own now. The music is still everybody's."
-          : "Shared view is on: everyone sees the same player and search, as it happens.");
+          : "Shared view is on: everyone here sees the same page, as it happens.");
       },
     },
-    stacked: stacked && !folded,
+    stacked: stacked && !folded, led,
     go, how: setHowId, people, selfId, choices,
     choose: (choice) => {
       const change = () => setChoices((was) => ({ ...was, ...choice }));
@@ -272,7 +309,7 @@ export function Side({
   }, []);
   /** What is found is on "Add songs", from its start. */
   const showFound = (mine: boolean) => {
-    // What others look for leaves the reader where they are.
+    // Whoever looks for something opens "Add songs" for everybody: see `along`.
     if (page !== "add") return mine ? go("add") : undefined;
     if (!isPhone()) {
       if (pane.current) pane.current.scrollTop = 0;
@@ -358,15 +395,9 @@ export function Side({
               <div className="top" ref={head}>
                 <nav className="tabs" aria-label="Pages" ref={tabs}>
                   {TABS.map(([to, Icon, name, small]) => (
-                    <button type="button" key={to} aria-current={to === top ? "page" : undefined} aria-label={name}
+                    <button type="button" key={to} data-spot={to} aria-current={to === top ? "page" : undefined} aria-label={name}
                       onClick={() => go(to)}>
                       <Icon aria-hidden="true" size={26} /><span className="long">{name}</span><span className="short">{small}</span>
-                      {to === "add" && top !== "add" && words.by && words.value.text.trim() && (
-                        <i className={cx("tab-who hued", words.live && "live")} style={hue(words.by)}
-                          data-tip={`${personOf(words.by, people, jb.me)} is looking for songs here`}>
-                          {personOf(words.by, people, jb.me)[0]}
-                        </i>
-                      )}
                     </button>
                   ))}
                   {line && <Line {...line} />}
@@ -409,6 +440,8 @@ export function Side({
             </div>
           </Dialog>
           <Guests />
+          <Pointers />
+          <Refused />
           <CarryView />
           <MenuHost />
           <Tips />

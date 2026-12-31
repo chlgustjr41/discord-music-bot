@@ -92,6 +92,7 @@ vi.mock("../jukebox/useOnline", () => ({
 }));
 
 import { Side } from "./Side";
+import { closeMenu } from "./menus";
 import { keepFor } from "./tools";
 
 const track = (title: string, requestedBy = "Milo"): Track =>
@@ -349,7 +350,7 @@ describe("add songs", () => {
   });
   describe("with the search above the tabs", () => {
     const field = () => screen.getByRole("searchbox", { name: /Find songs/ });
-    const type = (value: string) => act(async () => void fireEvent.change(field(), { target: { value } }));
+    const type = (value: string) => act(async () => void fireEvent.input(field(), { target: { value } }));
     const found = () => screen.queryByRole("list", { name: "Songs found online" });
     const here = (name: string) => screen.queryByRole("region", { name });
     beforeEach(() => {
@@ -671,7 +672,17 @@ describe("together", () => {
     says("70");
     await hand("pointerMove", 132, 152);
     says("40");
+    // However long it is held, the room hears it when the hand lets go.
+    await act(async () => new Promise((done) => setTimeout(done, 500)));
+    expect(server().volume).toBe(50);
     await hand("pointerUp", 132, 152);
+    await waitFor(() => expect(server().volume).toBe(40));
+    // Taken away by the browser, as when the page scrolls, it was nothing.
+    await hand("pointerDown", 132, 132);
+    await hand("pointerMove", 132, 92);
+    says("60");
+    await act(async () => void fireEvent.pointerCancel(ring, { pointerId: 1 }));
+    says("40");
     // The rim, at three o'clock.
     await hand("pointerDown", 162, 132);
     await hand("pointerUp", 162, 132);
@@ -773,19 +784,20 @@ describe("together", () => {
 
   describe("the shared view", () => {
     const SHARED = "presence/ABC123/shared";
-    const share = (what: "search" | "player", data: Data) =>
+    const POINTERS = "presence/ABC123/pointers";
+    const point = (data: Data) =>
+      act(async () => change(`${POINTERS}/u2`, { x: 0.5, y: 0.5, holds: false, moves: true, tab: "milos", at: { toMillis: () => 1e12 + ++clock }, ...data }));
+    const share = (what: string, data: Data) =>
       act(async () => change(`${SHARED}/${what}`, { by: "u2", tab: "milos", at: { toMillis: () => 1e12 + ++clock }, ...data }));
     const field = () => screen.getByRole("searchbox", { name: /^Find songs/ });
-    const type = (value: string) => act(async () => void fireEvent.change(field(), { target: { value } }));
+    const type = (value: string) => act(async () => void fireEvent.input(field(), { target: { value } }));
     const player = () => within(screen.getByRole("region", { name: "Now playing" }));
 
-    it("shows what somebody else types, and leaves the reader where they are", async () => {
+    it("shows what somebody else types", async () => {
       open();
       await share("search", { text: "night dr", way: "online", caret: 8 });
       expect(field()).toHaveValue("night dr");
       expect(document.querySelector(".find-all .flag")).toHaveTextContent("Milo is searching");
-      expect(document.querySelector(".tab-who")).toHaveTextContent("M");
-      expect(screen.getByRole("region", { name: "Up next" })).toBeInTheDocument();
       await tab("Add songs");
       expect(fake.asked).toBe("night dr");
       await share("search", { text: "night dr", way: "recent", caret: 8 });
@@ -809,6 +821,70 @@ describe("together", () => {
       expect(document.querySelector(".stacked .title .disc.small ~ .vol")).toHaveTextContent("50");
       await press(player().getByRole("button", { name: "Show the record player" }));
       await waitFor(() => expect(fake.docs.get(`${SHARED}/player`)).toMatchObject({ stacked: false, by: "u1" }));
+    });
+    it("opens the tab that somebody else opens, and tells which one is opened here", async () => {
+      open();
+      await share("page", { value: "taste" });
+      await waitFor(() => expect(screen.getByRole("region", { name: "Our taste" })).toBeInTheDocument());
+      // Going along is not going: it is not said again.
+      expect(fake.docs.get(`${SHARED}/page`)).toMatchObject({ value: "taste", by: "u2" });
+      await share("page", { value: "constructor" });
+      expect(screen.getByRole("region", { name: "Our taste" })).toBeInTheDocument();
+      await tab("Add songs");
+      await waitFor(() => expect(fake.docs.get(`${SHARED}/page`)).toMatchObject({ value: "add", by: "u1" }));
+    });
+    it("waits with the tab until a menu is closed", async () => {
+      open();
+      await act(async () => void fireEvent.contextMenu(row(/^six/)));
+      await share("page", { value: "add" });
+      await act(async () => new Promise((done) => setTimeout(done, 400)));
+      expect(screen.getByRole("region", { name: "Up next" })).toBeInTheDocument();
+      await act(async () => closeMenu());
+      await waitFor(() => expect(screen.getByRole("region", { name: "Add songs" })).toBeInTheDocument());
+    });
+    it("shows a pointer for somebody else, and tells where this one is", async () => {
+      open();
+      await point({ spot: "player/play" });
+      const pointer = () => document.querySelector(".pointer");
+      expect(pointer()).toHaveTextContent("Milo");
+      expect(pointer()).toHaveClass("moves");
+      await point({ spot: "player/play", moves: false });
+      expect(pointer()).not.toHaveClass("moves");
+      await press(player().getByRole("button", { name: "Shuffle" }));
+      await waitFor(() => expect(fake.docs.get(`${POINTERS}/u1`)).toMatchObject({ spot: "player/shuffle", holds: false }));
+      // A song goes by a number, never by its name.
+      await press(button("Play six now"));
+      await waitFor(() => expect((fake.docs.get(`${POINTERS}/u1`) as Data).spot).toMatch(/^pane\/s\.[a-z0-9]+\.\d+$/));
+      await press(button("Shared view"));
+      expect(pointer()).toBeNull();
+      expect(fake.docs.get(`${POINTERS}/u1`)).toBeUndefined();
+    });
+    it("keeps a field for the one who types in it, and says so to the others", async () => {
+      open();
+      await point({ spot: "find/search", holds: true });
+      expect(field()).toHaveAttribute("readonly");
+      await act(async () => void fireEvent.pointerDown(field()));
+      expect(screen.getByText(/is using this right now/)).toHaveTextContent("Milo");
+      expect(screen.getByText(/turn “Shared view” off/)).toBeInTheDocument();
+      await point({ spot: "find/search", holds: false });
+      expect(field()).not.toHaveAttribute("readonly");
+      await type("jazz");
+      await waitFor(() => expect(fake.docs.get(`${POINTERS}/u1`)).toMatchObject({ holds: true }));
+    });
+    it("leaves the volume to the hand that is on it", async () => {
+      open();
+      await milo({ kind: "dial", value: 80 });
+      const dial = screen.getByRole("slider", { name: "Volume" });
+      await act(async () => void fireEvent.keyDown(dial, { key: "ArrowUp" }));
+      expect(dial).toHaveAttribute("aria-valuenow", "80");
+      expect(screen.getByText(/is using this right now/)).toBeInTheDocument();
+    });
+    it("gives the reader's own words back when they go on alone", async () => {
+      open();
+      await share("search", { text: "night", way: "online", caret: 5 });
+      expect(field()).toHaveValue("night");
+      await press(button("Shared view"));
+      expect(field()).toHaveValue("");
     });
     it("lets the reader look around on their own", async () => {
       open();

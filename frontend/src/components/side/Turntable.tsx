@@ -3,6 +3,7 @@ import { angleAt, shortTurn } from "../../lib/jukebox";
 import type { Song } from "../jukebox/session";
 import type { DiscFace } from "./context";
 import { Flag } from "./Flag";
+import { refuse } from "./pointers";
 import { cx, middleOf, pictureOf } from "./tools";
 import { useDial } from "./useDial";
 import { ARM_OFF, ARM_REST, armAt, heldArm, turnedTo, type Hand } from "./usePlayer";
@@ -73,6 +74,7 @@ export function RecordPlayer({ hand }: { hand: Hand }) {
   const discAngle = (e: PointerEvent) => angleAt(e.clientX, e.clientY, ...middleOf(disc.current));
   const takeDisc = (e: PointerEvent<HTMLDivElement>) => {
     if (!seekable || e.button) return;
+    if (hand.ledBy) return refuse(e.currentTarget, hand.ledBy);
     e.preventDefault();
     e.currentTarget.setPointerCapture?.(e.pointerId);
     turning.current = { last: discAngle(e), from: hand.pos, sum: 0 };
@@ -103,6 +105,7 @@ export function RecordPlayer({ hand }: { hand: Hand }) {
   };
   const takeArm = (e: PointerEvent<SVGGElement>) => {
     if (!hand.can || !song || e.button) return;
+    if (hand.ledBy) return refuse(e.currentTarget, hand.ledBy);
     e.preventDefault();
     e.currentTarget.setPointerCapture?.(e.pointerId);
     swinging.current = { from: armAngle(e), turn, x: e.clientX, y: e.clientY, moved: false };
@@ -122,7 +125,7 @@ export function RecordPlayer({ hand }: { hand: Hand }) {
 
   return (
     <div className={cx("player", !song && "empty")}>
-      <div className="disc" ref={disc} title={seekable ? "Turn the record to go forward or back" : undefined}
+      <div className="disc" ref={disc} data-spot="record" title={seekable ? "Turn the record to go forward or back" : undefined}
         onPointerDown={takeDisc} onPointerMove={moveDisc} onPointerUp={dropDisc} onPointerCancel={dropDisc}>
         <div style={{ rotate: `${turned}deg` }}>
           <div className={cx("spin", !spins && "still")} key={url}>
@@ -145,7 +148,7 @@ export function RecordPlayer({ hand }: { hand: Hand }) {
         <circle className="pivot" cx="362" cy="52" r="15" />
         <circle className="pin" cx="362" cy="52" r="5" />
       </svg>
-      <Dial value={hand.volume} set={hand.setVolume} />
+      <Dial value={hand.volume} set={hand.setVolume} by={hand.turnedBy} />
       {hand.turnedBy && <Flag id={hand.turnedBy} />}
     </div>
   );
@@ -158,10 +161,10 @@ const dot = (degrees: number, r: number) => [
 
 /** A volume knob: turn it, press one of its dots, scroll over it, or use the
  *  arrow keys. */
-function Dial({ value, set }: { value: number; set: (value: number) => void }) {
+function Dial({ value, set, by }: { value: number; set: Hand["setVolume"]; by: string }) {
   const a = -135 + value * 2.7;
   return (
-    <div className="dial" title="Turn it, or press one of the dots" {...useDial(value, set)}>
+    <div className="dial" title="Turn it, or press one of the dots" {...useDial(value, set, { by })}>
       <svg viewBox="0 0 80 80" aria-hidden="true">
         {Array.from({ length: 11 }, (_, i) => {
           const t = -135 + i * 27;

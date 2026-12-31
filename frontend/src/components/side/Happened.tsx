@@ -12,7 +12,8 @@ import { Button, Chips, IconButton, Nothing, Picture } from "./kit";
 import { Members } from "./Members";
 import { openMenu } from "./menus";
 import { songMenu } from "./songMenus";
-import { cx, useKept, whose } from "./tools";
+import { useShared } from "./together";
+import { cx, whose } from "./tools";
 import { Who } from "./Who";
 
 type Kind = "all" | "songs" | "commands" | "notes";
@@ -30,7 +31,7 @@ export function Happened() {
   const { access, recent } = useJukebox();
   const { events, commands, problem, member, busy, forget, again } = useHappened();
   const now = useNow(30_000);
-  const [kind, setKind] = useKept<Kind>("kind", "all");
+  const [kind, setKind] = useShared<Kind>("happened", KINDS.map((k) => k.id));
   const [most, setMost] = useState(PAGE);
   const [picked, setPicked] = useState<Set<string> | null>(null);
   const [asking, setAsking] = useState<Forget | null>(null);
