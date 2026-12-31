@@ -570,7 +570,7 @@ service cloud.firestore {
         return d.kind == 'disc'
           && d.keys().hasOnly(['kind', 'tab', 'turn', 'done', 'at', 'zone',
                'x', 'y', 'to', 'from', 'title', 'artist', 'url', 'thumbnail'])
-          && d.zone in ['record', 'crate']
+          && d.zone in ['record', 'crate', 'list', 'out']
           && isWithin(d.x, -1, 1) && isWithin(d.y, -1, 1)
           && d.to is int && isWithin(d.to, 0, 5000)
           && d.from is int && isWithin(d.from, -1, 5000)
@@ -593,6 +593,73 @@ service cloud.firestore {
       allow delete: if isOwnHand();
     }
 
+    // ── The shared view ──────────────────────────────────────────────────
+    // What everybody on a session has in common while they share their view:
+    // the words in the search with where they are looked for (`search`), and
+    // what the player shows (`player`). Two documents for a whole session,
+    // which the last one to do something writes. The shapes and bounds are
+    // those of frontend/src/lib/together.ts; `by` may only name the writer.
+    match /presence/{sessionCode}/shared/{what} {
+      function isMe(by) {
+        return (request.auth != null && request.auth.uid == by)
+          || (by is string && by.matches('anon_[A-Za-z0-9_-]{8,64}'));
+      }
+      function isStamped(d) {
+        return isMe(d.by)
+          && d.tab is string && d.tab.size() >= 1 && d.tab.size() <= 16
+          && d.at == request.time;
+      }
+      function validSearch(d) {
+        return d.keys().hasOnly(['text', 'way', 'caret', 'by', 'tab', 'at'])
+          && d.text is string && d.text.size() <= 500
+          && d.way in ['online', 'similar', 'recent']
+          && d.caret is int && d.caret >= 0 && d.caret <= 500;
+      }
+      function validPlayer(d) {
+        return d.keys().hasOnly(['stacked', 'disc', 'by', 'tab', 'at'])
+          && d.stacked is bool
+          && d.disc in ['label', 'whole'];
+      }
+
+      allow read: if true;
+      allow create, update: if isStamped(request.resource.data)
+        && ((what == 'search' && validSearch(request.resource.data))
+          || (what == 'player' && validPlayer(request.resource.data)));
+    }
+
+    // ── What was searched for ────────────────────────────────────────────
+    // The words somebody looked for online, with the first songs found, for
+    // the others to see and to use again. Only what the internet search gave:
+    // songs that only the server's catalog knows stay with the bot. Free text
+    // from strangers, as in the queue. Anybody may clear old ones away.
+    match /presence/{sessionCode}/searches/{id} {
+      function isMe(by) {
+        return (request.auth != null && request.auth.uid == by)
+          || (by is string && by.matches('anon_[A-Za-z0-9_-]{8,64}'));
+      }
+      function validSong(s) {
+        return s.keys().hasOnly(['title', 'artist', 'url', 'thumbnail', 'duration'])
+          && s.title is string && s.title.size() <= 300
+          && s.artist is string && s.artist.size() <= 300
+          && s.url is string && s.url.size() >= 1 && s.url.size() <= 2048
+          && s.thumbnail is string && s.thumbnail.size() <= 2048
+          && s.duration is number && s.duration >= 0;
+      }
+      function validSearched(d) {
+        return d.keys().hasOnly(['words', 'name', 'songs', 'by', 'at'])
+          && isMe(d.by)
+          && d.at == request.time
+          && d.words is string && d.words.size() >= 1 && d.words.size() <= 500
+          && d.name is string && d.name.size() <= 100
+          && d.songs is list && d.songs.size() >= 1 && d.songs.size() <= 3
+          && validSong(d.songs[0])
+          && (d.songs.size() < 2 || validSong(d.songs[1]))
+          && (d.songs.size() < 3 || validSong(d.songs[2]));
+      }
+
+      allow read, delete: if true;
+      allow create, update: if id.size() <= 32 && validSearched(request.resource.data);
+    }
 
     // Default deny
     match /{document=**} {

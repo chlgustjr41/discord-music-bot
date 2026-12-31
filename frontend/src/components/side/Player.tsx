@@ -9,13 +9,16 @@ import type { TrackFeedback, TrackVerdict } from "../../types";
 import { useJukebox } from "../jukebox/session";
 import { useSide } from "./context";
 import { Crate } from "./Crate";
+import { Flag } from "./Flag";
 import { IconButton } from "./kit";
 import { RatingSignIn } from "./Members";
 import { menuNow, openMenu, watchMenu } from "./menus";
 import { nowMenu } from "./songMenus";
 import { PlayHere, Stack } from "./Stack";
+import { deck } from "./together";
 import { cx, useDismiss } from "./tools";
 import { Face, RecordPlayer } from "./Turntable";
+import { useDial } from "./useDial";
 import { usePlayer, type Hand } from "./usePlayer";
 import { Who } from "./Who";
 
@@ -92,7 +95,7 @@ function Progress({ hand }: { hand: Hand }) {
   const { length, pos, seekable } = hand;
   const at = Math.round(pos);
   return (
-    <div className="progress">
+    <div className="progress" style={{ "--at": `${hand.done * 100}%` } as React.CSSProperties}>
       <input type="range" min={0} max={Math.max(1, length)} value={Math.min(at, Math.max(1, length))} step={1} disabled={!seekable}
         aria-label="Place in the song" aria-valuetext={`${time(at)} of ${time(length)}`}
         style={{ "--done": `${hand.done * 100}%` } as React.CSSProperties}
@@ -102,6 +105,7 @@ function Progress({ hand }: { hand: Hand }) {
         onPointerCancel={() => hand.slide(null)} />
       <span>{time(at)}</span>
       <span>{length ? time(length) : ""}</span>
+      {hand.ledBy && <Flag id={hand.ledBy} />}
     </div>
   );
 }
@@ -136,16 +140,18 @@ function useNowMenu() {
 function ToQueue({ open, turn }: { open: boolean; turn: (to: Shape) => void }) {
   const { state } = useJukebox();
   const waiting = state.queue?.length ?? 0;
+  const { by, live } = useSyncExternalStore(deck.watch, deck.now);
   return (
     <button type="button" className={cx("btn to-queue", open && "open")} aria-expanded={open} aria-controls={open ? "stack" : undefined}
       aria-label={waiting ? `Up next, ${many(waiting, "song")}` : "Up next"} data-tip={open ? "Back to the record" : "Show the queue here"}
       onClick={() => turn({ folded: false, stacked: !open })}>
       <ListMusic aria-hidden="true" size={24} /><span>Up next</span>{waiting > 0 && <b>{waiting}</b>}
+      {by && live && <Flag id={by} />}
     </button>
   );
 }
 
-/** The volume, where the knob beside the record is not in sight. */
+/** The volume in the bar, where there is no room for a knob. */
 function Volume({ hand }: { hand: Hand }) {
   const Icon = hand.volume ? Volume2 : VolumeX;
   return (
@@ -154,7 +160,30 @@ function Volume({ hand }: { hand: Hand }) {
       <input type="range" min={0} max={100} value={hand.volume} aria-label="Volume"
         style={{ "--done": `${hand.volume}%` } as React.CSSProperties} onChange={(e) => hand.setVolume(Number(e.target.value))} />
       <b>{hand.volume}</b>
+      {hand.turnedBy && <Flag id={hand.turnedBy} />}
     </>
+  );
+}
+
+/** The ring's way round, in its own drawing: 270 degrees, open at the bottom. */
+const ROUND = "M15.96 64.04A34 34 0 1 1 64.04 64.04";
+
+/** The volume beside the small record: a ring around its number. */
+function VolumeRing({ hand }: { hand: Hand }) {
+  const { volume, setVolume, turnedBy } = hand;
+  const Icon = volume ? Volume2 : VolumeX;
+  const at = `rotate(${-135 + volume * 2.7}deg)`;
+  return (
+    <div className="vol" data-tip="Volume: scroll, or drag up and down" {...useDial(volume, setVolume, true)}>
+      <svg viewBox="0 0 80 80" aria-hidden="true">
+        <path d={ROUND} />
+        <path className="full" d={ROUND} pathLength={100} strokeDasharray={`${volume} 200`} />
+        <circle cx="40" cy="6" r="6" style={{ transform: at, transformOrigin: "40px 40px" }} />
+      </svg>
+      <b aria-hidden="true">{volume}</b>
+      <Icon aria-hidden="true" size={18} />
+      {turnedBy && <Flag id={turnedBy} />}
+    </div>
   );
 }
 
@@ -182,7 +211,7 @@ function Panel({ hand, stacked, turn }: Shaped) {
           onClick={() => turn({ folded: true, stacked })}>
           <PanelLeftClose aria-hidden="true" size={24} /><span>Hide<em> the player</em></span>
         </button>
-        {stacked ? <div className="loud"><Volume hand={hand} /></div> : (
+        {!stacked && (
           <IconButton icon={Image} tip={whole ? "Picture on the label only" : "Picture on the whole record"} on={whole}
             aria-pressed={whole} onClick={() => choose({ disc: whole ? "label" : "whole" })} />
         )}
@@ -192,7 +221,8 @@ function Panel({ hand, stacked, turn }: Shaped) {
       <div className="title">
         <Rate way="up" />
         {stacked && <SmallDisc hand={hand} show={() => turn({ folded: false, stacked: false })} />}
-        <div aria-live="polite"><Names /><AddedBy /></div>
+        <div className="what" aria-live="polite"><Names /><AddedBy /></div>
+        {stacked && <VolumeRing hand={hand} />}
         {now ? <IconButton icon={Ellipsis} tip="More for this song" onClick={(e) => menu(e.currentTarget)} /> : <span />}
       </div>
       <Progress hand={hand} />

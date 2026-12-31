@@ -11,7 +11,7 @@ import { fromWire, toWire } from "../lib/hands";
 const MOST_HANDS = 12;
 
 /** When it was written: tells a new message from one that was seen already. */
-const timeOf = (at: unknown): number => {
+export const timeOf = (at: unknown): number => {
   const stamp = at as { toMillis?: () => number } | null | undefined;
   return typeof stamp?.toMillis === "function" ? stamp.toMillis() : 0;
 };
@@ -19,10 +19,11 @@ const timeOf = (at: unknown): number => {
 /**
  * Joins this page's hand on the record player with everyone else's. All the
  * rules are in lib/hands.ts and side/live.ts; this is only the connection.
- * Where it is not allowed the page works as if it were alone.
+ * Where it is not allowed, or not wanted (`on`), the page works as if it were alone.
  */
-export function useHands(sessionCode: string, selfId: string | null): void {
+export function useHands(sessionCode: string, selfId: string | null, on: boolean): void {
   useEffect(() => {
+    if (!on) return;
     const seen = new Map<string, number>();
     let first = true;
     const stop = onSnapshot(
@@ -52,10 +53,10 @@ export function useHands(sessionCode: string, selfId: string | null): void {
       stop();
       forgetGuests();
     };
-  }, [sessionCode]);
+  }, [sessionCode, on]);
 
   useEffect(() => {
-    if (!selfId) return;
+    if (!selfId || !on) return;
     const mine = doc(db, "presence", sessionCode, "hands", selfId);
     const join = () => tellThrough((signal) =>
       signal ? setDoc(mine, { ...toWire(signal), at: serverTimestamp() }) : deleteDoc(mine));
@@ -69,5 +70,5 @@ export function useHands(sessionCode: string, selfId: string | null): void {
       window.removeEventListener("pageshow", join);
       leave();
     };
-  }, [sessionCode, selfId]);
+  }, [sessionCode, selfId, on]);
 }

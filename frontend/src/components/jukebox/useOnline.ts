@@ -19,6 +19,8 @@ const IDLE: Online = { status: "idle", results: [], playlistName: null };
 const SEARCHING: Online = { status: "searching", results: [], playlistName: null };
 /** The reader has stopped typing for this long before the bot is asked. */
 const WAIT_MS = 500;
+/** Somebody else typed the words, and asks. Should no answer come, this page does. */
+const THEIRS_MS = 3500;
 /** With no answer after this long the bot is taken to be away. */
 const GIVE_UP_MS = 15_000;
 
@@ -26,37 +28,58 @@ const GIVE_UP_MS = 15_000;
  * What a text search or a pasted link finds online. The dashboard cannot
  * search itself: it writes `searchQuery` on the server document, the bot
  * looks, and puts what it found in `searchResults`, clearing the query.
+ *
+ * The document has room for one search at a time, and shows whose words it is
+ * at. So the answer is for those, whoever asked: with `mine` false this page
+ * only listens. Words that somebody else's search pushed out are asked again.
  */
-export function useOnline(query: string): Online {
+export function useOnline(query: string, mine = true): Online {
   const { serverId, state } = useJukebox();
   const q = query.trim().slice(0, SEARCH_QUERY_MAX);
   const [answer, setAnswer] = useState<Online & { q: string }>({ ...IDLE, q: "" });
   const waiting = useRef("");
+  /** What the bot was last seen to be asked for. */
+  const last = useRef("");
+  const [again, setAgain] = useState(0);
+  const have = answer.q === q && answer.status !== "searching";
 
   useEffect(() => {
     if (!q) {
       waiting.current = "";
       return;
     }
+    if (have) return;
     const timer = setTimeout(() => {
       waiting.current = q;
       setAnswer({ ...SEARCHING, q });
       updateDoc(doc(db, "servers", serverId), { searchQuery: q, searchResults: [] })
         .then(() => bumpMemberStat(serverId, "searches"))
         .catch(() => {
-          if (waiting.current !== q) return;
-          waiting.current = "";
-          setAnswer({ status: "failed", results: [], playlistName: null, q });
+          // The database took it back, and shows the answer to something older again.
+          if (last.current === q) last.current = "";
+          if (waiting.current === q) waiting.current = "";
+          setAnswer((a) => (a.q === q ? { status: "failed", results: [], playlistName: null, q } : a));
         });
-    }, WAIT_MS);
+    }, mine ? WAIT_MS : THEIRS_MS);
     return () => clearTimeout(timer);
-  }, [q, serverId]);
+  }, [q, serverId, mine, have, again]);
 
   const { searchQuery, searchResults, searchPlaylistName } = state;
   useEffect(() => {
-    const asked = waiting.current;
     // The query still stands on the document: the bot is working on it.
-    if (!asked || searchQuery) return;
+    if (searchQuery) {
+      last.current = searchQuery;
+      return;
+    }
+    const asked = last.current || waiting.current;
+    if (!asked) return;
+    if (asked !== q) {
+      // Not again what this page has already: two readers would push out each other for ever.
+      if (!waiting.current) return;
+      waiting.current = "";
+      setTimeout(() => setAgain((n) => n + 1));
+      return;
+    }
     waiting.current = "";
     const results = searchResults ?? [];
     // The bot's answer arrives from outside of React; this is where it comes in.
@@ -64,7 +87,7 @@ export function useOnline(query: string): Online {
       q: asked, results, status: results.length ? "done" : "none",
       playlistName: results.length ? (searchPlaylistName ?? null) : null,
     });
-  }, [searchQuery, searchResults, searchPlaylistName]);
+  }, [q, searchQuery, searchResults, searchPlaylistName]);
 
   const searching = answer.status === "searching" ? answer.q : "";
   useEffect(() => {

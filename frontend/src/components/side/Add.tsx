@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { deleteDoc, doc } from "firebase/firestore";
-import { ChevronDown, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { ChevronDown, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { db } from "../../firebase";
 import { inFilter } from "../../lib/catalogTracks";
 import { ago, cap, many } from "../../lib/jukebox";
 import { PROBLEMS } from "../../lib/memberAccess";
+import { noteSearch, useSearched } from "../../hooks/useSearched";
 import { useSeen } from "../../hooks/useSuggestions";
-import { searchSongs } from "../../lib/songMap";
+import { closestTo, searchSongs } from "../../lib/songMap";
+import type { Way } from "../../lib/together";
 import type { MusicHistoryEntry } from "../../types";
 import { millisOf, useJukebox, useNow, type Song } from "../jukebox/session";
 import { useOnline, type Online } from "../jukebox/useOnline";
@@ -15,12 +17,13 @@ import { Button, Chips, IconButton, Nothing } from "./kit";
 import { Members } from "./Members";
 import { openMenu, type Line } from "./menus";
 import { Ours, SongList, type Row } from "./SongList";
-import { isTouch, still, useKept } from "./tools";
+import { isTouch, useKept } from "./tools";
+import { Who } from "./Who";
 
 /** Results of a search at a time, and songs of the long list of all. */
 const PAGE = 8;
 const LONG = 60;
-const SIMILAR = 10;
+const SIMILAR = 24;
 const MIGHT = 14;
 
 /** Add songs: what the search above the tabs finds, and without one some songs
@@ -34,32 +37,48 @@ export function Add() {
     // On a phone that would bring up the keyboard over the songs.
     if (!isTouch()) start.current();
   }, []);
-  return q ? (
-    <Found q={q} clear={() => {
-      find.set("");
-      focus();
-    }} />
-  ) : <Shelves />;
+  if (!q) return <Shelves />;
+  return (
+    <>
+      <Chips label="Where to look" value={find.way} set={find.look} options={WAYS} />
+      {find.way === "similar" ? <Similar key={q} q={q} />
+        : find.way === "recent" ? <Searched />
+          : <Found q={q} clear={() => {
+            find.set("");
+            focus();
+          }} />}
+    </>
+  );
 }
+
+const WAYS: { id: Way; text: string }[] = [
+  { id: "online", text: "Online" },
+  { id: "similar", text: "Similar songs" },
+  { id: "recent", text: "Recently searched" },
+];
+const isLink = (q: string) => /^https?:/i.test(q);
 
 const TROUBLE: Partial<Record<Online["status"], [string, string]>> = {
   timeout: ["The search took too long", "Make sure the bot is in a voice channel, then try again."],
   failed: ["The search could not be sent", "Check your connection and try again."],
 };
 
+const NONE: Online["results"] = [];
 interface Answer { q: string; online: Online }
+/** Words that stood for this long were meant so: they are kept for the others. */
+const MEANT_MS = 3000;
 
 /** One list: what the internet has, with a mark on what is already here. */
 function Found({ q, clear }: { q: string; clear: () => void }) {
   const jb = useJukebox();
-  const { songs, songAt } = jb;
+  const { find, together, selfId } = useSide();
   // Back from another tab, the answer is still here: asking again would take
   // the bot from whoever else is searching.
   const [had, setHad] = useKept<Answer | null>("found", null);
   const known = had?.q === q ? had.online : null;
-  const asked = useOnline(known ? "" : q);
+  const asked = useOnline(known ? "" : q, !find.by);
   const online = known ?? asked;
-  const link = /^https?:/i.test(q);
+  const link = isLink(q);
   // While the bot looks for the next words, the last answer stays in sight.
   const [kept, setKept] = useState<Answer | null>(known && { q, online: known });
   const looking = online.status === "searching" || online.status === "idle";
@@ -68,30 +87,25 @@ function Found({ q, clear }: { q: string; clear: () => void }) {
     setHad({ q, online });
   }
   const shown = looking && kept ? kept.online : online;
-  const [more, setMore] = useState({ q, count: PAGE, alike: false });
-  const { count, alike } = more.q === q ? more : { count: PAGE, alike: false };
-  const near = useRef<HTMLElement>(null);
-
+  const [more, setMore] = useState({ q, count: PAGE });
+  const count = more.q === q ? more.count : PAGE;
   const found = shown.results.map(jb.songOf);
-  const hits = useMemo(() => searchSongs(songs, link ? "" : q), [songs, q, link]);
-  // What this server knows of these words, and what is like it; not again
-  // what stands above already.
-  const listed = new Set(found.slice(0, count).map((s) => s.url));
-  const similar = [...hits.matches, ...hits.related.map((r) => r.index)]
-    .map(songAt).filter((s) => s.url && !listed.has(s.url)).slice(0, SIMILAR);
-  const showAlike = () => {
-    setMore({ q, count, alike: true });
-    setTimeout(() => near.current?.scrollIntoView?.({ behavior: still() ? "auto" : "smooth", block: "start" }), 40);
-  };
-  const alikeList = alike && similar.length > 0 && (
-    <section className="alike" ref={near}>
-      <h2>Similar to “{q}”</h2>
-      <SongList rows={similar.map((song) => ({ key: `near ${song.url}`, song }))} label="Similar songs" />
-    </section>
-  );
-  const alikeButton = similar.length > 0 && !alike && (
-    <Button icon={Sparkles} onClick={showAlike}>Show similar songs</Button>
-  );
+
+  // The one who looked for it leaves it under "Recently searched".
+  const keeps = together.on && !find.by && !link && online.status === "done" && selfId ? selfId : "";
+  const latest = useRef({ results: online.results, me: jb.me });
+  useEffect(() => {
+    latest.current = { results: online.results, me: jb.me };
+  });
+  const { sessionCode } = jb;
+  useEffect(() => {
+    if (!keeps) return;
+    const timer = setTimeout(() => {
+      const { results, me } = latest.current;
+      void noteSearch(sessionCode, keeps, { words: q, name: me, songs: results });
+    }, MEANT_MS);
+    return () => clearTimeout(timer);
+  }, [keeps, q, sessionCode]);
 
   if (looking && !found.length) {
     return <p className="hint big" role="status">{link ? "Reading the link…" : "Looking online…"}</p>;
@@ -101,13 +115,10 @@ function Found({ q, clear }: { q: string; clear: () => void }) {
       ? ["Nothing was found at this link", "Links from YouTube and SoundCloud work."]
       : ["No song found", "Try fewer words, a mood such as calm, or a link from YouTube."]);
     return (
-      <>
-        <Nothing title={title}>
-          <p role="status">{text}</p>
-          <div className="line-up"><Button onClick={clear}>Clear the search</Button>{alikeButton}</div>
-        </Nothing>
-        {alikeList}
-      </>
+      <Nothing title={title}>
+        <p role="status">{text}</p>
+        <div className="line-up"><Button onClick={clear}>Clear the search</Button></div>
+      </Nothing>
     );
   }
   const all = link && found.length > 1;
@@ -126,24 +137,74 @@ function Found({ q, clear }: { q: string; clear: () => void }) {
       <div className={looking ? "stale" : undefined} aria-busy={looking}>
         <SongList mark label="Songs found online" rows={visible.map((song, i) => ({ key: `${i} ${song.url}`, song }))} />
       </div>
-      {!looking && !link && (found.length > count || alikeButton) && (
+      {!looking && !link && found.length > count && (
         <div className="line-up after">
-          {found.length > count && (
-            <Button icon={ChevronDown} onClick={() => setMore({ q, count: count + PAGE, alike })}>Show more results</Button>
-          )}
-          {alikeButton}
+          <Button icon={ChevronDown} onClick={() => setMore({ q, count: count + PAGE })}>Show more results</Button>
         </div>
       )}
-      {alikeList}
     </>
   );
+}
+
+/** What this server knows of these words, and what is like it. */
+function Similar({ q }: { q: string }) {
+  const { songs, songAt, problem, tracks } = useJukebox();
+  // A link says nothing itself: the song it led to does.
+  const [had] = useKept<Answer | null>("found", null);
+  const online = had?.q === q ? had.online.results : NONE;
+  const words = !isLink(q) ? q : online[0]?.title ?? "";
+  const hits = useMemo(() => {
+    const said = searchSongs(songs, words);
+    if (said.matches.length) {
+      // "IU" is in "Titanium" too: names that begin with the words go first.
+      const begins = (i: number) => ` ${songAt(i).title} ${songAt(i).artist}`.toLowerCase().includes(` ${words.trim().toLowerCase()}`);
+      return { ...said, matches: [...said.matches.filter(begins), ...said.matches.filter((i) => !begins(i))] };
+    }
+    // The server has no such words, but maybe songs that the internet found for them.
+    const urls = new Set(online.map((s) => s.url));
+    return closestTo(songs, songs.flatMap((_, i) => (urls.has(songAt(i).url) ? [i] : [])));
+  }, [songs, songAt, words, online]);
+  const similar = [...hits.matches, ...hits.related.map((r) => r.index)].map(songAt).filter((s) => s.url).slice(0, SIMILAR);
+  return (
+    <Members what="The list of similar songs">
+      {() => similar.length ? (
+        <SongList rows={similar.map((song) => ({ key: song.url, song }))} label="Similar songs" />
+      ) : !tracks && !problem ? <p className="hint big" role="status">Loading the songs…</p>
+        : problem ? <Nothing title="The songs did not come"><p>{PROBLEMS[problem]}</p></Nothing>
+          : <Nothing title="No similar songs"><p>None of the songs your server knows is like this. Look online instead.</p></Nothing>}
+    </Members>
+  );
+}
+
+/** What was looked for in this session, by anyone, with the first songs that were found. */
+function Searched() {
+  const jb = useJukebox();
+  const { find } = useSide();
+  const now = useNow();
+  const searches = useSearched(jb.sessionCode);
+  if (!searches) return <p className="hint big" role="status">Loading…</p>;
+  if (!searches.length) {
+    return <Nothing title="Nothing yet"><p>What people here look for shows up in this list, with the songs that were found.</p></Nothing>;
+  }
+  return searches.map(({ id, words, name, at, songs }) => (
+    <section className="searched" key={id}>
+      <h3>
+        <Button icon={Search} kind="quiet" aria-label={`Look for ${words} again`} onClick={() => {
+          find.set(words);
+          find.look("online");
+        }}>{words}</Button>
+        <span><Who name={name} /> {ago(at, now)}</span>
+      </h3>
+      <SongList label={`Found for ${words}`} rows={songs.map((song) => ({ key: song.url, song: jb.songOf(song) }))} />
+    </section>
+  ));
 }
 
 type Shelf = "might" | "top" | "recent" | "all";
 const SHELVES: { id: Shelf; text: string }[] = [
   { id: "might", text: "You might like" },
-  { id: "top", text: "Most played" },
   { id: "recent", text: "Played recently" },
+  { id: "top", text: "Most played" },
   { id: "all", text: "All songs" },
 ];
 

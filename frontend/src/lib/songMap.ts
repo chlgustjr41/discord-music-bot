@@ -99,7 +99,11 @@ const MAX_RELATED = 60;
 /** The songs a search finds, and the ones closest to those. */
 export function searchSongs(songs: MapSong[], search: string): Lit {
   if (!search.trim()) return { matches: [], related: [] };
-  const matches = songs.flatMap((song, i) => (matchesSearch(song.track, search) ? [i] : []));
+  return closestTo(songs, songs.flatMap((song, i) => (matchesSearch(song.track, search) ? [i] : [])));
+}
+
+/** These songs, and the ones closest to them. */
+export function closestTo(songs: MapSong[], matches: number[]): Lit {
   const found = new Set(matches);
   const best = new Map<number, { because: number; similarity: number }>();
   for (const from of matches) {

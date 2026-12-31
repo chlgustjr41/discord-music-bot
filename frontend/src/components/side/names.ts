@@ -1,6 +1,10 @@
+import type { CSSProperties } from "react";
 import { ANONYMOUS_NAME } from "../../lib/identity";
-import type { Participant } from "../../lib/presence";
+import { hueOf, type Participant } from "../../lib/presence";
 import { isMe } from "./tools";
+
+/** A person's own colour, for whatever has the class `hued`: the same for every reader. */
+export const hue = (id: string) => ({ "--hue": hueOf(id) }) as CSSProperties;
 
 /** The person behind a hand on the player, as this reader sees them. */
 export function nameOf(id: string, people: Participant[], me: string): string {

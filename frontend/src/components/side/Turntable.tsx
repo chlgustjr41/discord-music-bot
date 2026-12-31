@@ -1,8 +1,10 @@
-import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
-import { DIAL_KEYS, angleAt, dialTurned, shortTurn } from "../../lib/jukebox";
+import { useId, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { angleAt, shortTurn } from "../../lib/jukebox";
 import type { Song } from "../jukebox/session";
 import type { DiscFace } from "./context";
-import { cx, pictureOf } from "./tools";
+import { Flag } from "./Flag";
+import { cx, middleOf, pictureOf } from "./tools";
+import { useDial } from "./useDial";
 import { ARM_OFF, ARM_REST, armAt, heldArm, turnedTo, type Hand } from "./usePlayer";
 
 const GROOVES = [143, 136, 130, 123, 117, 110, 103, 97, 90, 84];
@@ -50,11 +52,6 @@ export function Face({ song, face, calm }: {
     </svg>
   );
 }
-
-const middleOf = (el: Element | null) => {
-  const b = el?.getBoundingClientRect();
-  return b ? [b.left + b.width / 2, b.top + b.height / 2] as const : [0, 0] as const;
-};
 
 /**
  * A record with the song's own picture on it, and an arm that follows the
@@ -149,6 +146,7 @@ export function RecordPlayer({ hand }: { hand: Hand }) {
         <circle className="pin" cx="362" cy="52" r="5" />
       </svg>
       <Dial value={hand.volume} set={hand.setVolume} />
+      {hand.turnedBy && <Flag id={hand.turnedBy} />}
     </div>
   );
 }
@@ -161,58 +159,9 @@ const dot = (degrees: number, r: number) => [
 /** A volume knob: turn it, press one of its dots, scroll over it, or use the
  *  arrow keys. */
 function Dial({ value, set }: { value: number; set: (value: number) => void }) {
-  const el = useRef<HTMLDivElement>(null);
-  const grab = useRef<{ last: number; v: number; x: number; y: number; moved: boolean } | null>(null);
-  const live = useRef({ value, set });
-  useEffect(() => {
-    live.current = { value, set };
-  });
-  useEffect(() => {
-    const dial = el.current;
-    if (!dial) return;
-    // Not a React handler: the wheel must be stopped from scrolling the page.
-    const wheel = (e: WheelEvent) => {
-      e.preventDefault();
-      live.current.set(live.current.value + (e.deltaY < 0 ? 4 : -4));
-    };
-    dial.addEventListener("wheel", wheel, { passive: false });
-    return () => dial.removeEventListener("wheel", wheel);
-  }, []);
-  const angle = (e: PointerEvent) => angleAt(e.clientX, e.clientY, ...middleOf(el.current));
-  const down = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button) return;
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    grab.current = { last: angle(e), v: value, x: e.clientX, y: e.clientY, moved: false };
-  };
-  const move = (e: PointerEvent<HTMLDivElement>) => {
-    const g = grab.current;
-    if (!g) return;
-    if (!g.moved && Math.hypot(e.clientX - g.x, e.clientY - g.y) < 4) return;
-    g.moved = true;
-    const at = angle(e);
-    g.v = dialTurned(g.v, shortTurn(at - g.last));
-    g.last = at;
-    set(g.v);
-  };
-  const up = (e: PointerEvent<HTMLDivElement>) => {
-    const g = grab.current;
-    grab.current = null;
-    if (!g || g.moved || e.type !== "pointerup") return;
-    // A press on a dot: the eleven of them are ten apart.
-    const at = Math.max(-135, Math.min(135, shortTurn(angle(e) + 90)));
-    set(Math.round((at + 135) / 27) * 10);
-  };
-  const keys = (e: KeyboardEvent<HTMLDivElement>) => {
-    const step = DIAL_KEYS[e.key];
-    if (!step) return;
-    e.preventDefault();
-    set(value + step);
-  };
   const a = -135 + value * 2.7;
   return (
-    <div className="dial" ref={el} role="slider" tabIndex={0} aria-label="Volume" aria-valuemin={0} aria-valuemax={100}
-      aria-valuenow={value} title="Turn it, or press one of the dots"
-      onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onKeyDown={keys}>
+    <div className="dial" title="Turn it, or press one of the dots" {...useDial(value, set)}>
       <svg viewBox="0 0 80 80" aria-hidden="true">
         {Array.from({ length: 11 }, (_, i) => {
           const t = -135 + i * 27;

@@ -269,7 +269,7 @@ describe("the record", () => {
       expect(record()).toBeNull();
       expect(screen.getByRole("region", { name: "Add songs" })).toBeInTheDocument();
       for (const name of ["Pause", "Next song", "Shuffle", "Repeat"]) expect(button(name, player())).toBeInTheDocument();
-      expect(player().getByRole("slider", { name: "Volume" })).toHaveValue("50");
+      expect(player().getByRole("slider", { name: "Volume" })).toHaveAttribute("aria-valuenow", "50");
       expect(player().getByRole("slider", { name: "Place in the song" })).toBeInTheDocument();
       await tab("Playlists");
       expect(stack()).toBeInTheDocument();
@@ -649,6 +649,39 @@ describe("together", () => {
     await milo(null);
     expect(dial).toHaveAttribute("aria-valuenow", "50");
   });
+  it("pulls the small volume from its number, and turns it by its rim", async () => {
+    open();
+    await press(button("Up next, 3 songs"));
+    const ring = screen.getByRole("slider", { name: "Volume" });
+    expect(ring).toHaveClass("vol");
+    ring.getBoundingClientRect = () => new DOMRect(100, 100, 64, 64);
+    Object.defineProperty(ring, "offsetWidth", { value: 64 });
+    const hand = (kind: "pointerDown" | "pointerMove" | "pointerUp", clientX: number, clientY: number) =>
+      act(async () => void fireEvent[kind](ring, { button: 0, pointerId: 1, clientX, clientY }));
+    const says = (value: string) => {
+      expect(ring).toHaveAttribute("aria-valuenow", value);
+      expect(ring).toHaveTextContent(value);
+    };
+    // A press on the number changes nothing.
+    await hand("pointerDown", 132, 132);
+    await hand("pointerUp", 132, 132);
+    says("50");
+    await hand("pointerDown", 132, 132);
+    await hand("pointerMove", 132, 92);
+    says("70");
+    await hand("pointerMove", 132, 152);
+    says("40");
+    await hand("pointerUp", 132, 152);
+    // The rim, at three o'clock.
+    await hand("pointerDown", 162, 132);
+    await hand("pointerUp", 162, 132);
+    says("80");
+    await act(async () => void fireEvent.wheel(ring, { deltaY: 100 }));
+    says("76");
+    await act(async () => void fireEvent.keyDown(ring, { key: "ArrowUp" }));
+    says("81");
+    await waitFor(() => expect(server().volume).toBe(81));
+  });
   it("rolls the queue out for a record in somebody else's hand, with the place it is held over", async () => {
     open();
     expect(document.querySelector(".crate")).toBeNull();
@@ -692,16 +725,113 @@ describe("together", () => {
     open();
     await lift(row(/^six/));
     expect(document.querySelector(".crate")).toBeNull();
-    expect(fake.docs.get(`${HANDS}/u1`)).toBeUndefined();
+    await waitFor(() => expect(fake.docs.get(`${HANDS}/u1`)).toMatchObject({ kind: "disc", zone: "out", title: "six", from: 2 }));
     await over(490, 340);
     expect(document.querySelector(".crate")).toBeInTheDocument();
     // Its own record is in the hand, not in the line.
     expect(spines()).toBe(2);
     await waitFor(() => expect(fake.docs.get(`${HANDS}/u1`)).toMatchObject({ kind: "disc", zone: "record", title: "six", from: 2, done: false }));
-    await over(600, 340);
+    // Over nothing it is still in the hand, and missed in the queue.
+    await over(550, 340);
+    await waitFor(() => expect(fake.docs.get(`${HANDS}/u1`)).toMatchObject({ zone: "out", from: 2 }));
+    // Let go there, nothing has happened.
+    await over(700, 340);
+    await letGo(700, 340);
     await waitFor(() => expect(fake.docs.get(`${HANDS}/u1`)).toBeUndefined());
-    await letGo(600, 340);
     expect(queue()).toBe("one two six");
+  });
+  it("shows a song in somebody else's hand at its place in the queue", async () => {
+    open();
+    const names = () => within(screen.getByRole("region", { name: "Up next" })).getAllByRole("listitem").map((li) => li.querySelector("b")?.textContent);
+    const theirs = () => document.querySelector(".song.theirs");
+    const one = { from: 0, title: "one", url: track("one").url, zone: "list" };
+    await milo(held({ ...one, to: 2 }));
+    expect(names()).toEqual(["two", "six", "one"]);
+    expect(theirs()).toHaveTextContent("Milo");
+    expect(queue()).toBe("one two six");
+    // Out of the list it is missed where it was; over the player it is a record.
+    await milo(held({ ...one, zone: "out" }));
+    expect(names()).toEqual(["one", "two", "six"]);
+    expect(theirs()).toHaveClass("away");
+    expect(document.querySelector(".carried")).toBeNull();
+    await milo(held({ ...one, zone: "record" }));
+    expect(document.querySelector(".carried.guest")).toBeInTheDocument();
+    await milo(null);
+    expect(theirs()).toBeNull();
+    // Let go at another place it stays there until the queue has it so.
+    await milo(held({ ...one, to: 1 }), true);
+    expect(names()).toEqual(["two", "one", "six"]);
+    await act(async () => change(SERVER, { ...fake.docs.get(SERVER), queue: ["two", "one", "six"].map((t) => track(t)) }));
+    expect(names()).toEqual(["two", "one", "six"]);
+  });
+  it("tells the others that a song is played", async () => {
+    open();
+    await act(async () => void fireEvent.click(button("Play six now")));
+    await waitFor(() => expect(fake.docs.get(`${HANDS}/u1`)).toMatchObject({ kind: "disc", zone: "record", title: "six", from: 2, done: true }));
+    await waitFor(() => expect(queue()).toBe("six one two"));
+  });
+
+  describe("the shared view", () => {
+    const SHARED = "presence/ABC123/shared";
+    const share = (what: "search" | "player", data: Data) =>
+      act(async () => change(`${SHARED}/${what}`, { by: "u2", tab: "milos", at: { toMillis: () => 1e12 + ++clock }, ...data }));
+    const field = () => screen.getByRole("searchbox", { name: /^Find songs/ });
+    const type = (value: string) => act(async () => void fireEvent.change(field(), { target: { value } }));
+    const player = () => within(screen.getByRole("region", { name: "Now playing" }));
+
+    it("shows what somebody else types, and leaves the reader where they are", async () => {
+      open();
+      await share("search", { text: "night dr", way: "online", caret: 8 });
+      expect(field()).toHaveValue("night dr");
+      expect(document.querySelector(".find-all .flag")).toHaveTextContent("Milo is searching");
+      expect(document.querySelector(".tab-who")).toHaveTextContent("M");
+      expect(screen.getByRole("region", { name: "Up next" })).toBeInTheDocument();
+      await tab("Add songs");
+      expect(fake.asked).toBe("night dr");
+      await share("search", { text: "night dr", way: "recent", caret: 8 });
+      expect(button("Recently searched")).toHaveAttribute("aria-pressed", "true");
+      await share("search", { text: "", way: "online", caret: 0 });
+      expect(button("You might like")).toBeInTheDocument();
+    });
+    it("tells the others what is typed here", async () => {
+      open();
+      await type("jazz");
+      expect(screen.getByRole("region", { name: "Add songs" })).toBeInTheDocument();
+      await waitFor(() => expect(fake.docs.get(`${SHARED}/search`)).toMatchObject({ text: "jazz", way: "online", by: "u1" }));
+      await press(button("Similar songs"));
+      await waitFor(() => expect(fake.docs.get(`${SHARED}/search`)).toMatchObject({ text: "jazz", way: "similar" }));
+    });
+    it("pulls the queue up in everybody's player", async () => {
+      open();
+      await share("player", { stacked: true, disc: "label" });
+      await waitFor(() => expect(document.querySelector(".left .stack")).toBeInTheDocument());
+      // The volume is in one row with the small record and the song's menu.
+      expect(document.querySelector(".stacked .title .disc.small ~ .vol")).toHaveTextContent("50");
+      await press(player().getByRole("button", { name: "Show the record player" }));
+      await waitFor(() => expect(fake.docs.get(`${SHARED}/player`)).toMatchObject({ stacked: false, by: "u1" }));
+    });
+    it("lets the reader look around on their own", async () => {
+      open();
+      await press(button("Shared view"));
+      expect(button("Shared view")).toHaveAttribute("aria-pressed", "false");
+      await share("search", { text: "night", way: "online", caret: 5 });
+      await share("player", { stacked: true, disc: "label" });
+      await milo(held());
+      expect(field()).toHaveValue("");
+      expect(document.querySelector(".stack, .carried, .crate")).toBeNull();
+      await type("mine");
+      expect(fake.docs.get(`${SHARED}/search`)).toMatchObject({ text: "night" });
+    });
+    it("lists what was looked for, with the songs", async () => {
+      change("presence/ABC123/searches/x", { words: "city pop", name: "Milo", by: "u2", at: { toMillis: () => Date.now() - 60_000 }, songs: [track("plastic")] });
+      open();
+      await type("jazz");
+      await press(button("Recently searched"));
+      expect(screen.getByRole("list", { name: "Found for city pop" })).toHaveTextContent("plastic");
+      await press(button("Look for city pop again"));
+      expect(field()).toHaveValue("city pop");
+      expect(button("Online")).toHaveAttribute("aria-pressed", "true");
+    });
   });
   it("stores a song of the queue at another place", async () => {
     open();

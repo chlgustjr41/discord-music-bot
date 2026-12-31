@@ -38,14 +38,15 @@ export const HEARTBEAT_MS = 15_000;
 
 /** Stable hue per uid: a person keeps their colour across reloads and looks
  *  the same to everyone, because it is derived rather than assigned. */
-export function colorForUid(uid: string): string {
+export function hueOf(uid: string): number {
   let hash = 0;
   for (let i = 0; i < uid.length; i++) {
     hash = (hash << 5) - hash + uid.charCodeAt(i);
     hash |= 0;
   }
-  return `hsl(${Math.abs(hash) % 360}, 70%, 60%)`;
+  return Math.abs(hash) % 360;
 }
+export const colorForUid = (uid: string): string => `hsl(${hueOf(uid)}, 70%, 60%)`;
 
 /**
  * Who is still here — including you. Liveness is a fact about a row, not about

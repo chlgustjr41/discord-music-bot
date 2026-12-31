@@ -17,9 +17,11 @@ export interface Disc {
   keeps: boolean;
   guest: DiscGuest | null;
 }
+/** In somebody else's hand it is shown only over the player: see `isDisc`. */
+const zoneOf = (zone: DiscGuest["signal"]["zone"]): Zone => (zone === "list" ? "out" : zone);
 export const discOf = (of: Held | DiscGuest): Disc =>
   "signal" in of
-    ? { ...of.signal, id: moveOf(of), from: () => (of.signal.kind === "disc" ? of.signal.from : -1), filed: of.filed, keeps: true, guest: of }
+    ? { ...of.signal, id: moveOf(of), zone: zoneOf(of.signal.zone), from: () => of.signal.from, filed: of.filed, keeps: true, guest: of }
     : {
         id: String(of.id), song: of.what.song, zone: of.zone, to: of.to, done: of.done, filed: of.filed, keeps: of.what.keeps, guest: null,
         from: (keys) => (of.what.key === undefined ? -1 : keys.indexOf(of.what.key)),
