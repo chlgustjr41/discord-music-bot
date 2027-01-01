@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { collection, deleteDoc, doc, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc } from "firebase/firestore";
-import { forgetPointers, hearPointer, leaveGone, point, pointThrough, stir } from "../components/side/pointers";
-import { findSpot, placeOf, stays } from "../components/side/spots";
+import { forgetPointers, hearPointer, leaveGone, point, pointThrough, presses, stir } from "../components/side/pointers";
+import { findAgain, placeOf } from "../components/side/spots";
 import { db } from "../firebase";
 import { GONE_MS, fromWire, toWire } from "../lib/pointers";
 import { timeOf } from "./useHands";
@@ -59,15 +59,21 @@ export function usePointers(sessionCode: string, selfId: string | null, on: bool
       if (spot) point(spot, (what as Element).closest("button, a, input, [data-key]"));
     };
     const grip = (e: Event) => e.target instanceof Element && !!e.target.closest(GRIPS);
+    /** How many presses there were when the button went down. */
+    let before: number | null = null;
     const press = (e: MouseEvent) => {
-      // A grip was told of when it was taken; a click by key has no such moment.
-      if (!e.detail || !grip(e)) pointAt(e.target);
+      // A grip and a dragged song were told of when they were taken: to let go
+      // is no other press. A click by key has no such moment.
+      const told = !!e.detail && before !== null && before !== presses();
+      before = null;
+      if (!told) pointAt(e.target);
     };
     const grab = (e: PointerEvent) => {
+      before = presses();
       if (!e.button && grip(e)) pointAt(e.target);
     };
     // Somebody may have turned the page, and what was pressed went with it.
-    const look = setInterval(() => leaveGone((spot, el) => (!!el && stays(el, spot)) || !!findSpot(spot, true)), LOOK_MS);
+    const look = setInterval(() => leaveGone((spot, el, group) => !!findAgain(spot, el, group, true)), LOOK_MS);
     window.addEventListener("click", press, true);
     window.addEventListener("pointerdown", grab, true);
     for (const what of ["pointermove", "wheel", "touchmove"]) window.addEventListener(what, stir, { passive: true, capture: true });

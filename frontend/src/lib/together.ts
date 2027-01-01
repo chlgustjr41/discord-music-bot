@@ -45,8 +45,9 @@ export function wordsFromWire(data: Data | undefined): Words | null {
   };
 }
 export const deckToWire = ({ folded, stacked, disc }: Deck): Data => ({ folded, stacked, disc });
-export const deckFromWire = (data: Data | undefined): Deck | null =>
-  typeof data?.stacked === "boolean" ? { folded: data.folded === true, stacked: data.stacked, disc: data.disc === "whole" ? "whole" : "label" } : null;
+/** `folded`: how it is here. A page from before there was this says nothing of it. */
+export const deckFromWire = (data: Data | undefined, folded = false): Deck | null =>
+  typeof data?.stacked === "boolean" ? { folded: typeof data.folded === "boolean" ? data.folded : folded, stacked: data.stacked, disc: data.disc === "whole" ? "whole" : "label" } : null;
 
 // ── the tab, and what is typed and chosen on it ───────────────────────
 

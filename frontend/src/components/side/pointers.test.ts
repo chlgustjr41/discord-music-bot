@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AGAIN_MS, FREE_MS, GONE_MS, REST_MS, SEND_MS, fromWire, toWire, type Pointer } from "../../lib/pointers";
+import { AGAIN_MS, FREE_MS, GONE_MS, NAME_MS, REST_MS, SEND_MS, fromWire, toWire, type Pointer } from "../../lib/pointers";
 import { forgetPointers, hearPointer, hold, holderOf, holding, leaveGone, letGo, point, pointThrough, pointersNow, stir } from "./pointers";
 
 const theirs = (over: Partial<Pointer> = {}): Pointer => ({ spot: "find/search", n: 1, holds: true, moves: false, tab: "other", ...over });
@@ -123,6 +123,17 @@ describe("what it hears of the others", () => {
     await wait(GONE_MS + 1);
     expect(holderOf("search")).toBe("");
     expect(pointersNow().get("a")).toMatchObject({ spot: "find/search", holds: false });
+  });
+  it("knows for a while that who did something is here", async () => {
+    hearPointer("a", theirs({ holds: false, moves: true }));
+    hearPointer("a", theirs({ holds: false }));
+    await wait(NAME_MS - 1);
+    expect(pointersNow().get("a")).toMatchObject({ fresh: true, moves: false });
+    await wait(2);
+    expect(pointersNow().get("a")).toMatchObject({ fresh: false });
+    // What was there before this page says nothing of it.
+    hearPointer("c", theirs(), true);
+    expect(pointersNow().get("c")?.fresh).toBeFalsy();
   });
   it("takes what was there before it for a place, and not for a hold", () => {
     hearPointer("a", theirs(), true);

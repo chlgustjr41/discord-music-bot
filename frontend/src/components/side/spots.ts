@@ -1,4 +1,5 @@
 import { hash } from "../../lib/jukebox";
+import { groupOf } from "./pointers";
 import { boxes, search } from "./together";
 
 /**
@@ -82,6 +83,8 @@ export function placeOf(target: Element): string | null {
   return pane ? `${part}/${screenOf(pane, !!el.closest("li"))}/${nameOf(el)}` : `${part}/${nameOf(el)}`;
 }
 
+/** A name that is only a place: see `countOf`. */
+const COUNTED = /\/[ln]\.\d+\.\d+(\.\d+)?$/;
 const drawn = (el: Element) => el.getClientRects().length > 0;
 const isScreen = (pane: Element, screen: string) => screen === screenOf(pane, false) || screen === screenOf(pane, true);
 /** What was found for a name is still that. Its words may have changed, as
@@ -91,7 +94,21 @@ export function stays(el: Element, spot: string): boolean {
   const [part, screen] = spot.split("/");
   const pane = el.closest(".pane");
   if (part === "pane" && (!pane || !isScreen(pane, screen))) return false;
-  return !/\/[ln]\.\d+\.\d+(\.\d+)?$/.test(spot) || placeOf(el) === spot;
+  return !COUNTED.test(spot) || placeOf(el) === spot;
+}
+/**
+ * The thing of this name, where it was found before as `el` in `group`. A place
+ * in a list says nothing of the song there: when the list is made anew, the same
+ * place has another one. So with its song a thing is gone, and null. `hidden` as
+ * in `findSpot`.
+ */
+export function findAgain(spot: string, el: Element | null, group: Element | null, hidden = false): Element | null {
+  if (el && stays(el, spot) && (hidden || drawn(el))) return el;
+  const next = findSpot(spot, hidden);
+  if (!next || !COUNTED.test(spot)) return next;
+  // It is on the page still, but at another place.
+  if (!group && el?.isConnected && placeOf(el) !== spot) return null;
+  return group && groupOf(next) !== group ? null : next;
 }
 /** The same thing on this page, or its song; null when it is not here.
  *  `hidden`: also where it is not drawn. */

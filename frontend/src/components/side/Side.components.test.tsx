@@ -889,9 +889,10 @@ describe("together", () => {
         change(`${POINTERS}/u9`, { spot: "player/play", n: 1, holds: false, tab: "new", at: { toMillis: () => 1e12 + ++clock }, ...data }));
       await stranger({ moves: true });
       expect(document.querySelector(".pointer b")).toHaveTextContent("Someone");
-      // At rest, and still unknown: that is a page that was closed.
+      // At rest they are still there, in grey, until the name comes.
       await stranger({ moves: false });
-      expect(document.querySelector(".pointer")).toBeNull();
+      expect(document.querySelector(".pointer b")).toHaveTextContent("Someone");
+      expect(document.querySelector(".pointer")).toHaveClass("rests");
     });
     it("lets nobody stay at what the page that was open had", async () => {
       open();
@@ -921,7 +922,27 @@ describe("together", () => {
         fireEvent.pointerMove(window, { buttons: 1, pointerType: "mouse", clientX: 10, clientY: 40 });
       });
       await waitFor(() => expect(fake.docs.get(`${POINTERS}/u1`)).toMatchObject({ spot }));
+      // To let go is no other press, though the browser makes a click of it.
+      const { n } = fake.docs.get(`${POINTERS}/u1`) as Data;
       await act(async () => void fireEvent.pointerCancel(window));
+      await act(async () => void fireEvent.click(taken, { detail: 1 }));
+      await act(async () => new Promise((done) => setTimeout(done, 400)));
+      expect(fake.docs.get(`${POINTERS}/u1`)).toMatchObject({ spot, n });
+      // The next one is.
+      await act(async () => {
+        fireEvent.pointerDown(taken, { button: 0, pointerType: "mouse", clientX: 10, clientY: 10 });
+        fireEvent.pointerUp(window, { button: 0, pointerType: "mouse", clientX: 10, clientY: 10 });
+        fireEvent.click(taken, { detail: 1 });
+      });
+      await waitFor(() => expect(fake.docs.get(`${POINTERS}/u1`)).toMatchObject({ spot, n: (n as number) + 1 }));
+    });
+    it("leaves a hidden player hidden when an older page changes it", async () => {
+      open();
+      await share("player", { folded: true, stacked: false, disc: "label" });
+      await waitFor(() => expect(button("Show the player")).toBeInTheDocument());
+      await share("player", { stacked: true, disc: "label" });
+      await act(async () => new Promise((done) => setTimeout(done, 400)));
+      expect(button("Show the player")).toBeInTheDocument();
     });
     it("hides the player for everybody, and shows it again", async () => {
       open();
@@ -938,8 +959,9 @@ describe("together", () => {
       for (const el of player().getAllByRole("button")) {
         if (el.closest(".rate, .crate")) continue;
         expect(el.textContent?.replace(/\d+/g, "")).toBe("");
-        expect(el).toHaveAttribute("aria-label");
-        expect(el).toHaveAttribute("data-tip");
+        expect(el.querySelector("svg, img")).toBeInTheDocument();
+        expect(el.getAttribute("aria-label")?.trim()).toBeTruthy();
+        expect(el.getAttribute("data-tip")?.trim()).toBeTruthy();
       }
     });
     it("keeps a field for the one who types in it, and says so to the others", async () => {

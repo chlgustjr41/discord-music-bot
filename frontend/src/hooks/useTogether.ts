@@ -23,7 +23,7 @@ function hear(what: string, data: Data, selfId: string, live: boolean): void {
     // The page was loaded again: these are the reader's own words.
     if (words) search.hear(words, !live && by === selfId ? "" : by, live);
   } else if (what === "player") {
-    const shape = deckFromWire(data);
+    const shape = deckFromWire(data, deck.now().value.folded);
     if (shape) deck.hear(shape, by, live);
   } else if (isBox(what)) {
     const value = boxFromWire(data);

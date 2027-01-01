@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import {
-  AGAIN_MS, FREE_MS, GONE_MS, PRESSES, REST_MS, SEND_MS, type Pointer,
+  AGAIN_MS, FREE_MS, GONE_MS, NAME_MS, PRESSES, REST_MS, SEND_MS, type Pointer,
 } from "../../lib/pointers";
 import { tab } from "./live";
 
@@ -19,8 +19,9 @@ let mine: Pointer = { spot: "", n: 0, holds: false, moves: false, tab };
 let told = "";
 /** The others show this page's pointer somewhere. */
 let shown = false;
-/** What was pressed, where it is known. */
+/** What was pressed, where it is known, and the song it belongs to. */
 let pressed: Element | null = null;
+let group: Element | null = null;
 let last = 0;
 let busy = false;
 let soon: ReturnType<typeof setTimeout> | undefined;
@@ -56,17 +57,21 @@ const say = (change: Partial<Pointer>) => {
   pump();
 };
 
+/** What a thing stands and goes with: the song, or the search, it belongs to. */
+export const groupOf = (el: Element | null) => el?.closest("li, .searched") ?? null;
 /** The reader pressed something. */
 export function point(spot: string, el: Element | null = null): void {
-  pressed = el;
+  [pressed, group] = [el, groupOf(el)];
   // Elsewhere, what they held is free.
   if (spot !== mine.spot) letGo();
   say({ spot, n: (mine.n + 1) % PRESSES });
 }
+/** Another number after each press. */
+export const presses = () => mine.n;
 /** What they pressed is gone from the page, with the screen it was on: then
  *  they are nowhere, until they press something again. `there` looks for it. */
-export function leaveGone(there: (spot: string, el: Element | null) => boolean): void {
-  if (mine.spot && !mine.holds && !there(mine.spot, pressed)) say({ spot: "" });
+export function leaveGone(there: (spot: string, el: Element | null, group: Element | null) => boolean): void {
+  if (mine.spot && !mine.holds && !there(mine.spot, pressed, group)) say({ spot: "" });
 }
 /** They do something: move the mouse, type, scroll. */
 export function stir(): void {
@@ -76,7 +81,7 @@ export function stir(): void {
 }
 /** They type here: the others wait until they stop. */
 export function hold(spot: string): void {
-  if (mine.spot !== spot) pressed = null;
+  if (mine.spot !== spot) [pressed, group] = [null, null];
   clearTimeout(free);
   free = setTimeout(letGo, FREE_MS);
   say(mine.spot === spot ? { holds: true } : { spot, n: (mine.n + 1) % PRESSES, holds: true });
@@ -98,10 +103,19 @@ export function pointThrough(to: Send | null, id = ""): void {
 
 // ── what it hears of the others ────────────────────────────────────────
 
-export type Others = ReadonlyMap<string, Pointer>;
+/** `fresh`: they did something a moment ago, so they are here, whether or not
+ *  their name has come. */
+export type Other = Pointer & { fresh?: boolean };
+export type Others = ReadonlyMap<string, Other>;
 let others: Others = new Map();
 const watchers = new Set<() => void>();
 const lost = new Map<string, ReturnType<typeof setTimeout>>();
+const aging = new Map<string, ReturnType<typeof setTimeout>>();
+/** Changes what is known of one of them, if they are there still. */
+const mark = (id: string, change: Partial<Other>) => {
+  const was = others.get(id);
+  if (was) put(new Map(others).set(id, { ...was, ...change }));
+};
 const put = (to: Others) => {
   others = to;
   watchers.forEach((tell) => tell());
@@ -115,23 +129,24 @@ export const pointersNow = () => others;
 /** What a page says; null when it is gone. `old`: from before this page was there. */
 export function hearPointer(id: string, pointer: Pointer | null, old = false): void {
   clearTimeout(lost.get(id));
+  clearTimeout(aging.get(id));
   // The reader's own other page is no company.
   if (id === selfId || pointer?.tab === tab) return;
   const next = new Map(others);
-  if (pointer?.spot) next.set(id, old ? { ...pointer, holds: false, moves: false } : pointer);
+  if (pointer?.spot) next.set(id, old ? { ...pointer, holds: false, moves: false } : { ...pointer, fresh: true });
   else if (!next.delete(id)) return;
   if (pointer && !old && (pointer.holds || pointer.moves)) {
     // A page that was closed does not say that it let go.
-    lost.set(id, setTimeout(() => {
-      const was = others.get(id);
-      if (was) put(new Map(others).set(id, { ...was, holds: false, moves: false }));
-    }, pointer.holds ? GONE_MS : 60_000));
+    lost.set(id, setTimeout(() => mark(id, { holds: false, moves: false }), pointer.holds ? GONE_MS : 60_000));
   }
+  if (pointer && !old) aging.set(id, setTimeout(() => mark(id, { fresh: false }), NAME_MS));
   put(next);
 }
 export function forgetPointers(): void {
-  lost.forEach(clearTimeout);
-  lost.clear();
+  for (const timers of [lost, aging]) {
+    timers.forEach(clearTimeout);
+    timers.clear();
+  }
   if (others.size) put(new Map());
 }
 

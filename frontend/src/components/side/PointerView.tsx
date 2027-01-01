@@ -3,8 +3,8 @@ import { useJukebox } from "../jukebox/session";
 import { useSide } from "./context";
 import { guestsNow, watchGuests } from "./live";
 import { hue, nameOf } from "./names";
-import { forgetRefusal, pointersNow, refusalNow, watchPointers, watchRefusal } from "./pointers";
-import { findSpot, stays } from "./spots";
+import { forgetRefusal, groupOf, pointersNow, refusalNow, watchPointers, watchRefusal } from "./pointers";
+import { findAgain, stays } from "./spots";
 import { animate, cx } from "./tools";
 
 /** The page is looked at this often for what moved on its own. */
@@ -13,6 +13,8 @@ const LOOK_MS = 300;
 interface Shown {
   /** The thing it is at, as long as it is on the page. */
   el: Element | null;
+  /** The song it belongs to, also when that is gone. */
+  group: Element | null;
   spot: string;
   /** The press that was shown last. */
   press: string;
@@ -83,8 +85,8 @@ export function Pointers() {
   const marks = useRef(new Map<string, HTMLDivElement>());
   const rings = useRef(new Map<string, HTMLElement>());
   const shown = useRef(new Map<string, Shown>());
-  // Who has just pressed something is here, even if their name is still on its way.
-  const list = [...all].filter(([id, pointer]) => id !== selfId && (pointer.moves || people.some((p) => p.uid === id)));
+  // Who did something a moment ago is here, even if their name is still on its way.
+  const list = [...all].filter(([id, pointer]) => id !== selfId && (pointer.moves || pointer.fresh || people.some((p) => p.uid === id)));
 
   const place = useRef<(glide: boolean) => void>(() => {});
   useLayoutEffect(() => {
@@ -93,9 +95,11 @@ export function Pointers() {
       const piles = new Map<Element, number>();
       const now = list.map(([id, { spot, n, moves }]) => {
         const was = shown.current.get(id);
-        const el = was?.el && was.spot === spot && stays(was.el, spot) && was.el.getClientRects().length ? was.el : findSpot(spot);
         const press = `${spot} ${n}`;
-        shown.current.set(id, { el, spot, press });
+        // Pressed anew, it may be another song at the same place.
+        const same = was && (was.press === press || (was.el && was.spot === spot && stays(was.el, spot))) ? was : null;
+        const el = findAgain(spot, same?.el ?? null, same?.group ?? null);
+        shown.current.set(id, { el: el ?? same?.el ?? null, group: groupOf(el) ?? same?.group ?? null, spot, press });
         if (el) piles.set(el, (piles.get(el) ?? 0) + 1);
         // Of what was pressed before this page was there, nothing lights up.
         return { id, el, news: was ? was.press !== press : moves };
