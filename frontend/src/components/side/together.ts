@@ -143,7 +143,7 @@ export function commonOf<T>(start: () => T, every: number, { private: own = fals
 /** The search above the tabs. */
 export const search = commonOf<Words>(() => ({ text: "", way: "online", caret: 0 }), 250, { private: true });
 /** What the player shows. */
-export const deck = commonOf<Deck>(() => ({ stacked: false, disc: recall<Deck["disc"]>("disc", "label") }), 250);
+export const deck = commonOf<Deck>(() => ({ folded: recall("folded", false), stacked: false, disc: recall<Deck["disc"]>("disc", "label") }), 250);
 
 /** What each of the others is when nobody has touched it. */
 const STARTS: Record<Box, string> = {

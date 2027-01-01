@@ -90,7 +90,7 @@ export function Side({
   const [page, setPage] = useState<Page>(() => pageOf(boxes.page.now().value) ?? "queue");
   const [led, setLed] = useState(false);
   const [spot, setSpot] = useState<Song | null>(null);
-  const [folded, setFolded] = useState(() => recall("folded", false));
+  const [folded, setFolded] = useState(() => deck.now().value.folded);
   const [stacked, setStacked] = useState(() => deck.now().value.stacked);
   const words = useSyncExternalStore(search.watch, search.now);
   const [together, setTogether] = useState(() => recall("together", true));
@@ -145,6 +145,12 @@ export function Side({
   });
   // What others do with the player: also here, but never under a hand or an open menu.
   const shown = useRef({ stacked, folded, disc: choices.disc });
+  const stand = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const was = stand.current;
+    stand.current = null;
+    if (was !== null && right.current) window.scrollBy(0, right.current.getBoundingClientRect().top - was);
+  }, [folded]);
   useLayoutEffect(() => {
     shown.current = { stacked, folded, disc: choices.disc };
   });
@@ -154,16 +160,21 @@ export function Side({
       clearTimeout(timer);
       const { value, by } = deck.now();
       const was = shown.current;
-      if (!by || (value.stacked === was.stacked && value.disc === was.disc)) return;
+      if (!by || (value.stacked === was.stacked && value.disc === was.disc && value.folded === was.folded)) return;
       if (inHand()) {
         timer = setTimeout(follow, 300);
         return;
       }
       const change = () => {
         setStacked(value.stacked);
+        setFolded(value.folded);
         setChoices((all) => ({ ...all, disc: value.disc }));
       };
-      if (value.stacked !== was.stacked && !was.folded) morph(value.stacked ? "stack" : "unstack", change);
+      if (value.folded !== was.folded) {
+        // On a phone the lists are under the player: whoever reads there stays at their line.
+        stand.current = isPhone() && window.scrollY > 0 ? right.current?.getBoundingClientRect().top ?? null : null;
+        morph("fold", change);
+      } else if (value.stacked !== was.stacked && !was.folded) morph(value.stacked ? "stack" : "unstack", change);
       else change();
     };
     const stop = deck.watch(follow);
@@ -295,7 +306,7 @@ export function Side({
       if (choice.look) morph("fade", change);
       else change();
       for (const [name, value] of Object.entries(choice)) remember(name, value);
-      if (choice.disc) deck.say({ stacked, disc: choice.disc });
+      if (choice.disc) deck.say({ folded, stacked, disc: choice.disc });
     },
   };
 
@@ -335,7 +346,7 @@ export function Side({
   const turn = (to: Shape) => {
     closeMenu(false);
     const folds = to.folded !== folded;
-    if (to.stacked !== stacked) deck.say({ stacked: to.stacked, disc: choices.disc });
+    if (folds || to.stacked !== stacked) deck.say({ ...to, disc: choices.disc });
     morph(folds ? "fold" : to.stacked ? "stack" : "unstack", () => {
       setStacked(to.stacked);
       if (!folds) return;
@@ -409,7 +420,7 @@ export function Side({
                 <Listen button={listen} />
               </div>
               <div className="stage">
-                <div className={cx("pane", page === "map" && "for-map")} ref={pane} tabIndex={-1} data-scroll data-public={isOpen(page) || undefined} role="region" aria-label={nameOf(page)}>
+                <div className={cx("pane", page === "map" && "for-map")} ref={pane} tabIndex={-1} data-scroll data-public={isOpen(page) || undefined} data-page={page} role="region" aria-label={nameOf(page)}>
                   <div className="inner" key={page + (spot ? `${spot.url}${spot.title}` : "")}>
                     {parent && (
                       <div className="head">

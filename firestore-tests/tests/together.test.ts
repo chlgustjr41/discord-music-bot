@@ -17,7 +17,7 @@ const shared = (db: Db, what: string) => doc(db, "presence", SESSION_CODE, "shar
 const searches = (db: Db) => collection(db, "presence", SESSION_CODE, "searches");
 const mark = (by: string) => ({ by, tab: "abcd1234", at: serverTimestamp() });
 const words = (over: Extra = {}) => ({ ...wordsToWire({ text: "night drive", way: "online", caret: 5 }), ...mark(ANON_ID), ...over });
-const deck = (over: Extra = {}) => ({ ...deckToWire({ stacked: true, disc: "label" }), ...mark(ANON_ID), ...over });
+const deck = (over: Extra = {}) => ({ ...deckToWire({ folded: false, stacked: true, disc: "label" }), ...mark(ANON_ID), ...over });
 const song: FoundSong = { title: "Blueming", artist: "IU", url: "https://www.youtube.com/watch?v=D1PvIWdJ8xo", thumbnail: "https://i.ytimg.com/vi/D1PvIWdJ8xo/mqdefault.jpg", duration: 217 };
 const searched = (over: Extra = {}) => ({ ...searchedToWire({ words: "iu", name: "Ada", songs: [song] }), by: ANON_ID, at: serverTimestamp(), ...over });
 
@@ -27,6 +27,9 @@ describe("the shared view", () => {
     await assertSucceeds(setDoc(shared(asUser("alice"), "search"), words(mark("alice"))));
     await assertSucceeds(setDoc(shared(anon(), "player"), deck()));
     await assertSucceeds(setDoc(shared(asUser("alice"), "player"), deck({ ...mark("alice"), stacked: false, disc: "whole" })));
+  });
+  it("still hears a page that was opened before the player was hidden for all", async () => {
+    await assertSucceeds(setDoc(shared(anon(), "player"), { stacked: true, disc: "label", ...mark(ANON_ID) }));
   });
   it.each(["", "x".repeat(SEARCH_QUERY_MAX + 50)])("useTogether.ts: however long the words are (%#)", async (text) => {
     for (const way of ["online", "similar", "recent"] as const) {
@@ -51,6 +54,7 @@ describe("the shared view", () => {
     ["a page's name too long", "player", { tab: "x".repeat(17) }],
     ["another record", "player", { disc: "square" }],
     ["half a queue", "player", { stacked: 0.5 }],
+    ["half a player", "player", { folded: 0.5 }],
   ])("refuses %s", async (_what, which, over) => {
     await assertFails(setDoc(shared(anon(), which), which === "search" ? words(over) : deck(over)));
   });

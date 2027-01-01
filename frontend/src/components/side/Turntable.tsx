@@ -2,7 +2,6 @@ import { useId, useRef, useState, type CSSProperties, type PointerEvent } from "
 import { angleAt, shortTurn } from "../../lib/jukebox";
 import type { Song } from "../jukebox/session";
 import type { DiscFace } from "./context";
-import { Flag } from "./Flag";
 import { refuse } from "./pointers";
 import { cx, middleOf, pictureOf } from "./tools";
 import { useDial } from "./useDial";
@@ -137,7 +136,7 @@ export function RecordPlayer({ hand }: { hand: Hand }) {
         </svg>
       </div>
       <svg className={cx("arm", led ? "led" : hold && "held")} ref={arm} viewBox="0 0 420 340" aria-hidden="true">
-        <g className="lever" style={{ transform: `rotate(${turn}deg)`, transformOrigin: "362px 52px" }}
+        <g className="lever" data-spot="record" style={{ transform: `rotate(${turn}deg)`, transformOrigin: "362px 52px" }}
           onPointerDown={takeArm} onPointerMove={moveArm} onPointerUp={dropArm} onPointerCancel={dropArm}>
           <title>{turn <= ARM_OFF ? "Press to play" : "Drag to another moment, or press to pause"}</title>
           <path d="M362 70V250" stroke="transparent" strokeWidth="46" strokeLinecap="round" />
@@ -149,7 +148,6 @@ export function RecordPlayer({ hand }: { hand: Hand }) {
         <circle className="pin" cx="362" cy="52" r="5" />
       </svg>
       <Dial value={hand.volume} set={hand.setVolume} by={hand.turnedBy} />
-      {hand.turnedBy && <Flag id={hand.turnedBy} />}
     </div>
   );
 }

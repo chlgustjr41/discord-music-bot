@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, type PointerEvent as Press, type RefObject } from "react";
 import { carryTo, ceiling as pageCeiling, drop, inStack, letGo, take, zoneAt, type Taken } from "./carry";
+import { point } from "./pointers";
+import { placeOf } from "./spots";
 import { EASE, animate, still } from "./tools";
 
 interface Rows {
@@ -141,6 +143,9 @@ export function useRows(rows: Rows): { list: RefObject<HTMLOListElement | null>;
     };
     const lift = () => {
       live.current = true;
+      // For the others, one is at this row from now on: it takes their pointer along.
+      const spot = placeOf(row);
+      if (spot) point(spot, row);
       row.classList.add("lifted");
       root.classList.add("sd-grabbing");
       if (touch) navigator.vibrate?.(12);
