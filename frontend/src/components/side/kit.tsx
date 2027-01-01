@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type RefObject } from "react";
 import { Music, Search, Undo2, X, type LucideIcon } from "lucide-react";
 import { useJukebox } from "../jukebox/session";
+import { Flag } from "./Flag";
 import { cx, isTouch, pictureOf, useLine } from "./tools";
+import { useTurn } from "./useTurn";
 
-type Press = ButtonHTMLAttributes<HTMLButtonElement>;
+type Press = ButtonHTMLAttributes<HTMLButtonElement> & { "data-spot"?: string };
 
 /** A song's picture, or a note on a plain ground when it has none. */
 export function Picture({ song, big }: { song: { url?: string; thumbnail?: string }; big?: boolean }) {
@@ -49,25 +51,28 @@ export function IconButton({ icon: Icon, tip, kind, on, size = 26, ...rest }: Om
 
 /** Where one types what to look for. As soon as there is something in it, a
  *  cross at its end empties it. */
-export function SearchField({ value, set, label, box, over, ...rest }: Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "type"> & {
+export function SearchField({ value, set, label, box, over, spot, ...rest }: Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "type"> & {
   value: string;
   set: (value: string) => void;
   label: string;
   box?: RefObject<HTMLInputElement | null>;
   /** Laid over the text, as the place where somebody else is typing. */
   over?: ReactNode;
+  /** Its name, when it is the same field for everybody. */
+  spot?: string;
 }) {
+  const turn = useTurn(spot);
   const own = useRef<HTMLInputElement>(null);
   const input = box ?? own;
   return (
-    <label className="field">
+    <label className={cx("field", turn.by && "taken")}>
       <Search aria-hidden="true" size={28} />
       <span className="typed">
         <input ref={input} type="search" enterKeyHint="search" autoComplete="off" value={value} aria-label={label}
-          onChange={(e) => set(e.target.value)} {...rest} />
-        {over}
+          onChange={(e) => set(e.target.value)} {...rest} {...turn.field} />
+        {over || (turn.by && <Flag id={turn.by} does="is typing" />)}
       </span>
-      {value && (
+      {value && !turn.by && (
         <IconButton icon={X} tip="Clear the search"
           // The field keeps the focus, and a phone its keyboard as it is.
           onPointerDown={(e) => e.preventDefault()}

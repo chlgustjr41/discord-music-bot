@@ -4,6 +4,7 @@ import { useElapsed, useJukebox, type Song } from "../jukebox/session";
 import { handNow, watchHand } from "./carry";
 import { useSide, type DiscFace } from "./context";
 import { armBy, armNow, dialBy, dialNow, share, unshare, watchGuests } from "./live";
+import type { How } from "./useDial";
 
 // ── the arm and the record, in numbers ─────────────────────────────────
 
@@ -71,7 +72,8 @@ export interface Hand {
   slide: (seconds: number | null) => void;
   slid: () => void;
   volume: number;
-  setVolume: (value: number) => void;
+  /** The room hears it when the hand lets go; null takes it back. */
+  setVolume: (value: number | null, how: How) => void;
 }
 
 /** All the player's state, whichever of its two shapes it has. */
@@ -113,24 +115,31 @@ export function usePlayer(): Hand {
     jb.seek(at);
   };
 
-  // The dial is turned here and sent once the hand rests: the room hears one
-  // change of volume, not one for every degree.
+  // The dial is turned here and sent once the hand lets go: the room hears one
+  // change of volume, not one for every degree. A wheel and a key have no
+  // letting go: there it is sent once they rest.
   // Everyone else sees it turn all the while.
   const [volume, setVolume] = useState<number | null>(null);
   const heard = useSyncExternalStore(watchGuests, dialNow);
   const resting = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(resting.current), []);
-  const turnVolume = (value: number) => {
+  const turnVolume: Hand["setVolume"] = (value, how) => {
+    clearTimeout(resting.current);
+    if (value === null) {
+      setVolume(null);
+      return unshare();
+    }
     const v = Math.max(0, Math.min(100, Math.round(value)));
     setVolume(v);
-    share({ kind: "dial", value: v });
-    clearTimeout(resting.current);
-    resting.current = setTimeout(() => {
+    const apply = () => {
       jb.setVolume(v);
       share({ kind: "dial", value: v }, true);
       // Let the bot's answer arrive before the dial follows the room again.
       resting.current = setTimeout(() => setVolume(null), 1500);
-    }, 350);
+    };
+    if (how === "done") return apply();
+    share({ kind: "dial", value: v });
+    if (how === "step") resting.current = setTimeout(apply, 350);
   };
 
   // While the bot is fetching the song there is nothing to pause yet.

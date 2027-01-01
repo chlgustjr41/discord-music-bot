@@ -11,6 +11,7 @@ import { Button, IconButton, Mark, Picture } from "./kit";
 import { rowNow, share, unshare, watchGuests } from "./live";
 import { openMenu, type Line, type Menu } from "./menus";
 import { hue } from "./names";
+import { refuse } from "./pointers";
 import { aboutSong, playlistChoice, songMenu } from "./songMenus";
 import { cx, leave, whose } from "./tools";
 import { GAP, useRows } from "./useRows";
@@ -105,6 +106,12 @@ export function SongList({ rows, queue, extra, pick, label, mark, gap }: {
     disc: (key) => {
       const row = byKey(key);
       return row && takenOf(row);
+    },
+    taken: (row) => {
+      const theirs = rowNow();
+      if (!theirs || theirs.signal.done) return false;
+      refuse(row, theirs.id);
+      return true;
     },
     tell: (key, to, done) => {
       const row = byKey(key);

@@ -6,17 +6,21 @@ import {
   TRACK_FILTERS, factsText, inFilter, matchesSearch, originText, stateText, type TrackFilter,
 } from "../../lib/catalogTracks";
 import { cap, many } from "../../lib/jukebox";
+import { SEARCH_QUERY_MAX } from "../../lib/limits";
 import { PROBLEMS } from "../../lib/memberAccess";
 import type { CatalogJob, CatalogJobName, CatalogStatus, CatalogTrack } from "../../types";
 import { JOBS, count, lower, plain, useJob, useWords } from "../jukebox/catalogWork";
 import { useJukebox, useNow } from "../jukebox/session";
 import { useSide } from "./context";
+import { Flag } from "./Flag";
 import { Button, Chips, IconButton, Picture, SearchField, Seek } from "./kit";
 import { Members } from "./Members";
 import { openMenu } from "./menus";
 import { AddOne } from "./SongList";
 import { songMenu } from "./songMenus";
+import { useShared } from "./together";
 import { cx } from "./tools";
+import { useTurn } from "./useTurn";
 import { Who } from "./Who";
 
 /** What the bot looks for on its own, and every song it has found. */
@@ -45,7 +49,9 @@ export function Finding() {
 }
 
 function Words({ status, now }: { status: CatalogStatus | null; now: number }) {
-  const { words, typed, type, error, busy, full, limit, left, field, add, remove } = useWords(status);
+  const shared = useShared("word");
+  const { words, typed, type, error, busy, full, limit, left, field, add, remove } = useWords(status, shared);
+  const turn = useTurn("word");
   const schedule = status?.schedule;
   const id = useId();
   return (
@@ -55,11 +61,12 @@ function Words({ status, now }: { status: CatalogStatus | null; now: number }) {
         e.preventDefault();
         void add();
       }}>
-        <label className="field">
+        <label className={cx("field", turn.by && "taken")}>
           <input ref={field} value={typed} maxLength={KEYWORD_MAX} autoComplete="off" disabled={full}
             placeholder="A singer, a genre, a game" aria-label="A word to look for"
             aria-invalid={error ? true : undefined} aria-describedby={error ? `${id}-error` : undefined}
-            onChange={(e) => type(e.target.value)} />
+            onChange={(e) => type(e.target.value)} {...turn.field} />
+          {turn.by && <Flag id={turn.by} does="is typing" />}
         </label>
         <button className="btn" disabled={busy || full || !typed.trim()}><Plus aria-hidden="true" size={24} /><span>Add word</span></button>
       </form>
@@ -154,8 +161,8 @@ const PAGE = 40;
 
 function Songs({ now }: { now: number }) {
   const { tracks, problem, total } = useJukebox();
-  const [filter, setFilter] = useState<TrackFilter>("all");
-  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useShared<TrackFilter>("filter", TRACK_FILTERS.map((f) => f.id));
+  const [search, setSearch] = useShared("bot");
   const [shown, setShown] = useState(PAGE);
   const found = useMemo(() => (tracks ?? []).filter((t) => matchesSearch(t, search)), [tracks, search]);
   const sorted = useMemo(
@@ -168,7 +175,7 @@ function Songs({ now }: { now: number }) {
   return (
     <>
       <Seek words={search.trim()}>
-        <SearchField value={search} placeholder="Title, singer, genre, mood or year" label="Search the songs the bot knows"
+        <SearchField value={search} spot="bot" maxLength={SEARCH_QUERY_MAX} placeholder="Title, singer, genre, mood or year" label="Search the songs the bot knows"
           set={(value) => {
             setSearch(value);
             setShown(PAGE);

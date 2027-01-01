@@ -138,8 +138,8 @@ export const rowNow = (): DiscGuest | null => {
   row = guests.find((g): g is DiscGuest => holds(g) && g.signal.from >= 0 && !g.gone) ?? null;
   return row;
 };
-/** Who else is doing this; "" for nobody. */
-const byOf = (kind: Move["kind"]) => () => guests.find((g) => g.signal.kind === kind)?.id ?? "";
+/** Who else is doing this; "" for nobody. One who has let go is not in the way. */
+const byOf = (kind: Move["kind"]) => () => guests.find((g) => g.signal.kind === kind && !g.signal.done)?.id ?? "";
 export const dialBy = byOf("dial");
 export const armBy = byOf("arm");
 /** Where somebody else is turning the volume to. */

@@ -11,7 +11,8 @@ import { Members } from "./Members";
 import { openMenu } from "./menus";
 import { AddOne } from "./SongList";
 import { songMenu } from "./songMenus";
-import { useKept, whose } from "./tools";
+import { useShared } from "./together";
+import { whose } from "./tools";
 
 const MOST = 8;
 const LIKELY = 14;
@@ -58,7 +59,7 @@ export function Taste() {
   const jb = useJukebox();
   const { me, top, playsReady } = jb;
   const { artists, genres, moods, people, drags, members } = useTaste(MOST);
-  const [kind, setKind] = useKept<Kind>("taste", "sound");
+  const [kind, setKind] = useShared<Kind>("taste", KINDS.map((k) => k.id));
   if (!playsReady) return <p className="hint big" role="status">Loading what we play…</p>;
   if (!top.length) {
     return <Nothing title="Nothing was played yet"><p>Play a few songs, and what this server likes shows up here.</p></Nothing>;

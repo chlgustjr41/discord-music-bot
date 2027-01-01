@@ -12,6 +12,8 @@ interface Rows {
   /** For the others to see: the row is held over this place, or let go there
    *  (`done`). Without a place it is back where it was. */
   tell?: (key: string, to: number | null, done?: boolean) => void;
+  /** Somebody else is sorting this list: says so, and keeps the row where it is. */
+  taken?: (row: HTMLElement) => boolean;
   /** What a row turns into when it is taken out of its list. */
   disc?: (key: string) => Taken | undefined;
 }
@@ -175,6 +177,7 @@ export function useRows(rows: Rows): { list: RefObject<HTMLOListElement | null>;
           return;
         }
         if (far < 5) return;
+        if (latest.current.taken?.(row)) return end(null);
         lift();
       }
       if (far > 7) moved = true;
@@ -257,7 +260,12 @@ export function useRows(rows: Rows): { list: RefObject<HTMLOListElement | null>;
     window.addEventListener("pointermove", go);
     window.addEventListener("pointerup", end);
     window.addEventListener("pointercancel", end);
-    if (touch) hold = setTimeout(lift, HOLD_MS);
+    if (touch) {
+      hold = setTimeout(() => {
+        if (latest.current.taken?.(row)) end(null);
+        else lift();
+      }, HOLD_MS);
+    }
   }, []);
 
   return { list, down };

@@ -195,6 +195,7 @@
   .control.main .round { width: 5rem; height: 5rem; margin-block: 0; background: var(--fill); color: var(--on-fill); }
   .control.main:hover:not(:disabled) .round { background: var(--fill-over); }
   .control.on .round { background: var(--ink); color: var(--ground); }
+  .held { display: none; }
   /* the like button, which rolls out the other answers */
   .rate { position: relative; z-index: 12; width: 3rem; height: 3rem; border-radius: 1.5rem; }
   .rate .icon { position: relative; z-index: 1; }
@@ -409,9 +410,18 @@
   .loud > .flag { position: absolute; right: 0; bottom: calc(100% - .7rem); }
   .to-queue { position: relative; }
   .to-queue > .flag { position: absolute; z-index: 16; right: 0; top: calc(100% + .3rem); }
+  /* A pointer for each of the others: it glides to what they press, floats
+     while their mouse moves, and stands where it is while it rests. */
+  .pointers { position: fixed; inset: 0; z-index: 19; overflow: clip; pointer-events: none; }
+  .pointer { position: absolute; top: 0; left: 0; opacity: 0; transition: opacity .3s; }
+  .pointer[data-on="yes"] { opacity: 1; }
+  .pointer[data-on="yes"].far { opacity: .45; }
+  .pointer.glides { transition: opacity .3s, transform .65s cubic-bezier(.3, .8, .25, 1); }
+  .floats { display: flex; align-items: flex-start; animation: sd-float 3.2s ease-in-out infinite alternate paused; }
+  .pointer.moves .floats { animation-play-state: running; }
+  .pointer svg { flex: none; width: 1.75rem; height: 1.75rem; margin: -.25rem 0 0 -.25rem; fill: var(--who); stroke: var(--ground); stroke-width: 1.6; stroke-linejoin: round; animation: sd-press .45s .35s cubic-bezier(.3, .8, .25, 1); }
+  .pointer b { margin: 1.05rem 0 0 -.45rem; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 .6em; border-radius: 9px; background: var(--who); color: var(--on-who); font-size: 1.0625rem; font-weight: 600; line-height: 1.6; box-shadow: 0 0 0 2px var(--ground); }
   .face.at-it { box-shadow: 0 0 0 3px var(--ground), 0 0 0 6px var(--who) !important; animation: sd-acts .9s ease-in-out infinite alternate; }
-  .tab-who { position: absolute; top: -.35rem; right: -.35rem; display: grid; place-items: center; width: 1.6rem; height: 1.6rem; border-radius: 50%; background: var(--who); color: var(--on-who); font: 650 1rem/1 inherit; font-family: inherit; font-style: normal; animation: sd-appear .2s; }
-  .tab-who.live { animation: sd-acts .9s ease-in-out infinite alternate; }
   .tabs button { position: relative; }
   .acts { flex: none; display: flex; gap: .15rem; }
   .sorting > .song { transition: transform .2s cubic-bezier(.2, .8, .2, 1); }
@@ -466,6 +476,11 @@
   .field input::-webkit-search-cancel-button { display: none; }
   .field > .icon { width: 2.75rem; height: 2.75rem; margin-right: -.5rem; animation: sd-appear .15s; }
   .field > .icon svg { color: inherit; }
+  /* Somebody else is typing here. */
+  .field.taken { border-color: var(--who, var(--line)); background: var(--panel); cursor: not-allowed; }
+  .field.taken input { cursor: not-allowed; }
+  .typed > .flag { position: absolute; right: 0; align-self: center; }
+  .field > .flag { flex: none; }
   .find { display: flex; gap: .6rem; }
   /* A search stays in sight above what it finds. Whatever scrolls keeps 5rem
      free for it, so that nothing one goes to ends up behind it. */
@@ -729,6 +744,7 @@
   .who .face { color: var(--ink); }
   .fact + .line-up { border-top: 1px solid var(--line); padding-top: .9rem; }
   .tip { position: fixed; inset: auto; margin: 0; padding: .45rem .8rem; border: 0; border-radius: 9px; background: var(--ink); color: var(--ground); font-size: 1.0625rem; font-weight: 500; line-height: 1.4; max-width: 20rem; white-space: pre-line; pointer-events: none; animation: sd-appear .12s; }
+  .tip.why { background: var(--who); color: var(--on-who); }
   .toast-place { position: absolute; z-index: 20; left: 0; right: 0; bottom: 1.1rem; display: grid; justify-items: center; pointer-events: none; }
   .toast { pointer-events: auto; display: flex; align-items: center; gap: 1.1rem; padding: .55rem .6rem .55rem 1.3rem; min-height: 3.6rem; border-radius: 14px; background: var(--ink); color: var(--ground); font-size: 1.125rem; font-weight: 500; box-shadow: var(--shade); animation: sd-rise-little .25s cubic-bezier(.2, .8, .2, 1); }
   .toast .btn { background: var(--ground); color: var(--ink); }
@@ -860,7 +876,6 @@
     .find-all .share { width: 3.5rem; padding: 0; justify-content: center; }
     .find-all .share span { display: none; }
     .theirs-here .flag em { display: none; }
-    .tab-who { top: -.2rem; right: calc(50% - 2.1rem); }
     .stacked .controls { margin-top: 0; }
     .play-here { inset: -.1rem 1rem -.5rem; }
     .stack-roll { padding: .4rem .5rem 1rem .9rem; }
@@ -873,6 +888,13 @@
     .title p { font-size: 1.25rem; }
     .controls { justify-content: space-between; margin-top: .4rem; }
     .control { min-width: 0; font-size: min(1.0625rem, 5vw); }
+    .control .round { width: 3rem; height: 3rem; margin-block: .5rem; }
+    .control.main .round { width: 4rem; height: 4rem; }
+    /* They stay in reach once the player is scrolled away. */
+    .held { position: fixed; z-index: 15; inset: 0 0 auto; height: 4.2rem; padding: 0 1rem; display: flex; align-items: center; justify-content: space-between; background: var(--panel); border-bottom: 1px solid var(--line); translate: 0 -101%; visibility: hidden; transition: translate .22s cubic-bezier(.2, .8, .2, 1), visibility 0s .22s; }
+    .held.up { translate: none; visibility: visible; transition-delay: 0s; }
+    .held .disc.small { width: 3.1rem; }
+    .held .go { width: 3rem; height: 3rem; }
     .bar { position: sticky; top: 0; z-index: 15; grid-auto-flow: row; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: .2rem .8rem; padding: .5rem 1rem 0; }
     .disc.small { width: 3.6rem; }
     .bar .title h2 { font-size: 1.1875rem; }
@@ -887,14 +909,15 @@
     /* What html keeps free at the top is not needed above all of it. */
     .right { scroll-margin-top: -5rem; }
     /* It stays in sight, except where the page has a search of its own. */
-    .find-all { position: sticky; top: 0; z-index: 14; margin: 0 -1rem; padding: .5rem 1rem; background: var(--ground); }
+    .find-all { position: sticky; top: 4.2rem; z-index: 14; margin: 0 -1rem; padding: .5rem 1rem; background: var(--ground); }
     .folded .find-all { top: 7rem; }
     .right:has(.pane .seek) .find-all { position: static; }
     .right:not(:has(.pane .seek)) .pane { --seek: 4.7rem; }
-    .top { padding-top: .3rem; border: 0; }
+    .top { margin-inline: -1rem; padding: .3rem 1rem 0; border: 0; background: var(--ground); }
     .phone-name { display: block; flex: 1; font-size: 1.625rem; }
     .stage { container-type: normal; }
     .pane, .pane.for-map { --pad: 0rem; height: auto; overflow: visible; padding-block: .3rem 2rem; }
+    .pane { --over: 4.2rem; }
     .folded .pane { --over: 7rem; }
     .for-map .inner { height: auto; min-height: 0; }
     .ours { padding: 0 .35rem; }
@@ -994,6 +1017,8 @@ html.sd-open body { background: none; overflow-x: clip; }
 @keyframes sd-spin { to { transform: rotate(360deg); } }
 @keyframes sd-to-disc { from { transform: rotate(-200deg) scale(.45); opacity: 0; } }
 @keyframes sd-from-row { from { opacity: 1; border-radius: 8px; transform: scale(1); } to { opacity: 0; border-radius: 50%; transform: scale(.55) rotate(120deg); } }
+@keyframes sd-float { 30% { transform: translate(5px, -6px); } 65% { transform: translate(-3px, -10px); } to { transform: translate(4px, -3px); } }
+@keyframes sd-press { 40% { transform: scale(.72); } }
 @keyframes sd-acts { to { scale: 1.12; } }
 @keyframes sd-appear { from { opacity: 0; } }
 @keyframes sd-leave { to { opacity: 0; } }
@@ -1018,20 +1043,53 @@ html:is([data-move="forward"], [data-move="back"], [data-move="fold"], [data-mov
 html:is([data-move="forward"], [data-move="back"], [data-move="fold"], [data-move$="stack"], [data-move="about"], [data-move="beside"])::view-transition-new(root) { animation: none; }
 /* On a phone the page itself scrolls, under the search above the tabs or one of the page: see `.pane:has(.seek)`. */
 @media (max-width: 760px) {
-  html:has(.sd) { scroll-padding-top: 5rem; }
+  html:has(.sd) { scroll-padding-top: 9.2rem; }
   html:has(.sd .folded) { scroll-padding-top: 12rem; }
 }
 html:is([data-move="forward"], [data-move="back"]) .pane { view-transition-name: pane; }
+/* What stands above the page stays there, whole, while the page under it goes. */
+html:is([data-move="forward"], [data-move="back"]) .sd .pointers { view-transition-name: pointers; }
+@media (max-width: 760px) {
+  html:is([data-move="forward"], [data-move="back"]) .sd {
+    .top { view-transition-name: heading; }
+    .tabs { view-transition-name: tabs; }
+    .find-all { view-transition-name: find; }
+    .bar, .held.up { view-transition-name: deck; }
+    .maker { view-transition-name: maker; }
+    .toast-place { view-transition-name: toast; }
+  }
+}
+html:is([data-move="forward"], [data-move="back"])::view-transition-group(heading),
+html:is([data-move="forward"], [data-move="back"])::view-transition-group(tabs),
+html:is([data-move="forward"], [data-move="back"])::view-transition-group(find),
+html:is([data-move="forward"], [data-move="back"])::view-transition-group(deck),
+html:is([data-move="forward"], [data-move="back"])::view-transition-group(maker),
+html:is([data-move="forward"], [data-move="back"])::view-transition-group(toast),
+html:is([data-move="forward"], [data-move="back"])::view-transition-group(pointers) { z-index: 1; animation: none; }
+html:is([data-move="forward"], [data-move="back"])::view-transition-old(heading),
+html:is([data-move="forward"], [data-move="back"])::view-transition-old(tabs),
+html:is([data-move="forward"], [data-move="back"])::view-transition-old(find),
+html:is([data-move="forward"], [data-move="back"])::view-transition-old(deck),
+html:is([data-move="forward"], [data-move="back"])::view-transition-old(maker),
+html:is([data-move="forward"], [data-move="back"])::view-transition-old(toast),
+html:is([data-move="forward"], [data-move="back"])::view-transition-old(pointers) { display: none; }
+html:is([data-move="forward"], [data-move="back"])::view-transition-new(heading),
+html:is([data-move="forward"], [data-move="back"])::view-transition-new(tabs),
+html:is([data-move="forward"], [data-move="back"])::view-transition-new(find),
+html:is([data-move="forward"], [data-move="back"])::view-transition-new(deck),
+html:is([data-move="forward"], [data-move="back"])::view-transition-new(maker),
+html:is([data-move="forward"], [data-move="back"])::view-transition-new(toast),
+html:is([data-move="forward"], [data-move="back"])::view-transition-new(pointers) { animation: none; }
 html[data-move] { --way: 1; }
 html[data-move="back"] { --way: -1; }
 html[data-move]::view-transition-old(pane) { animation: sd-page-out .17s ease-in both; }
-html[data-move]::view-transition-new(pane) { animation: sd-page-in .3s .1s cubic-bezier(.2, .8, .2, 1) both; }
+html[data-move]::view-transition-new(pane) { animation: sd-page-in .3s .15s cubic-bezier(.2, .8, .2, 1) both; }
 html[data-move="fold"] .sd :is(.left, .bar) { view-transition-name: deck; }
 html[data-move="fold"] .sd .right { view-transition-name: side; }
-html[data-move="fold"] .sd .disc { view-transition-name: record; }
+html[data-move="fold"] .sd :is(.left, .bar) .disc { view-transition-name: record; }
 html[data-move="fold"] .sd .arm { view-transition-name: arm; }
 html[data-move="fold"] .sd .title h2 { view-transition-name: song; }
-html[data-move="fold"] .sd :is(.control.main .round, .go) { view-transition-name: go; }
+html[data-move="fold"] .sd :is(.control.main .round, .bar .go) { view-transition-name: go; }
 html[data-move="fold"] .sd .progress input { view-transition-name: track; }
 /* The queue is pulled up from the controls, and the record goes down between them. */
 html[data-move$="stack"] .sd .stack { view-transition-name: stack; }

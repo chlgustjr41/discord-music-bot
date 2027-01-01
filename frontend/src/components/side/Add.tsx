@@ -17,6 +17,7 @@ import { Button, Chips, IconButton, Nothing } from "./kit";
 import { Members } from "./Members";
 import { openMenu, type Line } from "./menus";
 import { Ours, SongList, type Row } from "./SongList";
+import { useShared } from "./together";
 import { isTouch, useKept } from "./tools";
 import { Who } from "./Who";
 
@@ -29,13 +30,14 @@ const MIGHT = 14;
 /** Add songs: what the search above the tabs finds, and without one some songs
  *  to pick from. */
 export function Add() {
-  const { find } = useSide();
+  const { find, led } = useSide();
   const q = find.text.trim();
   const { focus } = find;
-  const start = useRef(focus);
+  const start = useRef(led ? null : focus);
   useEffect(() => {
-    // On a phone that would bring up the keyboard over the songs.
-    if (!isTouch()) start.current();
+    // On a phone that would bring up the keyboard over the songs. And who was
+    // taken here by somebody else did not come to type.
+    if (!isTouch()) start.current?.();
   }, []);
   if (!q) return <Shelves />;
   return (
@@ -213,7 +215,7 @@ function Shelves() {
   const jb = useJukebox();
   const { live } = useSide();
   const now = useNow();
-  const [shelf, setShelf] = useKept<Shelf>("shelf", "might");
+  const [shelf, setShelf] = useShared<Shelf>("shelf", SHELVES.map((s) => s.id));
 
   // Held still while one reads: only what was added since goes from it.
   const waiting = new Set((jb.state.queue ?? []).map((t) => t.url));
@@ -287,7 +289,7 @@ function Everything() {
   const jb = useJukebox();
   const { songs, areas, regions, problem, tracks } = jb;
   const now = useNow(3600_000) / 1000;
-  const [group, setGroup] = useKept("group", "every");
+  const [group, setGroup] = useShared("group");
   const [more, setMore] = useState({ group, count: LONG });
   const count = more.group === group ? more.count : LONG;
 

@@ -595,10 +595,12 @@ service cloud.firestore {
 
     // ── The shared view ──────────────────────────────────────────────────
     // What everybody on a session has in common while they share their view:
-    // the words in the search with where they are looked for (`search`), and
-    // what the player shows (`player`). Two documents for a whole session,
-    // which the last one to do something writes. The shapes and bounds are
-    // those of frontend/src/lib/together.ts; `by` may only name the writer.
+    // the words in the search with where they are looked for (`search`), what
+    // the player shows (`player`), and one text each for the tab that is open
+    // and for what is typed or chosen on it (BOXES). A dozen documents for a
+    // whole session, which the last one to do something writes. The shapes and
+    // bounds are those of frontend/src/lib/together.ts; `by` may only name the
+    // writer.
     match /presence/{sessionCode}/shared/{what} {
       function isMe(by) {
         return (request.auth != null && request.auth.uid == by)
@@ -620,11 +622,49 @@ service cloud.firestore {
           && d.stacked is bool
           && d.disc in ['label', 'whole'];
       }
+      function isBox() {
+        return what in ['page', 'shelf', 'group', 'happened', 'taste', 'map',
+                        'ours', 'word', 'bot', 'filter'];
+      }
+      function validBox(d) {
+        return d.keys().hasOnly(['value', 'by', 'tab', 'at'])
+          && d.value is string && d.value.size() <= 500;
+      }
 
       allow read: if true;
       allow create, update: if isStamped(request.resource.data)
         && ((what == 'search' && validSearch(request.resource.data))
-          || (what == 'player' && validPlayer(request.resource.data)));
+          || (what == 'player' && validPlayer(request.resource.data))
+          || (isBox() && validBox(request.resource.data)));
+    }
+
+    // ── Where everybody is on the page ───────────────────────────────────
+    // What a person pressed last, for the others to see a pointer beside it.
+    // One small document per person, written on a press and not for every move
+    // of the mouse. `spot` names a thing on the page without its words, which
+    // may be a song that only members see: the pattern has no room for them.
+    // The shape is that of frontend/src/lib/pointers.ts; the id says whose it
+    // is, exactly as in `participants` above.
+    match /presence/{sessionCode}/pointers/{pid} {
+      function isOwnPointer() {
+        return (request.auth != null && request.auth.uid == pid)
+          || pid.matches('anon_[A-Za-z0-9_-]{8,64}');
+      }
+      function isShare(v) {
+        return v is number && v >= 0 && v <= 1;
+      }
+      function validPointer(d) {
+        return d.keys().hasOnly(['spot', 'x', 'y', 'holds', 'moves', 'tab', 'at'])
+          && d.spot is string && d.spot.matches('[a-z0-9 ./-]{0,64}')
+          && isShare(d.x) && isShare(d.y)
+          && d.holds is bool && d.moves is bool
+          && d.tab is string && d.tab.size() >= 1 && d.tab.size() <= 16
+          && d.at == request.time;
+      }
+
+      allow read: if true;
+      allow create, update: if isOwnPointer() && validPointer(request.resource.data);
+      allow delete: if isOwnPointer();
     }
 
     // ── What was searched for ────────────────────────────────────────────

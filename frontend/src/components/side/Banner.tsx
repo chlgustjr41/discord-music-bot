@@ -17,6 +17,7 @@ import { guestsNow, watchGuests } from "./live";
 import { DiscordSignIn } from "./Members";
 import { closeMenu, openMenu } from "./menus";
 import { hue } from "./names";
+import { pointersNow, watchPointers } from "./pointers";
 import { deck, search } from "./together";
 import { cx } from "./tools";
 
@@ -137,7 +138,8 @@ function useActing(): Set<string> {
   const guests = useSyncExternalStore(watchGuests, guestsNow);
   const words = useSyncExternalStore(search.watch, search.now);
   const player = useSyncExternalStore(deck.watch, deck.now);
-  return new Set([...guests.filter((g) => !g.gone).map((g) => g.id), ...[words, player].filter((x) => x.live).map((x) => x.by)]);
+  const pointers = useSyncExternalStore(watchPointers, pointersNow);
+  return new Set([...guests.filter((g) => !g.gone).map((g) => g.id), ...[...pointers].filter(([, p]) => p.holds).map(([id]) => id), ...[words, player].filter((x) => x.live).map((x) => x.by)]);
 }
 
 /** Who has the page open. */
