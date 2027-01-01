@@ -1,13 +1,13 @@
 import { useSyncExternalStore } from "react";
 import {
-  AGAIN_MS, FREE_MS, GONE_MS, REST_MS, SEND_MS, type Place, type Pointer,
+  AGAIN_MS, FREE_MS, GONE_MS, PRESSES, REST_MS, SEND_MS, type Pointer,
 } from "../../lib/pointers";
 import { tab } from "./live";
 
 /**
  * Where everybody is on the page. This page's own place goes out through
  * whatever hooks/usePointers.ts has plugged in; those of the others are kept
- * here, for side/Pointers.tsx to show and for the fields to know who is in them.
+ * here, for side/PointerView.tsx to show and for the fields to know who is in them.
  */
 type Send = (pointer: Pointer) => Promise<void>;
 
@@ -15,8 +15,12 @@ type Send = (pointer: Pointer) => Promise<void>;
 
 let send: Send | null = null;
 let selfId = "";
-let mine: Pointer = { spot: "", x: 0.5, y: 0.5, holds: false, moves: false, tab };
+let mine: Pointer = { spot: "", n: 0, holds: false, moves: false, tab };
 let told = "";
+/** The others show this page's pointer somewhere. */
+let shown = false;
+/** What was pressed, where it is known. */
+let pressed: Element | null = null;
 let last = 0;
 let busy = false;
 let soon: ReturnType<typeof setTimeout> | undefined;
@@ -26,7 +30,7 @@ let free: ReturnType<typeof setTimeout> | undefined;
 function pump(): void {
   clearTimeout(soon);
   // Until something was pressed there is no place to show.
-  if (!send || busy || !mine.spot) return;
+  if (!send || busy || (!mine.spot && !shown)) return;
   const said = JSON.stringify(mine);
   const since = Date.now() - last;
   if (said === told && !(mine.holds && since >= AGAIN_MS)) return;
@@ -34,7 +38,7 @@ function pump(): void {
     soon = setTimeout(pump, SEND_MS - since);
     return;
   }
-  [busy, last, told] = [true, Date.now(), said];
+  [busy, last, told, shown] = [true, Date.now(), said, !!mine.spot];
   const to = send;
   to(mine)
     .catch((e) => {
@@ -53,12 +57,18 @@ const say = (change: Partial<Pointer>) => {
 };
 
 /** The reader pressed something. */
-export function point(place: Place): void {
+export function point(spot: string, el: Element | null = null): void {
+  pressed = el;
   // Elsewhere, what they held is free.
-  if (place.spot !== mine.spot) letGo();
-  say(place);
+  if (spot !== mine.spot) letGo();
+  say({ spot, n: (mine.n + 1) % PRESSES });
 }
-/** Their mouse moves, or their finger. */
+/** What they pressed is gone from the page, with the screen it was on: then
+ *  they are nowhere, until they press something again. `there` looks for it. */
+export function leaveGone(there: (spot: string, el: Element | null) => boolean): void {
+  if (mine.spot && !mine.holds && !there(mine.spot, pressed)) say({ spot: "" });
+}
+/** They do something: move the mouse, type, scroll. */
 export function stir(): void {
   clearTimeout(rest);
   rest = setTimeout(() => say({ moves: false }), REST_MS);
@@ -66,9 +76,10 @@ export function stir(): void {
 }
 /** They type here: the others wait until they stop. */
 export function hold(spot: string): void {
+  if (mine.spot !== spot) pressed = null;
   clearTimeout(free);
   free = setTimeout(letGo, FREE_MS);
-  say(mine.spot === spot ? { holds: true } : { spot, x: 0.5, y: 1, holds: true });
+  say(mine.spot === spot ? { holds: true } : { spot, n: (mine.n + 1) % PRESSES, holds: true });
 }
 export function letGo(): void {
   clearTimeout(free);
@@ -79,7 +90,7 @@ export const holding = () => mine.holds;
 
 /** Where to say it, and whose page this is; null when there is nobody to say it to. */
 export function pointThrough(to: Send | null, id = ""): void {
-  [send, selfId, told] = [to, id, ""];
+  [send, selfId, told, shown] = [to, id, "", false];
   if (to) return pump();
   [soon, rest, free].forEach(clearTimeout);
   mine = { ...mine, spot: "", holds: false, moves: false };
@@ -125,7 +136,7 @@ export function forgetPointers(): void {
 }
 
 /** The name of the field without the part of the page it is in. */
-const fieldOf = (spot: string) => spot.slice(spot.indexOf("/") + 1);
+const fieldOf = (spot: string) => spot.slice(spot.lastIndexOf("/") + 1);
 /** Who else is in this field; "" for nobody. Of two who began at the same
  *  moment both would give way: so the first of their ids has it. */
 export function holderOf(spot: string): string {

@@ -618,7 +618,9 @@ service cloud.firestore {
           && d.caret is int && d.caret >= 0 && d.caret <= 500;
       }
       function validPlayer(d) {
-        return d.keys().hasOnly(['stacked', 'disc', 'by', 'tab', 'at'])
+        return d.keys().hasOnly(['folded', 'stacked', 'disc', 'by', 'tab', 'at'])
+          // Not sent by a page from before it was shared.
+          && d.get('folded', false) is bool
           && d.stacked is bool
           && d.disc in ['label', 'whole'];
       }
@@ -654,9 +656,11 @@ service cloud.firestore {
         return v is number && v >= 0 && v <= 1;
       }
       function validPointer(d) {
-        return d.keys().hasOnly(['spot', 'x', 'y', 'holds', 'moves', 'tab', 'at'])
+        return d.keys().hasOnly(['spot', 'n', 'x', 'y', 'holds', 'moves', 'tab', 'at'])
           && d.spot is string && d.spot.matches('[a-z0-9 ./-]{0,64}')
-          && isShare(d.x) && isShare(d.y)
+          && d.get('n', 0) is int && d.get('n', 0) >= 0 && d.get('n', 0) < 1000
+          // Only from a page that was opened before pointers had a fixed place.
+          && isShare(d.get('x', 0)) && isShare(d.get('y', 0))
           && d.holds is bool && d.moves is bool
           && d.tab is string && d.tab.size() >= 1 && d.tab.size() <= 16
           && d.at == request.time;

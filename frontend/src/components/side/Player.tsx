@@ -10,14 +10,12 @@ import { useMedia } from "../jukebox/feel";
 import { useJukebox } from "../jukebox/session";
 import { useSide } from "./context";
 import { Crate } from "./Crate";
-import { Flag } from "./Flag";
 import { IconButton } from "./kit";
 import { RatingSignIn } from "./Members";
 import { menuNow, openMenu, watchMenu } from "./menus";
 import { refuse } from "./pointers";
 import { nowMenu } from "./songMenus";
 import { PlayHere, Stack } from "./Stack";
-import { deck } from "./together";
 import { cx, still, useDismiss } from "./tools";
 import { Face, RecordPlayer } from "./Turntable";
 import { useDial } from "./useDial";
@@ -115,23 +113,20 @@ function Progress({ hand }: { hand: Hand }) {
         onPointerCancel={() => hand.slide(null)} />
       <span>{time(at)}</span>
       <span>{length ? time(length) : ""}</span>
-      {hand.ledBy && <Flag id={hand.ledBy} />}
     </div>
   );
 }
 
-function Control({ icon: Icon, word, tail = "", main, on, ...rest }: Spotted & {
+/** A large button of the player: a picture, whose words show when it is pointed at. */
+function Control({ icon: Icon, word, main, on, ...rest }: Spotted & {
   icon: LucideIcon;
   word: string;
-  /** The end of its label, left out where there is little room. */
-  tail?: string;
   main?: boolean;
   on?: boolean;
 }) {
   return (
-    <button type="button" className={cx("control", main && "main", on && "on")} aria-label={tail && word + tail || undefined} {...rest}>
-      <span className="round"><Icon aria-hidden="true" size={main ? 38 : 28} fill={main ? "currentColor" : "none"} /></span>
-      <span className="word">{word}{tail && <em>{tail}</em>}</span>
+    <button type="button" className={cx("control", main && "main", on && "on")} aria-label={word} data-tip={word} {...rest}>
+      <Icon aria-hidden="true" size={main ? 38 : 28} fill={main ? "currentColor" : "none"} />
     </button>
   );
 }
@@ -185,13 +180,11 @@ function useNowMenu() {
 function ToQueue({ open, turn }: { open: boolean; turn: (to: Shape) => void }) {
   const { state } = useJukebox();
   const waiting = state.queue?.length ?? 0;
-  const { by, live } = useSyncExternalStore(deck.watch, deck.now);
   return (
     <button type="button" data-spot="to-queue" className={cx("btn to-queue", open && "open")} aria-expanded={open} aria-controls={open ? "stack" : undefined}
-      aria-label={waiting ? `Up next, ${many(waiting, "song")}` : "Up next"} data-tip={open ? "Back to the record" : "Show the queue here"}
+      aria-label={waiting ? `Up next, ${many(waiting, "song")}` : "Up next"} data-tip={open ? "Back to the record" : "Show what is up next"}
       onClick={() => turn({ folded: false, stacked: !open })}>
-      <ListMusic aria-hidden="true" size={24} /><span>Up next</span>{waiting > 0 && <b>{waiting}</b>}
-      {by && live && <Flag id={by} />}
+      <ListMusic aria-hidden="true" size={26} />{waiting > 0 && <b>{waiting}</b>}
     </button>
   );
 }
@@ -226,7 +219,6 @@ function Volume({ hand }: { hand: Hand }) {
         }}
         onPointerUp={() => drop(true)} onPointerCancel={() => drop(false)} onBlur={() => drop(false)} />
       <b>{hand.volume}</b>
-      {hand.turnedBy && <Flag id={hand.turnedBy} />}
     </>
   );
 }
@@ -248,7 +240,6 @@ function VolumeRing({ hand }: { hand: Hand }) {
       </svg>
       <b aria-hidden="true">{volume}</b>
       <Icon aria-hidden="true" size={18} />
-      {turnedBy && <Flag id={turnedBy} />}
     </div>
   );
 }
@@ -276,12 +267,9 @@ function Panel({ hand, stacked, turn }: Shaped) {
     <Held hand={hand} keys={keys} buttons={buttons} />
     <section className={cx("left", stacked && "stacked")} aria-label="Now playing" onContextMenu={menu}>
       <div className="deck-top">
-        <button type="button" className="btn quiet fold" data-fold aria-label="Hide the player"
-          onClick={() => turn({ folded: true, stacked })}>
-          <PanelLeftClose aria-hidden="true" size={24} /><span>Hide<em> the player</em></span>
-        </button>
+        <IconButton kind="fold" data-fold data-spot="fold" icon={PanelLeftClose} tip="Hide the player" onClick={() => turn({ folded: true, stacked })} />
         {!stacked && (
-          <IconButton icon={Image} tip={whole ? "Picture on the label only" : "Picture on the whole record"} on={whole}
+          <IconButton data-spot="picture" icon={Image} tip={whole ? "Picture on the label only" : "Picture on the whole record"} on={whole}
             aria-pressed={whole} onClick={() => choose({ disc: whole ? "label" : "whole" })} />
         )}
         <ToQueue open={stacked} turn={turn} />
@@ -298,7 +286,7 @@ function Panel({ hand, stacked, turn }: Shaped) {
       <div className="controls" ref={buttons}>
         <Control data-spot="shuffle" icon={Shuffle} word="Shuffle" disabled={keys.cannotShuffle} onClick={jb.shuffle} />
         <Control data-spot="play" main icon={hand.live ? Pause : Play} word={hand.live ? "Pause" : "Play"} disabled={keys.cannotPlay} onClick={hand.toggle} />
-        <Control data-spot="next" icon={SkipForward} word="Next" tail=" song" disabled={keys.cannotSkip} onClick={next} />
+        <Control data-spot="next" icon={SkipForward} word="Next song" disabled={keys.cannotSkip} onClick={next} />
         <Control data-spot="repeat" icon={keys.LoopIcon} word={keys.loopWord} data-tip={keys.loopTip} on={keys.looping} disabled={!hand.can} onClick={jb.loop} />
       </div>
       {stacked ? <PlayHere place={plays} /> : <Crate place="panel" />}
@@ -334,10 +322,7 @@ function Bar({ hand, stacked, turn }: Shaped) {
         <Volume hand={hand} />
       </div>
       <ToQueue open={false} turn={turn} />
-      <button type="button" className="btn unfold" data-fold data-tip="Show the player" aria-label="Show the player"
-        onClick={() => turn({ folded: false, stacked })}>
-        <Disc3 aria-hidden="true" size={24} /><span>Show player</span>
-      </button>
+      <IconButton kind="unfold" data-fold data-spot="fold" icon={Disc3} tip="Show the player" onClick={() => turn({ folded: false, stacked })} />
       <Crate place="bar" />
     </section>
   );

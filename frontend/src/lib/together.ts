@@ -20,6 +20,8 @@ export interface Words {
   caret: number;
 }
 export interface Deck {
+  /** It is hidden: one line at the top is left of it. */
+  folded: boolean;
   /** The queue is pulled up, in place of the record. */
   stacked: boolean;
   /** Where the song's picture is on the record. */
@@ -42,9 +44,9 @@ export function wordsFromWire(data: Data | undefined): Words | null {
     caret: typeof caret === "number" && caret >= 0 ? Math.min(said.length, Math.round(caret)) : said.length,
   };
 }
-export const deckToWire = ({ stacked, disc }: Deck): Data => ({ stacked, disc });
+export const deckToWire = ({ folded, stacked, disc }: Deck): Data => ({ folded, stacked, disc });
 export const deckFromWire = (data: Data | undefined): Deck | null =>
-  typeof data?.stacked === "boolean" ? { stacked: data.stacked, disc: data.disc === "whole" ? "whole" : "label" } : null;
+  typeof data?.stacked === "boolean" ? { folded: data.folded === true, stacked: data.stacked, disc: data.disc === "whole" ? "whole" : "label" } : null;
 
 // ── the tab, and what is typed and chosen on it ───────────────────────
 

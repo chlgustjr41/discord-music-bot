@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AGAIN_MS, FREE_MS, GONE_MS, REST_MS, SEND_MS, fromWire, toWire, type Pointer } from "../../lib/pointers";
-import { forgetPointers, hearPointer, hold, holderOf, holding, letGo, point, pointThrough, pointersNow, stir } from "./pointers";
+import { forgetPointers, hearPointer, hold, holderOf, holding, leaveGone, letGo, point, pointThrough, pointersNow, stir } from "./pointers";
 
-const theirs = (over: Partial<Pointer> = {}): Pointer => ({ spot: "find/search", x: 0.5, y: 0.5, holds: true, moves: false, tab: "other", ...over });
+const theirs = (over: Partial<Pointer> = {}): Pointer => ({ spot: "find/search", n: 1, holds: true, moves: false, tab: "other", ...over });
 let sent: Pointer[] = [];
 const last = () => sent.at(-1);
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
@@ -23,12 +23,12 @@ describe("what this page tells", () => {
     stir();
     await wait(1000);
     expect(sent).toHaveLength(0);
-    for (const spot of ["tabs/a", "tabs/b", "tabs/c"]) point({ spot, x: 0, y: 0 });
+    for (const spot of ["tabs/a", "tabs/b", "tabs/c"]) point(spot);
     await wait(SEND_MS * 2);
     expect(sent.map((p) => p.spot)).toEqual(["tabs/a", "tabs/c"]);
   });
   it("tells that the mouse moves, and that it rests, but not where it goes", async () => {
-    point({ spot: "tabs/a", x: 0, y: 0 });
+    point("tabs/a");
     await wait(SEND_MS);
     for (let i = 0; i < 50; i++) {
       stir();
@@ -56,17 +56,43 @@ describe("what this page tells", () => {
   });
   it("lets go of the field when something else is pressed", async () => {
     hold("find/search");
-    point({ spot: "tabs/a", x: 0, y: 0 });
+    point("tabs/a");
     await wait(SEND_MS * 2);
     expect(last()).toMatchObject({ spot: "tabs/a", holds: false });
+  });
+  it("tells of the same thing pressed again", async () => {
+    point("player/next");
+    await wait(SEND_MS);
+    point("player/next");
+    await wait(SEND_MS);
+    expect(sent.map((p) => p.spot)).toEqual(["player/next", "player/next"]);
+    expect(sent[1].n).not.toBe(sent[0].n);
+  });
+  it("is nowhere once what was pressed is gone, until the next press", async () => {
+    point("pane/a/x");
+    await wait(SEND_MS);
+    leaveGone(() => true);
+    await wait(SEND_MS);
+    expect(sent).toHaveLength(1);
+    leaveGone(() => false);
+    await wait(SEND_MS);
+    expect(last()?.spot).toBe("");
+    // Moving the mouse there is nothing to show.
+    await wait(REST_MS);
+    stir();
+    await wait(SEND_MS * 2);
+    expect(sent).toHaveLength(2);
+    point("tabs/a");
+    await wait(SEND_MS);
+    expect(last()?.spot).toBe("tabs/a");
   });
   it("stays quiet where it is not allowed", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const refused = vi.fn(async () => Promise.reject(new Error("no")));
     pointThrough(refused, "b");
-    point({ spot: "tabs/x", x: 0, y: 0 });
+    point("tabs/x");
     await wait(SEND_MS);
-    point({ spot: "tabs/y", x: 0, y: 0 });
+    point("tabs/y");
     await wait(SEND_MS * 4);
     expect(refused).toHaveBeenCalledOnce();
     warn.mockRestore();
@@ -110,11 +136,11 @@ describe("what it hears of the others", () => {
 });
 
 describe("the documents", () => {
-  it("come back as they went", () => expect(fromWire(toWire(theirs({ x: 0.25 })))).toEqual(theirs({ x: 0.25 })));
+  it("come back as they went", () => expect(fromWire(toWire(theirs({ n: 25 })))).toEqual(theirs({ n: 25 })));
   it.each([undefined, {}, { spot: "Blueming – IU", tab: "x" }, { spot: "a".repeat(65), tab: "x" }, { spot: "tabs/a" }])("refuses %j", (data) =>
     expect(fromWire(data)).toBeNull());
   it("are cut to size", () => {
-    expect(fromWire({ spot: "tabs/a", tab: "x", x: 7, y: "z", holds: 1 })).toEqual({ spot: "tabs/a", tab: "x", x: 1, y: 0.5, holds: false, moves: false });
+    expect(fromWire({ spot: "tabs/a", tab: "x", n: "z", holds: 1 })).toEqual({ spot: "tabs/a", tab: "x", n: 0, holds: false, moves: false });
     expect(toWire(theirs({ spot: "Words!" })).spot).toBe("");
   });
 });

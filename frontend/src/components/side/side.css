@@ -89,12 +89,8 @@
   .app.folded { grid-template: "banner" auto "left" auto "right" minmax(0, 1fr) / minmax(0, 1fr); }
   .left { grid-area: left; position: relative; background: var(--panel); padding: .8rem 2rem 1.4rem; display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto auto; gap: .6rem; }
   .deck-top { container-type: inline-size; display: flex; align-items: center; gap: .5rem; }
-  .fold { margin-left: -.7rem; min-height: 2.75rem; }
-  .fold em { font-style: normal; }
-  @container (max-width: 27rem) { .fold em { display: none; } }
-  @container (max-width: 19.5rem) { .fold span { display: none; } }
-  @container (max-width: 15.6rem) { .to-queue span { display: none; } }
-  .deck-top > .icon { margin-left: auto; }
+  .fold { margin-left: -.7rem; }
+  .deck-top > .icon:not(.fold) { margin-left: auto; }
   .deck-top .icon.on { background: none; color: var(--accent); }
   .deck-top .icon.on:hover { background: var(--line) !important; color: var(--accent) !important; }
   .to-queue { min-height: 2.75rem; }
@@ -187,14 +183,13 @@
   input[type="range"]::-moz-range-track { height: 8px; border-radius: 4px; background: linear-gradient(to right, var(--accent) var(--done), var(--line) var(--done)); }
   input[type="range"]::-webkit-slider-thumb { appearance: none; width: 24px; height: 24px; margin-top: -8px; border-radius: 50%; background: var(--ink); }
   input[type="range"]::-moz-range-thumb { width: 24px; height: 24px; border: 0; border-radius: 50%; background: var(--ink); }
-  .controls { display: flex; justify-content: center; align-items: flex-start; gap: .5rem; }
-  .control { display: grid; justify-items: center; gap: .3rem; min-width: 5.6rem; font-size: 1.0625rem; font-weight: 600; }
-  .control em { font-style: normal; }
-  .control .round { display: grid; place-items: center; width: 3.75rem; height: 3.75rem; margin-block: .625rem; border-radius: 50%; background: var(--lift); transition: background .15s; }
-  .control:hover:not(:disabled) .round { background: var(--line); }
-  .control.main .round { width: 5rem; height: 5rem; margin-block: 0; background: var(--fill); color: var(--on-fill); }
-  .control.main:hover:not(:disabled) .round { background: var(--fill-over); }
-  .control.on .round { background: var(--ink); color: var(--ground); }
+  /* Where there is less room than they would take, all of them get smaller. */
+  .controls { display: flex; justify-content: center; align-items: center; gap: min(1.5rem, 4%); }
+  .control { flex: 0 1 auto; min-width: 0; display: grid; place-items: center; width: 3.75rem; aspect-ratio: 1; border-radius: 50%; background: var(--lift); transition: background .15s; }
+  .control:hover:not(:disabled) { background: var(--line); }
+  .control.main { width: 5rem; background: var(--fill); color: var(--on-fill); }
+  .control.main:hover:not(:disabled) { background: var(--fill-over); }
+  .control.on { background: var(--ink); color: var(--ground); }
   .held { display: none; }
   /* the like button, which rolls out the other answers */
   .rate { position: relative; z-index: 12; width: 3rem; height: 3rem; border-radius: 1.5rem; }
@@ -305,7 +300,6 @@
   .vol circle { fill: var(--ink); }
   .vol b { font-size: 1.375rem; line-height: 1; font-variant-numeric: tabular-nums; }
   .vol > svg:not(:first-child) { align-self: end; color: var(--soft); }
-  .vol > .flag { position: absolute; right: 0; bottom: calc(100% + .1rem); }
   /* Where it is narrow, the song's name has a line above, with the like at its end. */
   @container (max-width: 25.5rem) {
     .stacked .title > .what { grid-area: 1 / 1 / auto / 5; margin-bottom: .4rem; }
@@ -399,28 +393,37 @@
   .flag b, .flag em { font-style: normal; font-size: inherit; font-weight: inherit; }
   .song.theirs { position: relative; z-index: 2; background: var(--lift); box-shadow: inset 0 0 0 3px var(--who); }
   .song.theirs.away { background: none; }
-  .song.theirs.away > :not(.flag) { opacity: .32; }
-  .song > .flag { position: absolute; right: .6rem; top: -.75rem; }
+  .song.theirs.away > * { opacity: .32; }
   .carry-word.guest { background: var(--who); color: var(--on-who); }
-  .player > .flag { position: absolute; right: 0; bottom: max(26%, 6rem); }
   .progress { position: relative; }
-  .progress > .flag { position: absolute; left: clamp(2.5rem, var(--at), 100% - 2.5rem); bottom: calc(100% - 1rem); translate: -50% 0; }
-  :is(.bar, .stacked) .progress > .flag { left: 50%; }
   .loud { position: relative; }
-  .loud > .flag { position: absolute; right: 0; bottom: calc(100% - .7rem); }
   .to-queue { position: relative; }
-  .to-queue > .flag { position: absolute; z-index: 16; right: 0; top: calc(100% + .3rem); }
-  /* A pointer for each of the others: it glides to what they press, floats
-     while their mouse moves, and stands where it is while it rests. */
+  /* A pointer for each of the others: it snaps to what they press, which
+     lights up once. It floats while they do something, and is grey when they
+     rest. Its tip is the place; several at one thing are a pile (`--row`),
+     with a line for each name. */
   .pointers { position: fixed; inset: 0; z-index: 19; overflow: clip; pointer-events: none; }
-  .pointer { position: absolute; top: 0; left: 0; opacity: 0; transition: opacity .3s; }
+  .pointer { position: absolute; top: 0; left: 0; z-index: calc(9 - var(--row, 0)); opacity: 0; transition: opacity .12s; }
   .pointer[data-on="yes"] { opacity: 1; }
-  .pointer[data-on="yes"].far { opacity: .45; }
-  .pointer.glides { transition: opacity .3s, transform .65s cubic-bezier(.3, .8, .25, 1); }
-  .floats { display: flex; align-items: flex-start; animation: sd-float 3.2s ease-in-out infinite alternate paused; }
+  .pointer.glides { transition: opacity .12s, transform .3s cubic-bezier(.25, 1.3, .4, 1); }
+  .floats { position: absolute; display: block; animation: sd-float 3.2s ease-in-out infinite alternate paused; }
   .pointer.moves .floats { animation-play-state: running; }
-  .pointer svg { flex: none; width: 1.75rem; height: 1.75rem; margin: -.25rem 0 0 -.25rem; fill: var(--who); stroke: var(--ground); stroke-width: 1.6; stroke-linejoin: round; animation: sd-press .45s .35s cubic-bezier(.3, .8, .25, 1); }
-  .pointer b { margin: 1.05rem 0 0 -.45rem; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 .6em; border-radius: 9px; background: var(--who); color: var(--on-who); font-size: 1.0625rem; font-weight: 600; line-height: 1.6; box-shadow: 0 0 0 2px var(--ground); }
+  .pointer svg { position: absolute; left: -.22rem; top: -.18rem; width: 1.75rem; height: 1.75rem; fill: var(--who); stroke: var(--ground); stroke-width: 1.6; stroke-linejoin: round; translate: calc(var(--row, 0) * .5rem) 0; transition: fill .4s, translate .2s; animation: sd-press .3s .2s cubic-bezier(.3, .8, .25, 1); }
+  .pointer b { position: absolute; left: 1rem; top: 1.05rem; width: max-content; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 .6em; border-radius: 9px; background: var(--who); color: var(--on-who); font-size: 1.0625rem; font-weight: 600; line-height: 1.6; box-shadow: 0 0 0 2px var(--ground); translate: 0 calc(var(--row, 0) * 1.95rem); transition: background .4s, color .4s, translate .2s; }
+  .pointer.rests :is(svg, b) { --who: var(--rest); --on-who: var(--ground); }
+  .pointers { --rest: #a2a6b6; }
+  [data-look="light"] & .pointers { --rest: #6d7182; }
+  /* The name keeps under its own thing (or over it, at the foot of the
+     window), so that it covers nothing of the one beside. */
+  .pointer:is(.under, .above) b { left: auto; right: calc(-.1rem - var(--in, 0px)); top: .1rem; }
+  .pointer.above b { top: auto; bottom: .1rem; translate: 0 calc(var(--row, 0) * -1.95rem); }
+  .pointer.above svg { top: auto; bottom: -.18rem; scale: 1 -1; }
+  /* At the right edge of the window the arrow points from the other side. */
+  .pointer.mirrored svg { left: auto; right: -.22rem; scale: -1 1; translate: calc(var(--row, 0) * -.5rem) 0; }
+  .pointer.mirrored.above svg { scale: -1 -1; }
+  .pointer.mirrored b { left: auto; right: 1rem; }
+  .pointer.mirrored:is(.under, .above) b { right: 1.35rem; }
+  .ring { position: absolute; opacity: 0; outline: 3px solid var(--who); }
   .face.at-it { box-shadow: 0 0 0 3px var(--ground), 0 0 0 6px var(--who) !important; animation: sd-acts .9s ease-in-out infinite alternate; }
   .tabs button { position: relative; }
   .acts { flex: none; display: flex; gap: .15rem; }
@@ -775,20 +778,8 @@
   /* ── smaller screens ───────────────────────────────────────────────── */
   /* The bar's way to the queue gives way before the line of the song gets
      short: the tab of the queue is right below. */
-  @media (max-width: 1919px) {
-    [data-big="true"] & :is(.unfold, .bar .to-queue) { padding: 0 .8rem; }
-    [data-big="true"] & :is(.unfold, .bar .to-queue) span { display: none; }
-  }
   @media (max-width: 1700px) {
     [data-big="true"] & .bar :is(.by, .to-queue) { display: none; }
-  }
-  @media (max-width: 1560px) {
-    .unfold { padding: 0 .8rem; }
-    .unfold span { display: none; }
-  }
-  @media (max-width: 1439px) {
-    .bar .to-queue { padding: 0 .8rem; }
-    .bar .to-queue span { display: none; }
   }
   @media (max-width: 1365px) {
     .bar .to-queue { display: none; }
@@ -817,30 +808,25 @@
     .bar .title .by { display: none; }
     .facts .hint { flex-basis: 100%; order: 1; text-align: left; }
     .facts > span { margin-left: auto; }
-    .control { min-width: 4.6rem; }
+    .controls { gap: min(1rem, 4%); }
     .end em, .code > span { display: none; }
   }
   @media (max-width: 1240px) and (min-width: 761px) {
-    [data-big="true"] & .controls { gap: 0; justify-content: space-between; }
-    [data-big="true"] & .control { min-width: 0; font-size: 1rem; }
-    [data-big="true"] & .control em { display: none; }
-    [data-big="true"] & .control .round { width: 3rem; height: 3rem; margin-block: .5rem; }
-    [data-big="true"] & .control.main .round { width: 4rem; height: 4rem; margin-block: 0; }
+    [data-big="true"] & .controls { gap: min(.6rem, 4%); }
+    [data-big="true"] & .control { width: 3rem; }
+    [data-big="true"] & .control.main { width: 4rem; }
     [data-big="true"] & .people .face:nth-child(n + 3), [data-big="true"] & .others { display: none; }
     [data-big="true"] & .who-name { display: none; }
   }
   @media (max-width: 1000px) {
     .who-name, .bar .loud > :is(input, svg, b) { display: none; }
     .ai { min-width: 0; }
-    .controls { gap: 0; }
+    .controls { gap: min(.8rem, 4%); }
     .dial span { left: auto; right: 0; translate: none; }
   }
   @media (max-width: 1000px) and (min-width: 761px) and (orientation: portrait) {
     .left:not(.stacked) { grid-template-rows: auto minmax(0, 19rem) auto auto auto; align-content: start; gap: 1rem; }
-    .controls { justify-content: space-between; }
-    .control { min-width: 0; font-size: 1rem; }
-    .control em { display: none; }
-    .control.main .round { width: 4.5rem; height: 4.5rem; margin-block: .25rem; }
+    .control.main { width: 4.5rem; }
     .banner { gap: .45rem; }
     .banner > .sign { --most: 1.4375rem; }
     .people { padding: 0 .3rem 0 .8rem; }
@@ -886,10 +872,9 @@
     .player { width: 100%; max-width: 18rem; margin: 0 auto 1.4rem; }
     .title h2 { font-size: 2rem; }
     .title p { font-size: 1.25rem; }
-    .controls { justify-content: space-between; margin-top: .4rem; }
-    .control { min-width: 0; font-size: min(1.0625rem, 5vw); }
-    .control .round { width: 3rem; height: 3rem; margin-block: .5rem; }
-    .control.main .round { width: 4rem; height: 4rem; }
+    .controls { gap: min(2rem, 5%); margin-top: .4rem; }
+    .control { width: 3rem; }
+    .control.main { width: 4rem; }
     /* They stay in reach once the player is scrolled away. */
     .held { position: fixed; z-index: 15; inset: 0 0 auto; height: 4.2rem; padding: 0 1rem; display: flex; align-items: center; justify-content: space-between; background: var(--panel); border-bottom: 1px solid var(--line); translate: 0 -101%; visibility: hidden; transition: translate .22s cubic-bezier(.2, .8, .2, 1), visibility 0s .22s; }
     .held.up { translate: none; visibility: visible; transition-delay: 0s; }
@@ -901,7 +886,6 @@
     .bar .progress { grid-column: 1 / -1; grid-row: 2; }
     .keys .shuffle, .keys .loop, .bar .loud { display: none; }
     .go { width: 3.25rem; height: 3.25rem; }
-    .bar .unfold { min-height: 3.25rem; }
     /* As tall as the screen, so that a short page can scroll up to its top, too. */
     .right, .folded .right { container: none; display: block; min-height: calc(100svh - 5rem); padding: 0 1rem; }
     .tabs .long { display: none; }
@@ -1089,7 +1073,7 @@ html[data-move="fold"] .sd .right { view-transition-name: side; }
 html[data-move="fold"] .sd :is(.left, .bar) .disc { view-transition-name: record; }
 html[data-move="fold"] .sd .arm { view-transition-name: arm; }
 html[data-move="fold"] .sd .title h2 { view-transition-name: song; }
-html[data-move="fold"] .sd :is(.control.main .round, .bar .go) { view-transition-name: go; }
+html[data-move="fold"] .sd :is(.control.main, .bar .go) { view-transition-name: go; }
 html[data-move="fold"] .sd .progress input { view-transition-name: track; }
 /* The queue is pulled up from the controls, and the record goes down between them. */
 html[data-move$="stack"] .sd .stack { view-transition-name: stack; }

@@ -8,7 +8,7 @@ describe("what everybody has in common", () => {
   it("arrives as it was sent", () => {
     const words = { text: "night drive", way: "similar", caret: 5 } as const;
     expect(wordsFromWire(wordsToWire(words))).toEqual(words);
-    const deck = { stacked: true, disc: "whole" } as const;
+    const deck = { folded: true, stacked: true, disc: "whole" } as const;
     expect(deckFromWire(deckToWire(deck))).toEqual(deck);
     expect(searchedFromWire("a", searchedToWire({ words: "iu", name: "Ada", songs: [song] }), 5)).toEqual({ id: "a", words: "iu", name: "Ada", at: 5, songs: [song] });
   });
@@ -20,7 +20,7 @@ describe("what everybody has in common", () => {
     }
     expect(wordsFromWire({ text: "abc", way: "elsewhere", caret: 99 })).toEqual({ text: "abc", way: "online", caret: 3 });
     expect(wordsFromWire({ text: "x".repeat(9000), caret: -4 })?.text).toHaveLength(SEARCH_QUERY_MAX);
-    expect(deckFromWire({ stacked: false, disc: "square" })).toEqual({ stacked: false, disc: "label" });
+    expect(deckFromWire({ stacked: false, disc: "square" })).toEqual({ folded: false, stacked: false, disc: "label" });
     const many = searchedFromWire("a", { words: "x", name: 5, songs: [{ url: "u", title: 7, duration: -2 }, song, song, song] }, 1)!;
     expect(many.songs).toHaveLength(SONGS_EACH);
     expect(many.songs[0]).toEqual({ url: "u", title: "A song", artist: "", thumbnail: "", duration: 0 });

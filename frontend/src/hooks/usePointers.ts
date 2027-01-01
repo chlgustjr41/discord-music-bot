@@ -1,13 +1,17 @@
 import { useEffect } from "react";
 import { collection, deleteDoc, doc, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc } from "firebase/firestore";
-import { forgetPointers, hearPointer, point, pointThrough, stir } from "../components/side/pointers";
-import { placeOf } from "../components/side/spots";
+import { forgetPointers, hearPointer, leaveGone, point, pointThrough, stir } from "../components/side/pointers";
+import { findSpot, placeOf, stays } from "../components/side/spots";
 import { db } from "../firebase";
 import { GONE_MS, fromWire, toWire } from "../lib/pointers";
 import { timeOf } from "./useHands";
 
 /** Only those that moved last: more of them would be a crowd. */
 const MOST = 12;
+/** What is dragged from where it is: there one is as soon as it is taken. */
+const GRIPS = "input[type=range], [role=slider], .player [data-spot=record]";
+/** So often one looks whether what was pressed is still there. */
+const LOOK_MS = 300;
 
 /**
  * Joins this reader's place on the page with everyone else's, while `on`. The
@@ -49,19 +53,32 @@ export function usePointers(sessionCode: string, selfId: string | null, on: bool
 
     // A press is heard before anything on the page can stop it. "click", since
     // the first touch of a finger may be the start of a scroll.
-    const press = (e: MouseEvent) => {
-      const place = e.target instanceof Element ? placeOf(e.target, e.detail ? e : undefined) : null;
+    const pointAt = (what: EventTarget | null) => {
+      const spot = what instanceof Element ? placeOf(what) : null;
       stir();
-      if (place) point(place);
+      if (spot) point(spot, (what as Element).closest("button, a, input, [data-key]"));
     };
+    const grip = (e: Event) => e.target instanceof Element && !!e.target.closest(GRIPS);
+    const press = (e: MouseEvent) => {
+      // A grip was told of when it was taken; a click by key has no such moment.
+      if (!e.detail || !grip(e)) pointAt(e.target);
+    };
+    const grab = (e: PointerEvent) => {
+      if (!e.button && grip(e)) pointAt(e.target);
+    };
+    // Somebody may have turned the page, and what was pressed went with it.
+    const look = setInterval(() => leaveGone((spot, el) => (!!el && stays(el, spot)) || !!findSpot(spot, true)), LOOK_MS);
     window.addEventListener("click", press, true);
-    window.addEventListener("pointermove", stir, { passive: true, capture: true });
+    window.addEventListener("pointerdown", grab, true);
+    for (const what of ["pointermove", "wheel", "touchmove"]) window.addEventListener(what, stir, { passive: true, capture: true });
     window.addEventListener("keydown", stir, true);
     window.addEventListener("pagehide", leave);
     window.addEventListener("pageshow", join);
     return () => {
+      clearInterval(look);
       window.removeEventListener("click", press, true);
-      window.removeEventListener("pointermove", stir, true);
+      window.removeEventListener("pointerdown", grab, true);
+      for (const what of ["pointermove", "wheel", "touchmove"]) window.removeEventListener(what, stir, true);
       window.removeEventListener("keydown", stir, true);
       window.removeEventListener("pagehide", leave);
       window.removeEventListener("pageshow", join);

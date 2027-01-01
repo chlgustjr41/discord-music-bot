@@ -31,7 +31,7 @@ export function useTurn(spot = "") {
       onKeyDownCapture: (e: KeyboardEvent<Field>) => {
         if (e.key !== "Tab" && e.key !== "Escape") taken(e);
       },
-      onInput: (e: InputEvent<Field>) => hold(placeOf(e.currentTarget)?.spot ?? `page/${spot}`),
+      onInput: (e: InputEvent<Field>) => hold(placeOf(e.currentTarget) ?? `page/${spot}`),
       onBlur: () => letGo(),
     },
   };

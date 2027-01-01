@@ -1,68 +1,132 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useJukebox } from "../jukebox/session";
 import { useSide } from "./context";
+import { guestsNow, watchGuests } from "./live";
 import { hue, nameOf } from "./names";
 import { forgetRefusal, pointersNow, refusalNow, watchPointers, watchRefusal } from "./pointers";
-import { findSpot } from "./spots";
-import { cx, isPhone } from "./tools";
+import { findSpot, stays } from "./spots";
+import { animate, cx } from "./tools";
 
 /** The page is looked at this often for what moved on its own. */
-const LOOK_MS = 400;
+const LOOK_MS = 300;
 
 interface Shown {
   /** The thing it is at, as long as it is on the page. */
-  el?: Element;
-  exact?: boolean;
-  spot?: string;
+  el: Element | null;
+  spot: string;
+  /** The press that was shown last. */
+  press: string;
 }
 
-/** Where on this page a pointer stands, and whether what it is at is out of sight. */
-function standOf(shown: Shown, x: number, y: number): { x: number; y: number; far: boolean } | null {
-  const { el, exact } = shown;
-  const r = el?.getBoundingClientRect();
-  if (!el || !r?.width) return null;
-  // In a list that scrolls it stays at the edge where one has to scroll to.
-  const phone = isPhone();
-  const box = phone ? undefined : el.closest("[data-scroll], .stack-roll")?.getBoundingClientRect();
-  // On a phone nothing but the menu itself is seen where that is.
-  const free = phone && !el.closest(".tabs");
-  const [top, low] = box ? [box.top, box.bottom]
-    : free ? [0, document.querySelector(".sd .tabs")?.getBoundingClientRect().top ?? window.innerHeight] : [0, window.innerHeight];
-  // The middle of a whole part of the page says nothing: its corner does.
-  const [px, py] = exact ? [r.left + r.width * x, r.top + r.height * y] : [r.left + 24, r.top + 24];
-  const keep = (v: number, least: number, most: number) => Math.max(least, Math.min(Math.max(least, most), v));
-  return { x: keep(px, 4, window.innerWidth - 40), y: keep(py, top + 4, low - 34), far: py < top || py > low };
+/** A row that glides to another place counts as there already. */
+function restingAt(el: Element): DOMRect {
+  const r = el.getBoundingClientRect();
+  const row = el.closest("li");
+  const moved = row && typeof DOMMatrixReadOnly === "function" ? getComputedStyle(row).transform : "none";
+  if (!moved || moved === "none") return r;
+  const { m41, m42 } = new DOMMatrixReadOnly(moved);
+  return new DOMRect(r.x - m41, r.y - m42, r.width, r.height);
 }
 
-/** A pointer for each of the others, beside what they pressed last. It floats
- *  while their mouse moves, and stands still when it rests. */
+/** The height of a name, with the gap to the next. */
+const NAME = 32;
+
+interface Stand {
+  box: DOMRect;
+  x: number;
+  y: number;
+  /** The name is under the thing, or over it, and not beside the arrow: what
+   *  is next to it stays free to read and to press. */
+  under?: boolean;
+  over?: boolean;
+}
+
+/** What a pointer stands at, and where: a place of its own for each kind of
+ *  thing, beside what one reads or presses there. */
+function standOf(el: Element, names = 1): Stand {
+  const picture = el.matches("li") ? el.querySelector(".pic") : null;
+  const box = restingAt(picture ?? el.closest(".field") ?? el);
+  const { left, top, right, bottom, width, height } = box;
+  // A song: on its picture, and not on its words.
+  if (picture) return { box: restingAt(el), x: left + width * 0.2, y: top + height * 0.25 };
+  // On the rim of the record.
+  if (el.matches(".disc")) return { box, x: right - width * 0.15, y: bottom - height * 0.15 };
+  if (height > 200) return { box, x: left + 20, y: top + 20 };
+  const inset = Math.min(8, width * 0.15, height * 0.15);
+  // At the foot of the window there is no room under it for all the names.
+  const over = bottom + NAME * names > window.innerHeight;
+  return {
+    box, under: !over, over, y: over ? top + inset : bottom - inset,
+    x: el.matches("input[type=range]") ? left + width / 2 : right - inset,
+  };
+}
+
+/** Nothing else is over it there, and it is not scrolled away. */
+function inSight(el: Element, x: number, y: number): boolean {
+  if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) return false;
+  if (typeof document.elementFromPoint !== "function") return true;
+  const top = document.elementFromPoint(x, y);
+  const list = el.closest("ol, ul");
+  // The rows of a list pass over each other when they change places.
+  return !!top && (top.contains(el) || el.contains(top) || !!el.closest(".field")?.contains(top) || (!!list && list === top.closest("ol, ul")));
+}
+
+/** A pointer for each of the others, at what they pressed last. It snaps to
+ *  the next thing, which lights up once; it floats while they do something, and
+ *  is grey when they rest. Those at the same thing stand in one pile. */
 export function Pointers() {
   const { people, selfId } = useSide();
   const { me } = useJukebox();
   const all = useSyncExternalStore(watchPointers, pointersNow);
+  // A song that somebody drags takes their pointer along.
+  useSyncExternalStore(watchGuests, guestsNow);
   const marks = useRef(new Map<string, HTMLDivElement>());
+  const rings = useRef(new Map<string, HTMLElement>());
   const shown = useRef(new Map<string, Shown>());
-  const list = [...all].filter(([id]) => id !== selfId && people.some((p) => p.uid === id));
+  // Who has just pressed something is here, even if their name is still on its way.
+  const list = [...all].filter(([id, pointer]) => id !== selfId && (pointer.moves || people.some((p) => p.uid === id)));
 
   const place = useRef<(glide: boolean) => void>(() => {});
   useLayoutEffect(() => {
     place.current = (glide) => {
-      for (const [id, pointer] of list) {
+      for (const id of shown.current.keys()) if (!all.has(id)) shown.current.delete(id);
+      const piles = new Map<Element, number>();
+      const now = list.map(([id, { spot, n, moves }]) => {
+        const was = shown.current.get(id);
+        const el = was?.el && was.spot === spot && stays(was.el, spot) && was.el.getClientRects().length ? was.el : findSpot(spot);
+        const press = `${spot} ${n}`;
+        shown.current.set(id, { el, spot, press });
+        if (el) piles.set(el, (piles.get(el) ?? 0) + 1);
+        // Of what was pressed before this page was there, nothing lights up.
+        return { id, el, news: was ? was.press !== press : moves };
+      });
+      const rows = new Map<Element, number>();
+      for (const { id, el, news } of now) {
         const mark = marks.current.get(id);
         if (!mark) continue;
-        const was = shown.current.get(id) ?? {};
-        // It is looked for again when it is gone, or another one stands in for it.
-        if (was.spot !== pointer.spot || !was.el?.isConnected || !was.exact || !was.el.getClientRects().length) {
-          shown.current.set(id, { ...findSpot(pointer.spot), spot: pointer.spot });
-        }
-        const at = standOf(shown.current.get(id)!, pointer.x, pointer.y);
-        const news = mark.dataset.on !== "yes";
-        mark.dataset.on = at ? "yes" : "no";
-        if (!at) continue;
-        mark.classList.toggle("far", at.far);
-        // It rides with the page when that scrolls, and glides to another thing.
-        mark.classList.toggle("glides", glide && !news);
+        const at = el && standOf(el, piles.get(el));
+        const on = !!at && inSight(el, at.x, at.y);
+        const comes = mark.dataset.on !== "yes";
+        mark.dataset.on = on ? "yes" : "no";
+        if (!on) continue;
+        const row = rows.get(el) ?? 0;
+        rows.set(el, row + 1);
+        const wide = mark.querySelector("b")?.offsetWidth ?? 0;
+        const beside = !at.under && !at.over;
+        mark.classList.toggle("under", !!at.under);
+        mark.classList.toggle("above", !!at.over);
+        mark.classList.toggle("mirrored", at.x + (beside ? wide + 20 : 24) > window.innerWidth - 4);
+        // A long name at the left edge is moved in.
+        mark.style.setProperty("--in", `${beside ? 0 : Math.max(0, Math.round(wide + 6 - at.x))}px`);
+        mark.style.setProperty("--row", String(row));
+        // It rides with the page when that scrolls, and snaps to another thing.
+        mark.classList.toggle("glides", glide && !comes);
         mark.style.transform = `translate(${Math.round(at.x)}px, ${Math.round(at.y)}px)`;
+        const ring = rings.current.get(id);
+        if (!ring || !news) continue;
+        const { box } = at;
+        ring.style.cssText += `;left:${box.left}px;top:${box.top}px;width:${box.width}px;height:${box.height}px;border-radius:${getComputedStyle(el.closest(".field") ?? el).borderRadius}`;
+        animate(ring, [{ opacity: 0, outlineOffset: "14px" }, { opacity: 1, outlineOffset: "2px", offset: 0.35 }, { opacity: 1, offset: 0.6 }, { opacity: 0, outlineOffset: "2px" }], 800);
       }
     };
     place.current(true);
@@ -86,20 +150,23 @@ export function Pointers() {
   return (
     <div className="pointers" aria-hidden="true">
       {list.map(([id, pointer]) => (
-        <div key={id} className={cx("pointer hued", pointer.moves && "moves", pointer.holds && "holds")} style={hue(id)}
-          ref={(el) => {
-            if (el) marks.current.set(id, el);
-            else {
-              marks.current.delete(id);
-              shown.current.delete(id);
-            }
-          }}>
-          <span className="floats">
-            {/* Pressed anew, it dips once, as a finger does. */}
-            <svg key={`${pointer.spot} ${pointer.x} ${pointer.y}`} viewBox="0 0 24 24"><path d="M3 2.5 20.5 11l-7.4 2.3L9.6 20.5Z" /></svg>
-            <b>{nameOf(id, people, me)}</b>
-          </span>
-        </div>
+        <Fragment key={id}>
+          <i className="ring hued" style={hue(id)} ref={(el) => {
+            if (el) rings.current.set(id, el);
+            else rings.current.delete(id);
+          }} />
+          <div className={cx("pointer hued", pointer.moves ? "moves" : "rests")} style={hue(id)}
+            ref={(el) => {
+              if (el) marks.current.set(id, el);
+              else marks.current.delete(id);
+            }}>
+            <span className="floats">
+              {/* Pressed anew, it dips once, as a finger does. */}
+              <svg key={`${pointer.spot} ${pointer.n}`} viewBox="0 0 24 24"><path d="M3 2.5 20.5 11l-7.4 2.3L9.6 20.5Z" /></svg>
+              <b>{nameOf(id, people, me)}</b>
+            </span>
+          </div>
+        </Fragment>
       ))}
     </div>
   );

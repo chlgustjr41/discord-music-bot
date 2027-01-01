@@ -298,7 +298,7 @@ describe("the record", () => {
     it("says when nothing waits, and has no number then", async () => {
       open([]);
       await press(button("Up next", player()));
-      expect(button("Up next", player())).toHaveTextContent(/^Up next$/);
+      expect(button("Up next", player())).toHaveTextContent(/^$/);
       expect(stack()).toHaveTextContent("No songs are waiting");
     });
   });
@@ -759,7 +759,7 @@ describe("together", () => {
     const one = { from: 0, title: "one", url: track("one").url, zone: "list" };
     await milo(held({ ...one, to: 2 }));
     expect(names()).toEqual(["two", "six", "one"]);
-    expect(theirs()).toHaveTextContent("Milo");
+    expect(theirs()).toHaveAttribute("data-by", "u2");
     expect(queue()).toBe("one two six");
     // Out of the list it is missed where it was; over the player it is a record.
     await milo(held({ ...one, zone: "out" }));
@@ -787,7 +787,7 @@ describe("together", () => {
     const SHARED = "presence/ABC123/shared";
     const POINTERS = "presence/ABC123/pointers";
     const point = (data: Data) =>
-      act(async () => change(`${POINTERS}/u2`, { x: 0.5, y: 0.5, holds: false, moves: true, tab: "milos", at: { toMillis: () => 1e12 + ++clock }, ...data }));
+      act(async () => change(`${POINTERS}/u2`, { n: 1, holds: false, moves: true, tab: "milos", at: { toMillis: () => 1e12 + ++clock }, ...data }));
     const share = (what: string, data: Data) =>
       act(async () => change(`${SHARED}/${what}`, { by: "u2", tab: "milos", at: { toMillis: () => 1e12 + ++clock }, ...data }));
     const field = () => screen.getByRole("searchbox", { name: /^Find songs/ });
@@ -851,11 +851,12 @@ describe("together", () => {
       expect(pointer()).toHaveClass("moves");
       await point({ spot: "player/play", moves: false });
       expect(pointer()).not.toHaveClass("moves");
+      expect(pointer()).toHaveClass("rests");
       await press(player().getByRole("button", { name: "Shuffle" }));
       await waitFor(() => expect(fake.docs.get(`${POINTERS}/u1`)).toMatchObject({ spot: "player/shuffle", holds: false }));
       // A song goes by a number, never by its name.
       await press(button("Play six now"));
-      await waitFor(() => expect((fake.docs.get(`${POINTERS}/u1`) as Data).spot).toMatch(/^pane\/s\.[a-z0-9]+\.\d+$/));
+      await waitFor(() => expect((fake.docs.get(`${POINTERS}/u1`) as Data).spot).toMatch(/^pane\/[a-z0-9]+\/s\.[a-z0-9]+\.\d+$/));
       await press(button("Shared view"));
       expect(pointer()).toBeNull();
       expect(fake.docs.get(`${POINTERS}/u1`)).toBeUndefined();
@@ -868,7 +869,7 @@ describe("together", () => {
       expect(presses.length).toBeGreaterThan(0);
       await act(async () => void fireEvent.click(presses.at(-1)!));
       const said = () => (fake.docs.get(`${POINTERS}/u1`) as Data).spot as string;
-      await waitFor(() => expect(said()).toMatch(/^pane\/n\.\d+\.\d+$/));
+      await waitFor(() => expect(said()).toMatch(/^pane\/[a-z0-9]+\/(n\.\d+\.\d+|l\.\d+\.\d+\.\d+)$/));
     });
     it("finds the same place only in a list that is as long", async () => {
       open();
@@ -877,10 +878,69 @@ describe("together", () => {
       // The test environment draws nothing: everything there counts as seen.
       const rects = vi.spyOn(Element.prototype, "getClientRects").mockReturnValue([{}] as unknown as DOMRectList);
       const el = within(pane).getAllByRole("button").find((b) => !b.dataset.spot)!;
-      const { spot } = placeOf(el)!;
-      expect(findSpot(spot)).toEqual({ el, exact: true });
-      expect(findSpot(spot.replace(/\d+$/, "999"))).toEqual({ el: pane, exact: false });
+      const spot = placeOf(el)!;
+      expect(findSpot(spot)).toBe(el);
+      expect(findSpot(spot.replace(/\/([ln])\.(\d+)\.\d+/, "/$1.$2.999"))).toBeNull();
       rects.mockRestore();
+    });
+    it("shows who presses something before their name has come", async () => {
+      open();
+      const stranger = (data: Data) => act(async () =>
+        change(`${POINTERS}/u9`, { spot: "player/play", n: 1, holds: false, tab: "new", at: { toMillis: () => 1e12 + ++clock }, ...data }));
+      await stranger({ moves: true });
+      expect(document.querySelector(".pointer b")).toHaveTextContent("Someone");
+      // At rest, and still unknown: that is a page that was closed.
+      await stranger({ moves: false });
+      expect(document.querySelector(".pointer")).toBeNull();
+    });
+    it("lets nobody stay at what the page that was open had", async () => {
+      open();
+      const rects = vi.spyOn(Element.prototype, "getClientRects").mockReturnValue([{}] as unknown as DOMRectList);
+      const said = () => (fake.docs.get(`${POINTERS}/u1`) as Data).spot;
+      await press(button("Play six now"));
+      await waitFor(() => expect(said()).toMatch(/^pane/));
+      await point({ spot: placeOf(row(/^two/))! });
+      const mark = () => document.querySelector<HTMLElement>(".pointer")!;
+      expect(mark().dataset.on).toBe("yes");
+      await share("page", { value: "add" });
+      await waitFor(() => expect(said()).toBe(""));
+      await waitFor(() => expect(mark().dataset.on).toBe("no"));
+      // Who is at the player stays there, whatever page is opened.
+      await point({ spot: "player/play" });
+      await share("page", { value: "taste" });
+      await act(async () => new Promise((done) => setTimeout(done, 700)));
+      expect(mark().dataset.on).toBe("yes");
+      rects.mockRestore();
+    });
+    it("is at a song as soon as it is taken, and goes with it", async () => {
+      open();
+      const taken = row(/^six/);
+      const spot = placeOf(taken);
+      await act(async () => {
+        fireEvent.pointerDown(taken, { button: 0, pointerType: "mouse", clientX: 10, clientY: 10 });
+        fireEvent.pointerMove(window, { buttons: 1, pointerType: "mouse", clientX: 10, clientY: 40 });
+      });
+      await waitFor(() => expect(fake.docs.get(`${POINTERS}/u1`)).toMatchObject({ spot }));
+      await act(async () => void fireEvent.pointerCancel(window));
+    });
+    it("hides the player for everybody, and shows it again", async () => {
+      open();
+      await press(button("Hide the player"));
+      await waitFor(() => expect(fake.docs.get(`${SHARED}/player`)).toMatchObject({ folded: true, by: "u1" }));
+      await act(async () => new Promise((done) => setTimeout(done, 1300)));
+      await share("player", { folded: false, stacked: false, disc: "label" });
+      await waitFor(() => expect(button("Hide the player")).toBeInTheDocument());
+      await share("player", { folded: true, stacked: false, disc: "label" });
+      await waitFor(() => expect(button("Show the player")).toBeInTheDocument());
+    });
+    it("has pictures on the player's buttons, and the words where one points at them", () => {
+      open();
+      for (const el of player().getAllByRole("button")) {
+        if (el.closest(".rate, .crate")) continue;
+        expect(el.textContent?.replace(/\d+/g, "")).toBe("");
+        expect(el).toHaveAttribute("aria-label");
+        expect(el).toHaveAttribute("data-tip");
+      }
     });
     it("keeps a field for the one who types in it, and says so to the others", async () => {
       open();

@@ -6,7 +6,6 @@ import { many, moved, time } from "../../lib/jukebox";
 import { useJukebox, type Song } from "../jukebox/session";
 import { launch, type Taken } from "./carry";
 import { useSide } from "./context";
-import { Flag } from "./Flag";
 import { Button, IconButton, Mark, Picture } from "./kit";
 import { rowNow, share, unshare, watchGuests } from "./live";
 import { openMenu, type Line, type Menu } from "./menus";
@@ -258,7 +257,6 @@ export function SongList({ rows, queue, extra, pick, label, mark, gap }: {
                   ) : <AddOne song={song} tab={tab} />}
                 </div>
               )}
-              {held && <Flag id={held.id} />}
             </li>
           );
           // Side by side in one list, so that each stays the same element wherever the gap goes.
