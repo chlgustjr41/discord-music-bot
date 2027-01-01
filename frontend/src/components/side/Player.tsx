@@ -109,7 +109,7 @@ function Progress({ hand }: { hand: Hand }) {
           e.preventDefault();
           refuse(e.currentTarget, hand.ledBy);
         }}
-        onChange={(e) => !hand.ledBy && hand.slide(Number(e.target.value))}
+        onChange={(e) => (hand.ledBy ? refuse(e.currentTarget, hand.ledBy) : hand.slide(Number(e.target.value)))}
         onPointerUp={hand.slid} onKeyUp={hand.slid} onBlur={() => hand.slide(null)}
         // The browser took the finger's movement for a scroll.
         onPointerCancel={() => hand.slide(null)} />
@@ -220,7 +220,7 @@ function Volume({ hand }: { hand: Hand }) {
         }}
         onChange={(e) => {
           const to = Number(e.target.value);
-          if (by) return;
+          if (by) return refuse(e.currentTarget, by);
           setVolume(to, held.current === null ? "step" : "held");
           if (held.current !== null) held.current = to;
         }}

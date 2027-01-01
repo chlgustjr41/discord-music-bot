@@ -53,6 +53,9 @@ const UNDER_MORE: Partial<Record<Page, string>> = {
   happened: "What happened", finding: "Finding new songs", settings: "Settings",
 };
 const parentOf = (page: Page): Page | null => (page.startsWith("list:") ? "playlists" : UNDER_MORE[page] ? "more" : null);
+/** Every song there is open to all who have the code. Of the other pages only
+ *  members see some, and nothing of them may be told: see side/spots.ts. */
+const isOpen = (page: Page) => page === "queue" || page === "playlists" || page.startsWith("list:");
 /** What the others say may be anything. */
 const pageOf = (name: string): Page | null =>
   TABS.some(([to]) => to === name) || Object.hasOwn(UNDER_MORE, name) || /^list:[^/]{1,200}$/.test(name) ? (name as Page) : null;
@@ -406,7 +409,7 @@ export function Side({
                 <Listen button={listen} />
               </div>
               <div className="stage">
-                <div className={cx("pane", page === "map" && "for-map")} ref={pane} tabIndex={-1} data-scroll role="region" aria-label={nameOf(page)}>
+                <div className={cx("pane", page === "map" && "for-map")} ref={pane} tabIndex={-1} data-scroll data-public={isOpen(page) || undefined} role="region" aria-label={nameOf(page)}>
                   <div className="inner" key={page + (spot ? `${spot.url}${spot.title}` : "")}>
                     {parent && (
                       <div className="head">

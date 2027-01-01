@@ -93,6 +93,7 @@ vi.mock("../jukebox/useOnline", () => ({
 
 import { Side } from "./Side";
 import { closeMenu } from "./menus";
+import { findSpot, placeOf } from "./spots";
 import { keepFor } from "./tools";
 
 const track = (title: string, requestedBy = "Milo"): Track =>
@@ -859,6 +860,28 @@ describe("together", () => {
       expect(pointer()).toBeNull();
       expect(fake.docs.get(`${POINTERS}/u1`)).toBeUndefined();
     });
+    it("tells only a place, and nothing of the song, where members see more than others", async () => {
+      open();
+      await tab("Add songs");
+      const pane = screen.getByRole("region", { name: "Add songs" });
+      const presses = within(pane).getAllByRole("button").filter((el) => !el.dataset.spot);
+      expect(presses.length).toBeGreaterThan(0);
+      await act(async () => void fireEvent.click(presses.at(-1)!));
+      const said = () => (fake.docs.get(`${POINTERS}/u1`) as Data).spot as string;
+      await waitFor(() => expect(said()).toMatch(/^pane\/n\.\d+\.\d+$/));
+    });
+    it("finds the same place only in a list that is as long", async () => {
+      open();
+      await tab("Add songs");
+      const pane = screen.getByRole("region", { name: "Add songs" });
+      // The test environment draws nothing: everything there counts as seen.
+      const rects = vi.spyOn(Element.prototype, "getClientRects").mockReturnValue([{}] as unknown as DOMRectList);
+      const el = within(pane).getAllByRole("button").find((b) => !b.dataset.spot)!;
+      const { spot } = placeOf(el)!;
+      expect(findSpot(spot)).toEqual({ el, exact: true });
+      expect(findSpot(spot.replace(/\d+$/, "999"))).toEqual({ el: pane, exact: false });
+      rects.mockRestore();
+    });
     it("keeps a field for the one who types in it, and says so to the others", async () => {
       open();
       await point({ spot: "find/search", holds: true });
@@ -878,6 +901,10 @@ describe("together", () => {
       await act(async () => void fireEvent.keyDown(dial, { key: "ArrowUp" }));
       expect(dial).toHaveAttribute("aria-valuenow", "80");
       expect(screen.getByText(/is using this right now/)).toBeInTheDocument();
+      // Let go of, it is free at once.
+      await milo({ kind: "dial", value: 80, done: true });
+      await act(async () => void fireEvent.keyDown(dial, { key: "ArrowUp" }));
+      expect(Number(dial.getAttribute("aria-valuenow"))).toBeGreaterThan(80);
     });
     it("gives the reader's own words back when they go on alone", async () => {
       open();

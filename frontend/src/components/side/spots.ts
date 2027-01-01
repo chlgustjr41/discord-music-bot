@@ -5,9 +5,14 @@ import type { Place } from "../../lib/pointers";
  * The names of the things on the page, by which another page finds the same
  * thing: however large it is there, and wherever it stands.
  *
- * What matters most has a name of its own (`data-spot`). Everything else goes
- * by a number made from its words, and a button of a song by its song and its
- * place there. The words themselves never leave the page.
+ * What matters most has a name of its own (`data-spot`). Where everything is
+ * open to all, the rest goes by a number made from its words, and a button of a
+ * song by its song and its place there.
+ *
+ * Such a number can be guessed: whoever has a list of songs can try them all.
+ * So on a page that may show what only members see (any pane that is not marked
+ * `data-public`), a thing goes by its place in the pane alone, which says nothing
+ * of the song.
  */
 
 /** The parts of the page. A thing is looked for in its own part first: a song
@@ -23,9 +28,19 @@ const number = (text: string) => hash(text).toString(36);
 /** What it says, without the numbers in it: they change under one's hand. */
 const wordsOf = (el: Element) => (el.getAttribute("aria-label") ?? el.textContent ?? "").replace(/[\d\s]+/g, " ").trim().slice(0, 200);
 
+/** It may say something that only members see. */
+const guarded = (el: Element) => !!el.closest(".right") && !el.closest(".tabs, .find-all, [data-public]");
+/** Its place among the things of the pane, and how many there are: with another
+ *  number of them it is another list, and the same place another song. */
+function countOf(el: Element): string {
+  const all = [...(el.closest(".pane, .right")?.querySelectorAll(THINGS) ?? [])];
+  return `n.${all.indexOf(el)}.${all.length}`;
+}
+
 /** Its name within its part. */
 function nameOf(el: Element): string {
   if (el instanceof HTMLElement && el.dataset.spot) return el.dataset.spot;
+  if (guarded(el)) return countOf(el);
   const row = el.closest<HTMLElement>("[data-key]");
   if (row) {
     const name = `s.${number(row.dataset.key ?? "")}`;
@@ -61,6 +76,15 @@ export function findSpot(spot: string): { el: Element; exact: boolean } | null {
   const own = PARTS.find(([id]) => id === part);
   if (!page || !own || !name) return null;
   const places = [...page.querySelectorAll(own[1])].filter(seen);
+  const counted = /^n\.(\d+)\.(\d+)$/.exec(name);
+  if (counted) {
+    for (const place of places) {
+      const all = place.querySelectorAll(THINGS);
+      const el = all.length === Number(counted[2]) ? all[Number(counted[1])] : undefined;
+      if (el && !el.closest(OWN) && seen(el)) return { el, exact: true };
+    }
+    return places[0] ? { el: places[0], exact: false } : null;
+  }
   const look = (among: Element[], wanted: string) => {
     for (const place of among) {
       for (const el of place.querySelectorAll(THINGS)) if (!el.closest(OWN) && nameOf(el) === wanted && seen(el)) return el;

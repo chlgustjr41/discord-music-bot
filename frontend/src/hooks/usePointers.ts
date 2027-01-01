@@ -3,7 +3,7 @@ import { collection, deleteDoc, doc, limit, onSnapshot, orderBy, query, serverTi
 import { forgetPointers, hearPointer, point, pointThrough, stir } from "../components/side/pointers";
 import { placeOf } from "../components/side/spots";
 import { db } from "../firebase";
-import { fromWire, toWire } from "../lib/pointers";
+import { GONE_MS, fromWire, toWire } from "../lib/pointers";
 import { timeOf } from "./useHands";
 
 /** Only those that moved last: more of them would be a crowd. */
@@ -36,7 +36,8 @@ export function usePointers(sessionCode: string, selfId: string | null, on: bool
         const at = timeOf(data.at);
         if (seen.get(d.id) === at) continue;
         seen.set(d.id, at);
-        hearPointer(d.id, fromWire(data), first);
+        // On arrival a hold counts only if it was said a moment ago.
+        hearPointer(d.id, fromWire(data), first && Date.now() - at > GONE_MS);
       }
       for (const id of [...seen.keys()]) {
         if (here.has(id)) continue;
