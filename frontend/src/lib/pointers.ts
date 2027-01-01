@@ -37,6 +37,9 @@ export const FREE_MS = 6000;
 export const AGAIN_MS = 5000;
 /** … and one who has not said so for this long is gone. */
 export const GONE_MS = 14_000;
+/** A name comes with the next sign of life (HEARTBEAT_MS in lib/presence.ts) at
+ *  the latest: whoever did something is shown without one for this long. */
+export const NAME_MS = 30_000;
 
 export const toWire = ({ spot, n, holds, moves, tab }: Pointer): Record<string, string | number | boolean> => ({
   spot: SPOT.test(spot) ? spot : "", n: n % PRESSES, holds, moves, tab: tab.slice(0, TAB_MOST),
